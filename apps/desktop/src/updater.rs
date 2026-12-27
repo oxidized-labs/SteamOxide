@@ -14,7 +14,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use ui::{Theme, icons, widgets as w};
 
-const REPO: &str = "aurora-adwaita/Aurora";
+const REPO: &str = "oxidized-labs/SteamOxide";
 const EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 
 #[derive(Clone, Debug)]
@@ -364,19 +364,19 @@ enum InstallKind {
 
 #[cfg(any(target_os = "linux", test))]
 fn parse_pacman_owner(stdout: &str) -> bool {
-    stdout.trim() == "aurora-bin"
+    stdout.trim() == "steamoxide-bin"
 }
 
 #[cfg(any(target_os = "linux", test))]
 fn parse_dpkg_owner(stdout: &str) -> bool {
     stdout
         .lines()
-        .any(|line| line.trim_start().starts_with("aurora:"))
+        .any(|line| line.trim_start().starts_with("steamoxide:"))
 }
 
 #[cfg(any(target_os = "linux", test))]
 fn parse_rpm_owner(stdout: &str) -> bool {
-    stdout.trim() == "aurora"
+    stdout.trim() == "steamoxide"
 }
 
 #[cfg(target_os = "linux")]
@@ -497,7 +497,7 @@ pub fn apply_pending_on_start() -> bool {
             Ok(relaunch_path) => {
                 if let Err(e) = std::process::Command::new(&relaunch_path).spawn() {
                     tracing::warn!(
-                        "updated Aurora but failed to relaunch {}: {e}",
+                        "updated SteamOxide but failed to relaunch {}: {e}",
                         relaunch_path.display()
                     );
                     return false;
@@ -516,7 +516,7 @@ pub fn apply_pending_on_start() -> bool {
     }
 }
 
-/// Spawns the newly installed Aurora executable after `ui::native::run` has
+/// Spawns the newly installed SteamOxide executable after `ui::native::run` has
 /// returned and the single-instance IPC socket is closed.
 pub fn finish_relaunch_if_requested() {
     #[cfg(target_os = "linux")]
@@ -537,7 +537,10 @@ fn replace_appimage(staged: &std::path::Path, target: &std::path::Path) -> Resul
         .parent()
         .ok_or_else(|| "AppImage target has no parent directory".to_string())?;
     let hex = client::ipc::os_random_hex(8);
-    let tmp = parent.join(format!(".aurora-update.{}-{hex}.tmp", std::process::id()));
+    let tmp = parent.join(format!(
+        ".steamoxide-update.{}-{hex}.tmp",
+        std::process::id()
+    ));
     let res = (|| -> std::io::Result<()> {
         let mut src = std::fs::File::open(staged)?;
         let mut opts = std::fs::OpenOptions::new();
@@ -580,7 +583,7 @@ fn install_staged(
     let relaunch_path = match kind {
         InstallKind::AppImage(target) => target.clone(),
         InstallKind::Pacman | InstallKind::Apt | InstallKind::Dnf => {
-            let usr_bin = PathBuf::from("/usr/bin/aurora");
+            let usr_bin = PathBuf::from("/usr/bin/steamoxide");
             if usr_bin.exists() {
                 usr_bin
             } else {
@@ -789,7 +792,11 @@ fn block_on<T>(f: impl std::future::Future<Output = T>) -> T {
 fn http() -> reqwest::Client {
     static HTTP: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(|| {
         reqwest::Client::builder()
-            .user_agent(concat!("Aurora/", env!("CARGO_PKG_VERSION"), " (updater)"))
+            .user_agent(concat!(
+                "SteamOxide/",
+                env!("CARGO_PKG_VERSION"),
+                " (updater)"
+            ))
             .https_only(true)
             .connect_timeout(Duration::from_secs(15))
             .read_timeout(Duration::from_secs(60))
@@ -822,25 +829,25 @@ fn select_asset<'a>(kind: &InstallKind, assets: &'a [ApiAsset]) -> Option<&'a Ap
     match kind {
         #[cfg(target_os = "linux")]
         InstallKind::Pacman => assets.iter().find(|a| {
-            a.name.starts_with("aurora-bin-")
+            a.name.starts_with("steamoxide-bin-")
                 && a.name.ends_with("-x86_64.pkg.tar.zst")
                 && is_safe_setup_name(&a.name)
         }),
         #[cfg(target_os = "linux")]
         InstallKind::Apt => assets.iter().find(|a| {
-            a.name.starts_with("aurora_")
+            a.name.starts_with("steamoxide_")
                 && a.name.ends_with("_amd64.deb")
                 && is_safe_setup_name(&a.name)
         }),
         #[cfg(target_os = "linux")]
         InstallKind::Dnf => assets.iter().find(|a| {
-            a.name.starts_with("aurora-")
+            a.name.starts_with("steamoxide-")
                 && a.name.ends_with(".x86_64.rpm")
                 && is_safe_setup_name(&a.name)
         }),
         #[cfg(target_os = "linux")]
         InstallKind::AppImage(_) => assets.iter().find(|a| {
-            a.name.starts_with("Aurora-")
+            a.name.starts_with("SteamOxide-")
                 && a.name.ends_with("-x86_64.AppImage")
                 && is_safe_setup_name(&a.name)
         }),
@@ -852,7 +859,7 @@ fn select_asset<'a>(kind: &InstallKind, assets: &'a [ApiAsset]) -> Option<&'a Ap
                     .iter()
                     .find(|a| a.name.starts_with(prefix) && is_safe_setup_name(&a.name))
             };
-            setup_named("Aurora-Setup").or_else(|| setup_named("SteamInRust-Setup"))
+            setup_named("SteamOxide-Setup").or_else(|| setup_named("SteamInRust-Setup"))
         }
         InstallKind::Unmanaged => None,
     }
@@ -1101,13 +1108,13 @@ fn window(app: &mut SteamApp, ctx: &egui::Context) {
                 ui.set_width(360.0);
                 ui.horizontal(|ui| {
                     w::logo(ui, &t, 28.0);
-                    ui.label(w::text_bold(t!("Aurora update"), 16.0, t.text));
+                    ui.label(w::text_bold(t!("SteamOxide update"), 16.0, t.text));
                 });
                 ui.add_space(10.0);
                 let text = match &status {
                     Status::Checking => t!("Checking for updates…").to_string(),
                     Status::UpToDate => t!(
-                        "Your Aurora client is already up to date ({v}).",
+                        "Your SteamOxide client is already up to date ({v}).",
                         v = env!("CARGO_PKG_VERSION")
                     ),
                     Status::Failed(e) => t!("Couldn't check for updates: {error}", error = e),
@@ -1138,7 +1145,7 @@ fn window(app: &mut SteamApp, ctx: &egui::Context) {
             w::logo(ui, &t, 34.0);
             ui.vertical(|ui| {
                 ui.label(w::text_bold(
-                    t!("Aurora {v} is available", v = release.version),
+                    t!("SteamOxide {v} is available", v = release.version),
                     17.0,
                     t.text,
                 ));
@@ -1214,7 +1221,7 @@ fn window(app: &mut SteamApp, ctx: &egui::Context) {
                             w::Kind::Ghost,
                             w::Size::Md,
                         )
-                        .on_hover_text(t!("It installs the next time you open Aurora"))
+                        .on_hover_text(t!("It installs the next time you open SteamOxide"))
                         .clicked()
                         {
                             close = true;
@@ -1419,29 +1426,31 @@ mod tests {
     fn validates_setup_names_private_staging_and_sha256_before_exec() {
         use sha2::{Digest, Sha256};
 
-        assert!(super::is_safe_setup_name("Aurora-Setup-0.9.1.exe"));
+        assert!(super::is_safe_setup_name("SteamOxide-Setup-0.9.1.exe"));
         assert!(super::is_safe_setup_name("SteamInRust-Setup.EXE"));
         assert!(super::is_safe_setup_name(
-            "aurora-bin-0.9.1-1-x86_64.pkg.tar.zst"
+            "steamoxide-bin-0.9.1-1-x86_64.pkg.tar.zst"
         ));
-        assert!(super::is_safe_setup_name("aurora_0.9.1_amd64.deb"));
-        assert!(super::is_safe_setup_name("aurora-0.9.1-1.x86_64.rpm"));
-        assert!(super::is_safe_setup_name("Aurora-0.9.1-x86_64.AppImage"));
+        assert!(super::is_safe_setup_name("steamoxide_0.9.1_amd64.deb"));
+        assert!(super::is_safe_setup_name("steamoxide-0.9.1-1.x86_64.rpm"));
+        assert!(super::is_safe_setup_name(
+            "SteamOxide-0.9.1-x86_64.AppImage"
+        ));
         for bad in [
             "",
             ".exe",
             "..",
-            "../Aurora-Setup.exe",
-            "..\\Aurora-Setup.exe",
-            "../aurora-bin-0.9.1-1-x86_64.pkg.tar.zst",
-            "sub/Aurora-Setup.exe",
-            "sub\\Aurora-Setup.exe",
-            "C:Aurora-Setup.exe",
-            "Aurora-Setup.bat",
-            "Aurora-Setup.exe ",
-            " Aurora-Setup.exe",
-            "Aurora-Setup.exe.",
-            "Aurora\0Setup.exe",
+            "../SteamOxide-Setup.exe",
+            "..\\SteamOxide-Setup.exe",
+            "../steamoxide-bin-0.9.1-1-x86_64.pkg.tar.zst",
+            "sub/SteamOxide-Setup.exe",
+            "sub\\SteamOxide-Setup.exe",
+            "C:SteamOxide-Setup.exe",
+            "SteamOxide-Setup.bat",
+            "SteamOxide-Setup.exe ",
+            " SteamOxide-Setup.exe",
+            "SteamOxide-Setup.exe.",
+            "SteamOxide\0Setup.exe",
         ] {
             assert!(
                 !super::is_safe_setup_name(bad),
@@ -1459,7 +1468,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
         let updates = base.join("cfg").join("updates");
 
-        let payload = b"MZ-fake-aurora-installer-binary";
+        let payload = b"MZ-fake-steamoxide-installer-binary";
         let want: String = Sha256::digest(payload)
             .iter()
             .map(|b| format!("{b:02x}"))
@@ -1467,7 +1476,7 @@ mod tests {
 
         assert!(super::stage_installer_in(&updates, "../evil.exe", payload).is_err());
         let staged =
-            super::stage_installer_in(&updates, "Aurora-Setup-0.9.1.exe", payload).unwrap();
+            super::stage_installer_in(&updates, "SteamOxide-Setup-0.9.1.exe", payload).unwrap();
 
         #[cfg(unix)]
         {
@@ -1493,7 +1502,7 @@ mod tests {
         assert_eq!(back.pending.as_ref().unwrap().sha256, want);
 
         let legacy =
-            r#"{"auto":false,"skipped":"0.8.0","pending":["0.9.1","/tmp/Aurora-Setup.exe"]}"#;
+            r#"{"auto":false,"skipped":"0.8.0","pending":["0.9.1","/tmp/SteamOxide-Setup.exe"]}"#;
         let legacy_parsed: super::Settings = serde_json::from_str(legacy).unwrap();
         assert!(!legacy_parsed.auto);
         assert_eq!(legacy_parsed.skipped.as_deref(), Some("0.8.0"));
@@ -1506,7 +1515,7 @@ mod tests {
         assert!(super::verify_staged_setup_in(&updates, &staged, &want));
 
         // ...refuses files outside updates_root even with valid hash...
-        let outside = base.join("Aurora-Setup-0.9.1.exe");
+        let outside = base.join("SteamOxide-Setup-0.9.1.exe");
         std::fs::write(&outside, payload).unwrap();
         assert!(!super::verify_staged_setup_in(&updates, &outside, &want));
 
@@ -1521,43 +1530,47 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn detects_package_owners_and_selects_linux_assets() {
-        assert!(super::parse_pacman_owner("aurora-bin\n"));
-        assert!(!super::parse_pacman_owner("aurora-git\n"));
-        assert!(!super::parse_pacman_owner("aurora\n"));
+        assert!(super::parse_pacman_owner("steamoxide-bin\n"));
+        assert!(!super::parse_pacman_owner("steamoxide-git\n"));
+        assert!(!super::parse_pacman_owner("steamoxide\n"));
         assert!(!super::parse_pacman_owner(""));
 
-        assert!(super::parse_dpkg_owner("aurora: /opt/aurora/aurora\n"));
-        assert!(!super::parse_dpkg_owner("aurora-dev: /opt/aurora/aurora\n"));
+        assert!(super::parse_dpkg_owner(
+            "steamoxide: /opt/steamoxide/steamoxide\n"
+        ));
+        assert!(!super::parse_dpkg_owner(
+            "steamoxide-dev: /opt/steamoxide/steamoxide\n"
+        ));
         assert!(!super::parse_dpkg_owner(""));
 
-        assert!(super::parse_rpm_owner("aurora"));
-        assert!(super::parse_rpm_owner("aurora\n"));
-        assert!(!super::parse_rpm_owner("aurora-git"));
+        assert!(super::parse_rpm_owner("steamoxide"));
+        assert!(super::parse_rpm_owner("steamoxide\n"));
+        assert!(!super::parse_rpm_owner("steamoxide-git"));
 
         let asset = |name: &str| super::ApiAsset {
             name: name.to_string(),
             browser_download_url: format!("https://example.invalid/{name}"),
         };
         let assets = vec![
-            asset("aurora-bin-0.9.2-1-x86_64.pkg.tar.zst"),
-            asset("aurora_0.9.2_amd64.deb"),
-            asset("aurora-0.9.2-1.x86_64.rpm"),
-            asset("Aurora-0.9.2-x86_64.AppImage"),
-            asset("Aurora-0.9.2-x86_64.AppImage.zsync"),
+            asset("steamoxide-bin-0.9.2-1-x86_64.pkg.tar.zst"),
+            asset("steamoxide_0.9.2_amd64.deb"),
+            asset("steamoxide-0.9.2-1.x86_64.rpm"),
+            asset("SteamOxide-0.9.2-x86_64.AppImage"),
+            asset("SteamOxide-0.9.2-x86_64.AppImage.zsync"),
             asset("SHA256SUMS-linux.txt"),
         ];
 
         assert_eq!(
             super::select_asset(&super::InstallKind::Pacman, &assets).map(|a| a.name.as_str()),
-            Some("aurora-bin-0.9.2-1-x86_64.pkg.tar.zst")
+            Some("steamoxide-bin-0.9.2-1-x86_64.pkg.tar.zst")
         );
         assert_eq!(
             super::select_asset(&super::InstallKind::Apt, &assets).map(|a| a.name.as_str()),
-            Some("aurora_0.9.2_amd64.deb")
+            Some("steamoxide_0.9.2_amd64.deb")
         );
         assert_eq!(
             super::select_asset(&super::InstallKind::Dnf, &assets).map(|a| a.name.as_str()),
-            Some("aurora-0.9.2-1.x86_64.rpm")
+            Some("steamoxide-0.9.2-1.x86_64.rpm")
         );
         assert_eq!(
             super::select_asset(
@@ -1565,7 +1578,7 @@ mod tests {
                 &assets
             )
             .map(|a| a.name.as_str()),
-            Some("Aurora-0.9.2-x86_64.AppImage")
+            Some("SteamOxide-0.9.2-x86_64.AppImage")
         );
         assert!(super::select_asset(&super::InstallKind::Unmanaged, &assets).is_none());
     }
@@ -1576,12 +1589,12 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
 
         let base =
-            std::env::temp_dir().join(format!("aurora-appimage-test-{}", std::process::id()));
+            std::env::temp_dir().join(format!("steamoxide-appimage-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).unwrap();
 
-        let staged = base.join("Aurora-0.9.2-x86_64.AppImage");
-        let target = base.join("Aurora.AppImage");
+        let staged = base.join("SteamOxide-0.9.2-x86_64.AppImage");
+        let target = base.join("SteamOxide.AppImage");
         std::fs::write(&staged, b"new-appimage-bytes").unwrap();
         std::fs::write(&target, b"old-appimage-bytes").unwrap();
 
