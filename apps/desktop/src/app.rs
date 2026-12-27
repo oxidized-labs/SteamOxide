@@ -1599,6 +1599,9 @@ impl SteamApp {
 
     /// Exit the app, asking first if a download is in progress (like Steam).
     pub fn request_exit(&mut self, ctx: &egui::Context) {
+        if crate::updater::block_exit_if_installing() {
+            return;
+        }
         if self.downloading() {
             self.confirm_exit = true;
         } else {
@@ -1832,10 +1835,8 @@ impl eframe::App for SteamApp {
             ctx.set_zoom_factor(self.prefs.zoom);
             self.applied_zoom = self.prefs.zoom;
         }
-        // Update checks (not in demo/preview runs).
-        if !self.demo {
-            crate::updater::tick(self, &ctx);
-        }
+        // Update checks (automatic checks are skipped in demo/preview runs).
+        crate::updater::tick(self, &ctx);
 
         let mut actions = Vec::new();
         {

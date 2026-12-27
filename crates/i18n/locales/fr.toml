@@ -1320,6 +1320,7 @@
 "Downloading {v}… {pct}%" = "Téléchargement de la {v}… {pct} %"
 "Version {v} is ready to install" = "La version {v} est prête à être installée"
 "Couldn't check for updates: {error}" = "Impossible de rechercher des mises à jour : {error}"
+"Couldn't install the update: {error}" = "Impossible d'installer la mise à jour : {error}"
 "This copy wasn't installed with the setup, so updates are only announced, not installed." = "Cette copie n'a pas été installée avec le programme d'installation : les mises à jour sont seulement annoncées, pas installées."
 "Show" = "Afficher"
 "Download updates automatically and install them on restart" = "Télécharger les mises à jour automatiquement et les installer au redémarrage"

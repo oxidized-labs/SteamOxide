@@ -74,11 +74,15 @@ fn main() -> eframe::Result {
         persist_window: false,
         ..Default::default()
     };
-    ui::native::run(
+    let res = ui::native::run(
         "SteamOxide",
         options,
         Box::new(move |cc| Ok(Box::new(app::SteamApp::new(cc, link)))),
-    )
+    );
+    if res.is_ok() {
+        updater::finish_relaunch_if_requested();
+    }
+    res
 }
 
 /// glibc's malloc raises its mmap threshold (up to 32 MiB) each time a big
