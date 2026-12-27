@@ -1599,6 +1599,9 @@ impl SteamApp {
 
     /// Exit the app, asking first if a download is in progress (like Steam).
     pub fn request_exit(&mut self, ctx: &egui::Context) {
+        if crate::updater::block_exit_if_installing() {
+            return;
+        }
         if self.downloading() {
             self.confirm_exit = true;
         } else {

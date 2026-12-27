@@ -574,11 +574,26 @@ pub fn forward_to_running(arg: &str, activation_token: Option<&str>) -> bool {
     )
 }
 
+fn bind_listener() -> std::io::Result<TcpListener> {
+    let mut last_err = None;
+    for attempt in 0..4 {
+        match TcpListener::bind(("127.0.0.1", PORT)) {
+            Ok(listener) => return Ok(listener),
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse && attempt < 3 => {
+                last_err = Some(e);
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| std::io::Error::from(std::io::ErrorKind::AddrInUse)))
+}
+
 /// Listen for authenticated links from later launches. Each line received
 /// carries `<token> <link|show>` or `<token> activate ["<link|show>","<activation token>"]`.
 pub fn listen(ctx: egui::Context) -> mpsc::Receiver<LinkRequest> {
     let (tx, rx) = mpsc::channel();
-    if let Ok(listener) = TcpListener::bind(("127.0.0.1", PORT)) {
+    if let Ok(listener) = bind_listener() {
         let token = generate_token();
         if let Err(e) = write_token_file(&token_path(), &token) {
             tracing::warn!("links listener disabled: couldn't write instance token: {e}");

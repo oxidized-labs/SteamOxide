@@ -506,7 +506,11 @@ pub fn apply_pending_on_start() -> bool {
                 true
             }
             Err(e) => {
-                tracing::warn!("pending update failed on start: {e}");
+                if let Ok(mut g) = STATE.lock() {
+                    g.status = Status::InstallFailed(e);
+                    g.open = true;
+                    g.last_check = Some(Instant::now());
+                }
                 false
             }
         }
@@ -604,7 +608,10 @@ fn install_staged(
     };
     let (pm_args, manual_cmd): (&[&str], &str) = match kind {
         InstallKind::Pacman => (&["pacman", "-U", "--noconfirm", "--"], "sudo pacman -U"),
-        InstallKind::Apt => (&["apt-get", "install", "-y", "--"], "sudo apt-get install"),
+        InstallKind::Apt => (
+            &["apt-get", "install", "-y", "--allow-downgrades", "--"],
+            "sudo apt-get install --allow-downgrades",
+        ),
         InstallKind::Dnf => (&["dnf", "install", "-y", "--"], "sudo dnf install"),
         InstallKind::AppImage(target) => {
             replace_appimage(setup, target)?;
@@ -708,6 +715,17 @@ pub fn tick(app: &mut SteamApp, ctx: &egui::Context) {
     if open {
         window(app, ctx);
     }
+}
+
+/// Opens the update modal and returns true while an in-app install is running.
+pub fn block_exit_if_installing() -> bool {
+    if let Ok(mut g) = STATE.lock()
+        && matches!(g.status, Status::Installing(_))
+    {
+        g.open = true;
+        return true;
+    }
+    false
 }
 
 fn begin_check(status: &mut Status) -> bool {
