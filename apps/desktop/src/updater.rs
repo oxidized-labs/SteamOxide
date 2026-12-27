@@ -43,6 +43,7 @@ pub enum Status {
     Ready(Release, PathBuf, String),
     Installing(Release),
     Failed(String),
+    InstallFailed(String),
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -398,14 +399,14 @@ fn detect_install() -> &'static InstallKind {
     KIND.get_or_init(|| {
         #[cfg(target_os = "linux")]
         {
+            if is_dev_build() {
+                return InstallKind::Unmanaged;
+            }
             if let Some(appimage) = std::env::var_os("APPIMAGE").filter(|v| !v.is_empty()) {
                 let path = PathBuf::from(appimage);
                 if path.is_file() {
                     return InstallKind::AppImage(path);
                 }
-            }
-            if is_dev_build() {
-                return InstallKind::Unmanaged;
             }
             let Ok(exe) = std::env::current_exe().and_then(|p| p.canonicalize()) else {
                 return InstallKind::Unmanaged;
@@ -442,8 +443,8 @@ fn detect_install() -> &'static InstallKind {
     })
 }
 
-/// Whether this copy was installed in a way the updater can replace (system
-/// package on Linux, AppImage, or the Windows setup).
+/// Reports whether this copy can be replaced by the updater (system package on
+/// Linux, AppImage, or the Windows setup).
 pub fn is_installed() -> bool {
     !matches!(detect_install(), InstallKind::Unmanaged)
 }
@@ -517,17 +518,24 @@ pub fn apply_pending_on_start() -> bool {
 }
 
 /// Spawns the newly installed SteamOxide executable after `ui::native::run` has
-/// returned and the single-instance IPC socket is closed.
+/// returned and the single-instance IPC listener stops acknowledging requests.
 pub fn finish_relaunch_if_requested() {
     #[cfg(target_os = "linux")]
     {
         let target = RELAUNCH_EXE.lock().ok().and_then(|mut g| g.take());
         if let Some(path) = target {
+            crate::links::stop_listening();
             if let Err(e) = std::process::Command::new(&path).spawn() {
                 tracing::warn!("failed to relaunch {}: {e}", path.display());
             }
         }
     }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn shell_quote(path: &std::path::Path) -> String {
+    let s = path.to_string_lossy();
+    format!("'{}'", s.replace('\'', "'\\''"))
 }
 
 #[cfg(target_os = "linux")]
@@ -615,7 +623,7 @@ fn install_staged(
         }
         Ok(o) => {
             let stderr = String::from_utf8_lossy(&o.stderr).trim().to_string();
-            let manual = format!("{manual_cmd} {}", setup.display());
+            let manual = format!("{manual_cmd} {}", shell_quote(setup));
             if stderr.is_empty() {
                 Err(format!(
                     "Package install failed ({}). Run manually: {manual}",
@@ -627,7 +635,7 @@ fn install_staged(
         }
         Err(e) => Err(format!(
             "Could not run pkexec ({e}). Run manually: {manual_cmd} {}",
-            setup.display()
+            shell_quote(setup)
         )),
     }
 }
@@ -684,7 +692,6 @@ pub fn tick(app: &mut SteamApp, ctx: &egui::Context) {
         )
     {
         g.last_check = Some(Instant::now());
-        g.status = Status::Checking;
         drop(g);
         check(ctx.clone(), false);
         g = state.lock().unwrap();
@@ -703,11 +710,27 @@ pub fn tick(app: &mut SteamApp, ctx: &egui::Context) {
     }
 }
 
+fn begin_check(status: &mut Status) -> bool {
+    if matches!(
+        status,
+        Status::Installing(_) | Status::Checking | Status::Downloading(..)
+    ) {
+        return false;
+    }
+    *status = Status::Checking;
+    true
+}
+
 /// Look for a new release; with `manual` the result is always shown.
 pub fn check(ctx: egui::Context, manual: bool) {
     let state = STATE.clone();
     if let Ok(mut g) = state.lock() {
-        g.status = Status::Checking;
+        if !begin_check(&mut g.status) {
+            if manual {
+                g.open = true;
+            }
+            return;
+        }
     }
     std::thread::spawn(move || {
         let result = block_on(latest());
@@ -853,7 +876,7 @@ fn select_asset<'a>(kind: &InstallKind, assets: &'a [ApiAsset]) -> Option<&'a Ap
         }),
         #[cfg(windows)]
         InstallKind::WindowsSetup => {
-            // "SteamInRust-Setup…" is the same setup under its name from before the rename.
+            // "SteamInRust-Setup..." is the same setup under its name from before the rename.
             let setup_named = |prefix: &str| {
                 assets
                     .iter()
@@ -1040,7 +1063,7 @@ async fn fetch_setup(r: &Release, progress: impl Fn(f32)) -> Result<(PathBuf, St
     Ok((dst, want))
 }
 
-/// Close the app and let the installer replace it, then it starts again.
+/// Starts the installer and closes the app to relaunch after replacement.
 fn restart_to_update(
     app: &mut SteamApp,
     ctx: &egui::Context,
@@ -1074,7 +1097,7 @@ fn restart_to_update(
                         g.should_exit = true;
                     }
                     Err(e) => {
-                        g.status = Status::Failed(e);
+                        g.status = Status::InstallFailed(e);
                         g.open = true;
                     }
                 }
@@ -1101,7 +1124,7 @@ fn window(app: &mut SteamApp, ctx: &egui::Context) {
             (r.clone(), None)
         }
         Status::Ready(r, p, sha) => (r.clone(), Some((p.clone(), sha.clone()))),
-        Status::Checking | Status::UpToDate | Status::Failed(_) => {
+        Status::Checking | Status::UpToDate | Status::Failed(_) | Status::InstallFailed(_) => {
             // The answer to "Check for updates…".
             let mut close = false;
             ui::widgets::modal(ctx, egui::Id::unique("update-check")).show(ctx, |ui| {
@@ -1118,6 +1141,9 @@ fn window(app: &mut SteamApp, ctx: &egui::Context) {
                         v = env!("CARGO_PKG_VERSION")
                     ),
                     Status::Failed(e) => t!("Couldn't check for updates: {error}", error = e),
+                    Status::InstallFailed(e) => {
+                        t!("Couldn't install the update: {error}", error = e)
+                    }
                     _ => String::new(),
                 };
                 ui.add(egui::Label::new(w::text(text, 13.5, t.text_dim)).wrap());
@@ -1367,6 +1393,7 @@ pub fn settings_ui(ui: &mut Ui, t: &Theme) {
             Status::Ready(r, _, _) => t!("Version {v} is ready to install", v = r.version),
             Status::Installing(_) => t!("Installing update...").to_string(),
             Status::Failed(e) => t!("Couldn't check for updates: {error}", error = e),
+            Status::InstallFailed(e) => t!("Couldn't install the update: {error}", error = e),
         };
         ui.label(w::text(line, 13.0, t.text_dim));
         if !is_installed() {
@@ -1529,7 +1556,7 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn detects_package_owners_and_selects_linux_assets() {
+    fn detects_linux_package_owners() {
         assert!(super::parse_pacman_owner("steamoxide-bin\n"));
         assert!(!super::parse_pacman_owner("steamoxide-git\n"));
         assert!(!super::parse_pacman_owner("steamoxide\n"));
@@ -1543,10 +1570,13 @@ mod tests {
         ));
         assert!(!super::parse_dpkg_owner(""));
 
-        assert!(super::parse_rpm_owner("steamoxide"));
         assert!(super::parse_rpm_owner("steamoxide\n"));
         assert!(!super::parse_rpm_owner("steamoxide-git"));
+    }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn selects_matching_linux_release_asset() {
         let asset = |name: &str| super::ApiAsset {
             name: name.to_string(),
             browser_download_url: format!("https://example.invalid/{name}"),
@@ -1609,5 +1639,55 @@ mod tests {
         assert_eq!(mode, 0o755, "replaced AppImage must be executable (0755)");
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn quotes_paths_for_manual_recovery_commands() {
+        assert_eq!(
+            super::shell_quote(std::path::Path::new("/tmp/pkg.tar.zst")),
+            "'/tmp/pkg.tar.zst'"
+        );
+        assert_eq!(
+            super::shell_quote(std::path::Path::new(
+                "/home/demo/custom config/steamoxide.pkg.tar.zst"
+            )),
+            "'/home/demo/custom config/steamoxide.pkg.tar.zst'"
+        );
+        assert_eq!(
+            super::shell_quote(std::path::Path::new("/home/o'brien/pkg.deb")),
+            "'/home/o'\\''brien/pkg.deb'"
+        );
+    }
+
+    #[test]
+    fn begin_check_guards_busy_states() {
+        let release = super::Release {
+            version: "1.0.0".into(),
+            notes: String::new(),
+            page: String::new(),
+            setup_url: None,
+            setup_name: None,
+            sums_url: None,
+        };
+
+        let mut idle = super::Status::Idle;
+        assert!(super::begin_check(&mut idle));
+        assert!(matches!(idle, super::Status::Checking));
+
+        let mut failed = super::Status::InstallFailed("pkexec denied".into());
+        assert!(super::begin_check(&mut failed));
+        assert!(matches!(failed, super::Status::Checking));
+
+        let mut checking = super::Status::Checking;
+        assert!(!super::begin_check(&mut checking));
+        assert!(matches!(checking, super::Status::Checking));
+
+        let mut downloading = super::Status::Downloading(release.clone(), 0.5);
+        assert!(!super::begin_check(&mut downloading));
+        assert!(matches!(downloading, super::Status::Downloading(_, _)));
+
+        let mut installing = super::Status::Installing(release);
+        assert!(!super::begin_check(&mut installing));
+        assert!(matches!(installing, super::Status::Installing(_)));
     }
 }

@@ -483,7 +483,20 @@ fn parse_request(payload: &str) -> Option<LinkRequest> {
     })
 }
 
+#[cfg(target_os = "linux")]
+static SHUTTING_DOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Stops accepting forwarded single-instance requests before spawning a relaunch child.
+#[cfg(target_os = "linux")]
+pub fn stop_listening() {
+    SHUTTING_DOWN.store(true, std::sync::atomic::Ordering::Release);
+}
+
 fn accept_one(mut stream: TcpStream, expected_token: &str) -> Option<LinkRequest> {
+    #[cfg(target_os = "linux")]
+    if SHUTTING_DOWN.load(std::sync::atomic::Ordering::Acquire) {
+        return None;
+    }
     if !stream.peer_addr().is_ok_and(|a| a.ip().is_loopback()) {
         return None;
     }

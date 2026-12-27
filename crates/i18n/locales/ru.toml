@@ -1421,6 +1421,7 @@
 "Downloading {v}… {pct}%" = "Загрузка {v}… {pct}%"
 "Version {v} is ready to install" = "Версия {v} готова к установке"
 "Couldn't check for updates: {error}" = "Не удалось проверить обновления: {error}"
+"Couldn't install the update: {error}" = "Не удалось установить обновление: {error}"
 "This copy wasn't installed with the setup, so updates are only announced, not installed." = "Эта копия установлена не через установщик, поэтому об обновлениях только сообщается, но они не устанавливаются."
 "Show" = "Показать"
 "Download updates automatically and install them on restart" = "Скачивать обновления автоматически и устанавливать при перезапуске"
