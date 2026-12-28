@@ -78,7 +78,8 @@ pub mod logfile {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_millis())
                 .unwrap_or(0);
-            let _ = writeln!(f, "[{t} pid {}] {args}", std::process::id());
+            let line = format!("[{t} pid {}] {args}\n", std::process::id());
+            let _ = f.write_all(line.as_bytes());
         }
     }
 }

@@ -536,6 +536,9 @@ pub enum GameEvent {
         friend: u64,
         connect: String,
     },
+    /// A friend's game, lobby, server or rich presence changed while the
+    /// game runs (PersonaStateChange_t).
+    FriendChanged(Friend),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -730,6 +733,17 @@ pub struct Friend {
     pub relationship: u32,
     /// Game they're playing (0 = none).
     pub game: u32,
+    /// Lobby the friend is in (0 = none), exposed via `FriendGameInfo_t`.
+    #[serde(default)]
+    pub lobby: u64,
+    /// Their game server (IPv4, host order) and its port, 0 when none.
+    #[serde(default)]
+    pub server_ip: u32,
+    #[serde(default)]
+    pub server_port: u16,
+    /// Their rich presence (key, value).
+    #[serde(default)]
+    pub rich: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

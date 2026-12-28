@@ -166,9 +166,11 @@ fn package() -> Result {
     )?;
     let release = root.join("target").join("release");
     copy(&release.join("steamoxide.exe"), &stage.join("steamoxide.exe"))?;
+    // Uses Valve's names (`steamclient64.dll` for 64-bit, `steamclient.dll`
+    // for 32-bit) so bare-name DLL loads resolve without reading the registry.
     copy(
         &release.join("steamclient.dll"),
-        &stage.join("steamclient.dll"),
+        &stage.join("steamclient64.dll"),
     )?;
     // The headless Steam host for Steam-DRM games (loads the user's own
     // steamclient64.dll; nothing of Valve's is bundled).
@@ -206,10 +208,17 @@ fn package() -> Result {
         ),
     }
 
-    // The same DLL for 32-bit games, when a 32-bit MinGW is around.
+    // The 32-bit DLL for 32-bit games, when a 32-bit MinGW is around.
     if gcc32().is_some() {
-        copy(&steamclient32(true)?, &stage.join("steamclient32.dll"))?;
+        let dll32 = steamclient32(true)?;
+        copy(&dll32, &stage.join("steamclient.dll"))?;
+        copy(&dll32, &stage.join("steamclient32.dll"))?;
     } else {
+        // Keep the old name usable for 64-bit games when no 32-bit build exists.
+        copy(
+            &release.join("steamclient.dll"),
+            &stage.join("steamclient.dll"),
+        )?;
         eprintln!(
             "warning: no 32-bit MinGW found: 32-bit games will start without Steam features (no steamclient32.dll)."
         );
