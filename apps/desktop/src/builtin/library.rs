@@ -701,7 +701,7 @@ impl Extension for Library {
                         ctx.act(extensions::Action::ReloadLocal);
                         self.shortcut_for_finished(ctx, *app_id);
                     }
-                    Err(e) => ctx.toast(t!("Download failed: {error}", error = e)),
+                    Err(e) => ctx.toast(t!("Download failed: {error}", error = i18n::tr_dyn(e))),
                 }
             }
         }
@@ -1918,7 +1918,7 @@ impl Library {
             .map(|g| (g.app_id, g.library.clone()))
             .collect();
         for (id, lib) in due {
-            self.queue_install(ctx, id, Some(lib));
+            self.queue_request(ctx, id, Some(lib), String::new(), true, false);
         }
     }
 
@@ -4979,6 +4979,18 @@ impl Library {
         library: Option<std::path::PathBuf>,
         platform: String,
     ) {
+        self.queue_request(ctx, id, library, platform, false, false);
+    }
+
+    fn queue_request(
+        &mut self,
+        ctx: &mut Ctx,
+        id: AppId,
+        library: Option<std::path::PathBuf>,
+        platform: String,
+        auto: bool,
+        check: bool,
+    ) {
         let s = self.games.get(&id).cloned().unwrap_or_default();
         let library = library
             .or_else(|| ctx.local.libraries.first().cloned())
@@ -5006,6 +5018,8 @@ impl Library {
             skip_dlc: s.disabled_dlc.iter().copied().collect(),
             add_dlc: s.enabled_dlc.iter().copied().collect(),
             platform,
+            auto,
+            check,
         }));
         ctx.toast(t!("Added to downloads"));
     }
@@ -5075,13 +5089,20 @@ impl Library {
                     ui.label(w::text(format!("{}  {}", icons::WARNING, t!("Not enough free space on this drive.")), 13.0, t.danger));
                 }
             }
+            let selected_lib = dlg.library.clone();
+            let writable = dlg.is_writable(&selected_lib);
+            if !writable {
+                ui.label(w::text(format!("{}  {}", icons::WARNING, i18n::tr_dyn(client::download::LIBRARY_READ_ONLY)), 13.0, t.danger));
+            }
             ui.add_space(6.0);
             w::check(ui, t, &mut dlg.desktop, t!("Create a desktop shortcut"));
             ui.add_space(14.0);
             ui.horizontal(|ui| {
-                if w::button(ui, t, Some(icons::DOWNLOAD), t!("Install"), w::Kind::Primary, w::Size::Md).clicked() {
-                    go = true;
-                }
+                ui.add_enabled_ui(writable, |ui| {
+                    if w::button(ui, t, Some(icons::DOWNLOAD), t!("Install"), w::Kind::Primary, w::Size::Md).clicked() {
+                        go = true;
+                    }
+                });
                 if w::button(ui, t, None, t!("Cancel"), w::Kind::Secondary, w::Size::Md).clicked() {
                     close = true;
                 }
@@ -5150,7 +5171,7 @@ impl Library {
                 n = bad
             ));
             if let Some(g) = ctx.local.games.iter().find(|g| g.app_id == id).cloned() {
-                self.queue_install(ctx, id, Some(g.library.clone()));
+                self.queue_request(ctx, id, Some(g.library.clone()), String::new(), false, true);
             }
         }
         self.reports.insert(id, report);
@@ -6294,6 +6315,8 @@ pub(crate) struct InstallDialog {
     platform: String,
     /// Offer the choice: a Linux system and a game with both builds.
     choose_platform: bool,
+    folder: String,
+    writable_cache: HashMap<std::path::PathBuf, (std::time::Instant, bool)>,
 }
 
 impl InstallDialog {
@@ -6305,14 +6328,32 @@ impl InstallDialog {
             libraries.push(default);
         }
         let owned = ctx.state.apps.as_ref().and_then(|a| a.get(&app));
+        let folder = owned
+            .map(|o| {
+                if !o.install_dir.is_empty() {
+                    o.install_dir.clone()
+                } else {
+                    o.name.clone()
+                }
+            })
+            .unwrap_or_default();
         let choose_platform = cfg!(not(windows))
             && owned.is_some_and(|o| {
                 client::download::has_build(o, "linux") && client::download::has_build(o, "windows")
             });
-        // Pick the library with the most free space.
+        let mut writable_cache = HashMap::new();
+        let now = std::time::Instant::now();
+        for lib in &libraries {
+            let dir = lib.join("steamapps").join("common").join(&folder);
+            let ok = client::download::could_install_into(lib, &dir);
+            writable_cache.insert(lib.clone(), (now, ok));
+        }
+        // Prefer writable libraries, then pick the one with the most free space.
         let library = libraries
             .iter()
+            .filter(|l| writable_cache.get(*l).is_some_and(|(_, ok)| *ok))
             .max_by_key(|l| fs4_free(l).unwrap_or(0))
+            .or_else(|| libraries.iter().max_by_key(|l| fs4_free(l).unwrap_or(0)))
             .cloned()
             .unwrap_or_default();
         Self {
@@ -6322,7 +6363,22 @@ impl InstallDialog {
             desktop: true,
             platform: "windows".into(),
             choose_platform,
+            folder,
+            writable_cache,
         }
+    }
+
+    fn is_writable(&mut self, lib: &std::path::Path) -> bool {
+        let now = std::time::Instant::now();
+        if let Some((at, ok)) = self.writable_cache.get(lib)
+            && now.duration_since(*at) < std::time::Duration::from_secs(30)
+        {
+            return *ok;
+        }
+        let dir = lib.join("steamapps").join("common").join(&self.folder);
+        let ok = client::download::could_install_into(lib, &dir);
+        self.writable_cache.insert(lib.to_path_buf(), (now, ok));
+        ok
     }
 
     /// Download size of the chosen build (base game, no DLC).

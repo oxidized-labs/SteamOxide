@@ -2756,3 +2756,11 @@
 "Continue playing" = "Seguir jugando"
 "Show sidebar" = "Mostrar barra lateral"
 "Hide sidebar" = "Ocultar barra lateral"
+
+"Update games in place" = "Actualizar juegos en su sitio"
+"Writes only the parts that changed into the installed files, so even a very big game needs little free space. Off: builds every changed file anew next to the old one first." = "Escribe solo las partes que cambiaron en los archivos instalados, así que incluso un juego muy grande necesita poco espacio libre. Desactivado: crea primero una copia nueva de cada archivo cambiado junto al anterior."
+"Keep the old version until an update is complete" = "Mantener la versión anterior hasta completar la actualización"
+"Saves the replaced parts meanwhile, so cancelling an update brings the old version back. Off: takes less space, but an update you cancel halfway has to finish before you can play." = "Guarda las partes reemplazadas mientras tanto para poder restaurar la versión anterior si cancelas la actualización. Desactivado: ocupa menos espacio, pero tendrás que terminar la actualización antes de jugar."
+"SteamOxide can't write to this library folder, so the game would download but never show as installed. Install it in another folder, or give your user account write access to this one." = "SteamOxide no puede escribir en esta carpeta de biblioteca, así que el juego se descargaría pero no aparecería como instalado. Instálalo en otra carpeta o da permisos de escritura a tu usuario en esta."
+"The update was already changing the game's files. It has to finish before you can play." = "La actualización ya estaba cambiando los archivos del juego. Debe finalizar antes de poder jugar."
+"This game has an unfinished update and can't start until it finishes." = "Este juego tiene una actualización sin terminar y no se puede iniciar hasta que finalice."
