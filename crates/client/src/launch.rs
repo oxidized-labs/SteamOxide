@@ -577,6 +577,33 @@ pub fn steamclient_dll(is64: bool) -> Option<PathBuf> {
         .find(|p| pe_is_64bit(p) == Some(is64))
 }
 
+/// Prepends `dir` to `PATH`, keeping the existing entries.
+#[cfg(windows)]
+fn path_with_dll_dir(dir: &Path, old: Option<&std::ffi::OsStr>) -> Option<std::ffi::OsString> {
+    let mut dirs = vec![dir.to_path_buf()];
+    if let Some(old) = old {
+        dirs.extend(std::env::split_paths(old));
+    }
+    std::env::join_paths(dirs).ok()
+}
+
+/// Prepends Proton's Steam folder to `WINEPATH` so bare-name
+/// `LoadLibrary("steamclient64.dll")` calls resolve when lsteamclient is off.
+#[cfg(not(windows))]
+fn winepath_with_steam_dir(old: Option<&std::ffi::OsStr>) -> std::ffi::OsString {
+    const STEAM_DIR: &str = r"C:\Program Files (x86)\Steam";
+    let Some(old) = old.and_then(|s| s.to_str()).filter(|s| !s.is_empty()) else {
+        return std::ffi::OsString::from(STEAM_DIR);
+    };
+    let mut parts = vec![STEAM_DIR];
+    for entry in old.split(';').filter(|p| !p.is_empty()) {
+        if !entry.eq_ignore_ascii_case(STEAM_DIR) {
+            parts.push(entry);
+        }
+    }
+    std::ffi::OsString::from(parts.join(";"))
+}
+
 /// Arguments for starting an installed game: `user` comes from the player's
 /// local Launch Options (eligible for `VAR=val` and `%command%` wrappers),
 /// while `connect` comes from an untrusted remote invite, link, or Rich
@@ -734,6 +761,22 @@ pub fn spawn_with_steamclient(
     let connect = safe_connect_args(&args.connect)?;
     let opts = UserOptions::parse(&args.user);
     let mut cmd = command(app, install_dir, &opts, &connect)?;
+    // Some games load `steamclient64.dll` by bare name instead of reading the
+    // registry path. Putting the DLL folder first on PATH matches Steam's lookup.
+    #[cfg(windows)]
+    {
+        let is64 = exe_is_64bit(app, install_dir).unwrap_or(true);
+        if let Some(dir) = steamclient_dll(is64).and_then(|d| d.parent().map(Path::to_path_buf)) {
+            if let Some(path) = path_with_dll_dir(&dir, std::env::var_os("PATH").as_deref()) {
+                cmd.env("PATH", path);
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    cmd.env(
+        "WINEPATH",
+        winepath_with_steam_dir(std::env::var_os("WINEPATH").as_deref()),
+    );
     let id = app.app_id.to_string();
     let overlay_on = app_overlay_enabled(app.app_id);
     cmd.env(crate::ipc::protocol::ENV_IPC, ipc_env)
@@ -5514,6 +5557,36 @@ mod tests {
         );
         clear_mode_cache();
         assert_eq!(mode_lookup(&(full.app_id, dir, true)), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn dll_folder_goes_first_on_path() {
+        let old = std::env::join_paths([r"C:\Windows", r"C:\Windows\System32"]).unwrap();
+        let path = super::path_with_dll_dir(Path::new(r"D:\Games\SteamOxide"), Some(&old)).unwrap();
+        let dirs: Vec<PathBuf> = std::env::split_paths(&path).collect();
+        assert_eq!(
+            dirs,
+            [
+                PathBuf::from(r"D:\Games\SteamOxide"),
+                PathBuf::from(r"C:\Windows"),
+                PathBuf::from(r"C:\Windows\System32"),
+            ]
+        );
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn winepath_prepends_steam_dir() {
+        assert_eq!(
+            super::winepath_with_steam_dir(None),
+            r"C:\Program Files (x86)\Steam"
+        );
+        let existing = std::ffi::OsStr::new(r"Z:\custom\bin;C:\program files (x86)\steam");
+        assert_eq!(
+            super::winepath_with_steam_dir(Some(existing)),
+            r"C:\Program Files (x86)\Steam;Z:\custom\bin"
+        );
     }
 }
 

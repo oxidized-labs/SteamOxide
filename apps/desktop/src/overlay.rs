@@ -2628,6 +2628,23 @@ fn friend_row(
             open_chat(app, p.steam_id, actions);
             ui.close();
         }
+        // Offers joining a friend's lobby or match when playing the same game.
+        if let (Some(game), Some(args)) = (
+            app.state.playing.filter(|g| p.game_app_id == Some(*g)),
+            p.join_args(),
+        ) {
+            if w::menu_item(ui, t, icons::PLAY, t!("Join game"))
+                .on_hover_text(&args)
+                .clicked()
+            {
+                app.client.send(Command::JoinRunningGame {
+                    app_id: game,
+                    friend: p.steam_id,
+                    connect: args,
+                });
+                ui.close();
+            }
+        }
         for (option, label) in &options {
             if w::menu_item(ui, t, icons::USER_PLUS, label).clicked() {
                 invite = Some(option.clone());
