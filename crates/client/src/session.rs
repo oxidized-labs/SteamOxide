@@ -667,6 +667,9 @@ struct Online {
     /// `FriendChanged`. Older 32-bit DLLs drop the whole batch on an unknown
     /// event variant.
     friend_updates: std::collections::HashSet<AppId>,
+    /// Games launched with our `steamclient` DLL (actual IPC event consumers,
+    /// excluding `HeadlessHost` / `NoSteam` entries that only carry an overlay token).
+    steamclient_apps: std::collections::HashSet<AppId>,
     apps: HashMap<AppId, OwnedApp>,
     playing: Option<AppId>,
     /// Process ids of games we started.
@@ -838,6 +841,7 @@ async fn online(
         personas: HashMap::new(),
         friend_rich: HashMap::new(),
         friend_updates: Default::default(),
+        steamclient_apps: Default::default(),
         apps: HashMap::new(),
         playing: None,
         running: HashMap::new(),
@@ -2172,6 +2176,7 @@ async fn online(
                 }
                 if let Some(token) = st.launch_tokens.remove(&app_id) {
                     st.friend_updates.remove(&app_id);
+                    st.steamclient_apps.remove(&app_id);
                     launch::swap_exited(&token);
                     st.ipc.forget(&token);
                     crate::ipc::game_closed(&conn, &st.auth, app_id);
@@ -4104,7 +4109,7 @@ impl Online {
         };
         if self.running.contains_key(&app_id) {
             // Forward join requests to a running game instead of reporting it as already running.
-            if !args.connect.trim().is_empty() && self.launch_tokens.contains_key(&app_id) {
+            if !args.connect.trim().is_empty() && self.steamclient_apps.contains(&app_id) {
                 let lobby = lobby_of(&args.connect);
                 let friend = self
                     .personas
@@ -4349,6 +4354,7 @@ impl Online {
                             self.vpad_users.insert(app_id, vpad_include_xbox);
                         }
                         self.launch_tokens.insert(app_id, token.clone());
+                        self.steamclient_apps.insert(app_id);
                         if is64 != Some(false) {
                             self.friend_updates.insert(app_id);
                         } else {

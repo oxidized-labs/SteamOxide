@@ -591,17 +591,19 @@ fn path_with_dll_dir(dir: &Path, old: Option<&std::ffi::OsStr>) -> Option<std::f
 /// `LoadLibrary("steamclient64.dll")` calls resolve when lsteamclient is off.
 #[cfg(not(windows))]
 fn winepath_with_steam_dir(old: Option<&std::ffi::OsStr>) -> std::ffi::OsString {
-    const STEAM_DIR: &str = r"C:\Program Files (x86)\Steam";
-    let Some(old) = old.and_then(|s| s.to_str()).filter(|s| !s.is_empty()) else {
-        return std::ffi::OsString::from(STEAM_DIR);
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    const STEAM_DIR: &[u8] = br"C:\Program Files (x86)\Steam";
+    let Some(old) = old.filter(|s| !s.is_empty()) else {
+        return std::ffi::OsString::from_vec(STEAM_DIR.to_vec());
     };
-    let mut parts = vec![STEAM_DIR];
-    for entry in old.split(';').filter(|p| !p.is_empty()) {
+    let mut out = STEAM_DIR.to_vec();
+    for entry in old.as_bytes().split(|&b| b == b';').filter(|p| !p.is_empty()) {
         if !entry.eq_ignore_ascii_case(STEAM_DIR) {
-            parts.push(entry);
+            out.push(b';');
+            out.extend_from_slice(entry);
         }
     }
-    std::ffi::OsString::from(parts.join(";"))
+    std::ffi::OsString::from_vec(out)
 }
 
 /// Arguments for starting an installed game: `user` comes from the player's
@@ -5578,6 +5580,7 @@ mod tests {
     #[cfg(not(windows))]
     #[test]
     fn winepath_prepends_steam_dir() {
+        use std::os::unix::ffi::{OsStrExt, OsStringExt};
         assert_eq!(
             super::winepath_with_steam_dir(None),
             r"C:\Program Files (x86)\Steam"
@@ -5586,6 +5589,11 @@ mod tests {
         assert_eq!(
             super::winepath_with_steam_dir(Some(existing)),
             r"C:\Program Files (x86)\Steam;Z:\custom\bin"
+        );
+        let non_utf8 = std::ffi::OsString::from_vec(b"Z:\\custom\\bin;\xff\\dir".to_vec());
+        assert_eq!(
+            super::winepath_with_steam_dir(Some(&non_utf8)).as_bytes(),
+            b"C:\\Program Files (x86)\\Steam;Z:\\custom\\bin;\xff\\dir"
         );
     }
 }

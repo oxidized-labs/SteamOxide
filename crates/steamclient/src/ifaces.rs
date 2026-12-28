@@ -1031,18 +1031,30 @@ fn friend_game_info(game: u32, ip: u32, port: u16, lobby: u64) -> Vec<u8> {
 }
 
 /// Updates cached friend state and posts `PersonaStateChange_t` for game,
-/// server, and rich presence changes.
+/// server, and rich presence changes, plus name/status bits when they changed.
 pub(crate) fn friend_changed(friend: crate::protocol::Friend) {
     let mut g = lock();
     let id = friend.steam_id;
+    let mut flags: u32 = 0x10 | 0x20 | 0x4000;
     if let Some(s) = g.session.as_mut() {
         match s.friends.iter_mut().find(|f| f.steam_id == id) {
-            Some(f) => *f = friend,
-            None => s.friends.push(friend),
+            Some(f) => {
+                if f.name != friend.name {
+                    flags |= 0x01;
+                }
+                if f.state != friend.state {
+                    flags |= 0x02;
+                }
+                *f = friend;
+            }
+            None => {
+                flags |= 0x01 | 0x02;
+                s.friends.push(friend);
+            }
         }
     }
     let mut b = Bytes::new(16);
-    b.u64(0, id).u32(8, 0x10 | 0x20 | 0x4000);
+    b.u64(0, id).u32(8, flags);
     g.post(cb::PERSONA_STATE_CHANGE, b.0);
 }
 extern "C" fn fr_level(_t: This, id: u64) -> i32 {
@@ -1146,9 +1158,9 @@ extern "C" fn fr_rich_presence_count(_t: This, id: u64) -> i32 {
 }
 extern "C" fn fr_rich_presence_key(_t: This, id: u64, i: i32) -> *const c_char {
     let mut g = lock();
-    let k = rich_of(&g, id)
-        .get(i.max(0) as usize)
-        .map(|(k, _)| k.clone())
+    let k = usize::try_from(i)
+        .ok()
+        .and_then(|idx| rich_of(&g, id).get(idx).map(|(k, _)| k.clone()))
         .unwrap_or_default();
     g.intern(&k)
 }
@@ -1905,6 +1917,63 @@ mod tests {
             u64::from_le_bytes(b[16..24].try_into().unwrap()),
             109775242473528898
         );
+    }
+
+    #[test]
+    fn rich_presence_key_rejects_negative_and_friend_changed_sets_name_status_bits() {
+        let fid = 76561198000000123u64;
+        let saved_session = {
+            let mut g = lock();
+            g.queue.clear();
+            g.session.replace(crate::protocol::Session {
+                friends: vec![crate::protocol::Friend {
+                    steam_id: fid,
+                    name: "Alice".into(),
+                    state: 1,
+                    rich: vec![("status".into(), "In menu".into())],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+        };
+
+        // Negative index must return empty string rather than key 0.
+        let neg_ptr = fr_rich_presence_key(std::ptr::null_mut(), fid, -1);
+        // SAFETY: `fr_rich_presence_key` returns an interned NUL-terminated string.
+        assert_eq!(unsafe { CStr::from_ptr(neg_ptr) }.to_str().unwrap(), "");
+        let zero_ptr = fr_rich_presence_key(std::ptr::null_mut(), fid, 0);
+        // SAFETY: `fr_rich_presence_key` returns an interned NUL-terminated string.
+        assert_eq!(
+            unsafe { CStr::from_ptr(zero_ptr) }.to_str().unwrap(),
+            "status"
+        );
+
+        // Changing name only sets 0x01; changing state also sets 0x02.
+        friend_changed(crate::protocol::Friend {
+            steam_id: fid,
+            name: "Alicia".into(),
+            state: 1,
+            ..Default::default()
+        });
+        friend_changed(crate::protocol::Friend {
+            steam_id: fid,
+            name: "Alicia".into(),
+            state: 2,
+            ..Default::default()
+        });
+        let flags: Vec<u32> = {
+            let mut g = lock();
+            let out = g
+                .queue
+                .iter()
+                .filter(|(cb, _)| *cb == cb::PERSONA_STATE_CHANGE)
+                .map(|(_, data)| u32::from_le_bytes(data[8..12].try_into().unwrap()))
+                .collect();
+            g.queue.clear();
+            g.session = saved_session;
+            out
+        };
+        assert_eq!(flags, vec![0x10 | 0x20 | 0x4000 | 0x01, 0x10 | 0x20 | 0x4000 | 0x02]);
     }
 
     #[test]
