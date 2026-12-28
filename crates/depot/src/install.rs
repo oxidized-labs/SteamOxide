@@ -1,23 +1,28 @@
 //! Installing or updating depots into a game folder.
 //!
 //! - Files that are already correct are skipped.
-//! - On updates, chunks that didn't change are copied from the installed file
-//!   instead of downloaded (the old manifest says where they are).
-//! - Chunks download in parallel; each is verified (SHA-1) before it's written.
-//! - New files are written to `*.sirpart` and renamed when complete, so an
-//!   interrupted install never leaves a half-written game file.
+//! - On updates, unchanged chunks are copied from the installed file instead
+//!   of downloaded.
+//! - Chunks download in parallel and are verified (SHA-1) before being written.
+//! - New files are written to `*.sirpart` and renamed when complete.
+//! - Updates can patch changed chunks in place with an optional rollback
+//!   journal (see [`crate::patch`]).
+//! - Finished chunks are checkpointed periodically to `.sirresume` so restarts
+//!   resume where they stopped (see [`crate::resume`]).
 
 use crate::cdn::Cdn;
 use crate::manifest::{Chunk, FileEntry, Manifest};
+use crate::patch::{self, Patching};
+use crate::resume::{self, FileState, Fingerprint, Record};
 use crate::{Error, Result, chunk, crypto};
 use futures_util::StreamExt;
 use sha1::{Digest, Sha1};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::Semaphore;
 
@@ -25,7 +30,7 @@ pub struct DepotJob {
     pub depot: u32,
     pub manifest: Manifest,
     pub key: Vec<u8>,
-    /// The currently installed version, if any (enables chunk reuse).
+    /// Currently installed version, if any (enables chunk reuse and patching).
     pub old: Option<Manifest>,
 }
 
@@ -42,18 +47,18 @@ pub struct Progress {
     pub files_done: AtomicUsize,
     pub paused: AtomicBool,
     pub cancel: AtomicBool,
-    /// The download ended (done, failed or cancelled): progress updates stop.
+    /// Stops without cleaning up so the download resumes later.
+    pub stop: AtomicBool,
+    /// Set once the download ends so progress updates stop.
     pub ended: AtomicBool,
-    /// Bytes actually written to disk (not files found already complete),
-    /// for an honest disk speed.
+    /// Bytes actually written to disk (excluding already-complete files).
     pub written: AtomicU64,
     /// KB/s, 0 = unlimited.
     pub limit_kbps: AtomicU64,
     /// Parallel chunk downloads.
     pub concurrency: AtomicU32,
     pub phase: std::sync::Mutex<Phase>,
-    /// Things worth telling the user that don't stop the download,
-    /// e.g. a part of the game this account doesn't include.
+    /// Non-fatal messages shown to the user (for example excluded depots).
     pub notes: std::sync::Mutex<Vec<String>>,
 }
 
@@ -84,19 +89,58 @@ impl Progress {
 pub struct Report {
     pub files: usize,
     pub skipped: usize,
+    /// Files patched in place.
+    pub patched: usize,
     pub reused_bytes: u64,
     pub downloaded_bytes: u64,
     pub removed: usize,
+    /// Bytes already on disk from an earlier interrupted attempt.
+    pub resumed_bytes: u64,
 }
 
-/// One unit of work: produce `chunk` for `file` (download or copy).
+const SAVE_EVERY: Duration = Duration::from_secs(2);
+
 struct Work {
     file: usize,
+    /// Position in the file's chunk list for the resume record.
+    index: usize,
     depot: u32,
     key: Arc<crypto::DepotKey>,
     chunk: Chunk,
-    /// Where an identical chunk sits in the currently installed file.
-    reuse_from: Option<(PathBuf, u64)>,
+    /// Source file index and byte offset in the installed version.
+    reuse_from: Option<(usize, u64)>,
+}
+
+struct Planned {
+    path: PathBuf,
+    entry: FileEntry,
+    print: Fingerprint,
+    left: usize,
+    in_place: bool,
+    old_len: u64,
+    changes: Vec<(u64, u64)>,
+}
+
+impl Planned {
+    fn target(&self) -> PathBuf {
+        if self.in_place {
+            self.path.clone()
+        } else {
+            part_path(&self.path)
+        }
+    }
+
+    fn finish(&self) -> Result<()> {
+        if !self.in_place {
+            return finish_file(&self.path);
+        }
+        ensure_not_symlink(&self.path)?;
+        let file = OpenOptions::new().write(true).open(&self.path)?;
+        if file.metadata()?.len() != self.entry.size {
+            file.set_len(self.entry.size)?;
+        }
+        Ok(())
+    }
 }
 
 fn sha1_file_with_buf(path: &Path, buf: &mut [u8]) -> Option<Vec<u8>> {
@@ -118,7 +162,7 @@ fn part_path(p: &Path) -> PathBuf {
     PathBuf::from(s)
 }
 
-fn is_symlink_or_reparse(meta: &fs::Metadata) -> bool {
+pub(crate) fn is_symlink_or_reparse(meta: &fs::Metadata) -> bool {
     if meta.file_type().is_symlink() {
         return true;
     }
@@ -184,14 +228,21 @@ fn is_valid_segment(seg: &str) -> bool {
     if seg.contains(['/', '\\', ':', '\0']) || seg.chars().any(|c| (c as u32) < 0x20) {
         return false;
     }
-    if seg.to_ascii_lowercase().ends_with(".sirpart") || is_windows_reserved(seg) {
+    let lower = seg.to_ascii_lowercase();
+    if lower.ends_with(".sirpart")
+        || matches!(
+            lower.as_str(),
+            resume::FILE_NAME | ".sirresume.tmp" | patch::JOURNAL | ".sirnew"
+        )
+        || is_windows_reserved(seg)
+    {
         return false;
     }
     let mut comps = Path::new(seg).components();
     matches!((comps.next(), comps.next()), (Some(Component::Normal(s)), None) if !s.is_empty())
 }
 
-/// Validate a single folder name (e.g. `<library>/steamapps/common/<folder>`).
+/// Validates a single folder name (for example `<library>/steamapps/common/<folder>`).
 pub fn validate_folder_name(name: &str) -> Result<String> {
     if !is_valid_segment(name) {
         return Err(Error::Format(format!("unsafe folder name: {name:?}")));
@@ -199,8 +250,7 @@ pub fn validate_folder_name(name: &str) -> Result<String> {
     Ok(name.to_string())
 }
 
-/// Validate a relative manifest path (`\` normalized to `/`), allowing only
-/// non-empty `Component::Normal` segments without reserved names or `.sirpart`.
+/// Validates a relative manifest path with `/` or `\` separators.
 pub fn validate_rel_path(rel: &str) -> Result<PathBuf> {
     if rel.is_empty() || rel.contains('\0') {
         return Err(Error::Format(format!("unsafe manifest path: {rel:?}")));
@@ -223,7 +273,7 @@ pub fn validate_rel_path(rel: &str) -> Result<PathBuf> {
     Ok(out)
 }
 
-/// Verify `dir` (if it already exists) is a real directory, not a symlink/reparse point.
+/// Checks that `dir`, if it exists, is a real directory and not a symlink or reparse point.
 pub fn ensure_real_dir(dir: &Path) -> Result<()> {
     match fs::symlink_metadata(dir) {
         Ok(m) if is_symlink_or_reparse(&m) => Err(Error::Format(format!(
@@ -249,8 +299,7 @@ fn ensure_not_symlink(path: &Path) -> Result<()> {
     }
 }
 
-/// Validate `rel` and check via `symlink_metadata` that `dir` and every
-/// existing component inside `dir` along `rel` is free of symlinks/reparse points.
+/// Validates `rel` and rejects symlinks along every existing component under `dir`.
 pub fn resolve_inside(dir: &Path, rel: &str) -> Result<PathBuf> {
     let rel_path = validate_rel_path(rel)?;
     ensure_real_dir(dir)?;
@@ -282,19 +331,29 @@ pub fn resolve_inside(dir: &Path, rel: &str) -> Result<PathBuf> {
     Ok(cur)
 }
 
+/// Brings `dir` to the versions in `jobs`, rebuilding changed files anew.
 pub async fn install(
     cdn: Arc<Cdn>,
     dir: &Path,
     jobs: Vec<DepotJob>,
     progress: Arc<Progress>,
 ) -> Result<Report> {
+    update(cdn, dir, jobs, Patching::default(), progress).await
+}
+
+/// Brings `dir` to the versions in `jobs` using the patching options in `how`.
+pub async fn update(
+    cdn: Arc<Cdn>,
+    dir: &Path,
+    jobs: Vec<DepotJob>,
+    how: Patching,
+    progress: Arc<Progress>,
+) -> Result<Report> {
     progress.set_phase(Phase::Checking);
     let dir_buf = dir.to_path_buf();
     let progress_plan = progress.clone();
 
-    // Run blocking manifest validation, existing-file SHA-1 checking, and `.sirpart`
-    // preallocation on a blocking thread so tokio's async workers stay responsive.
-    let (jobs, mut report, files, work) = tokio::task::spawn_blocking(move || -> Result<_> {
+    let plan = tokio::task::spawn_blocking(move || -> Result<_> {
         let dir = dir_buf.as_path();
         let mut report = Report::default();
         ensure_real_dir(dir)?;
@@ -305,11 +364,10 @@ pub async fn install(
         }
         fs::create_dir_all(dir)?;
         ensure_real_dir(dir)?;
+        ensure_not_symlink(&Record::path(dir))?;
+        ensure_not_symlink(&dir.join(".sirresume.tmp"))?;
+        ensure_not_symlink(&patch::journal_path(dir))?;
 
-        // A file can be in more than one depot (a language or platform depot
-        // replacing a base file). Like Steam, the later depot's copy wins; the
-        // earlier one is skipped, so the file is never written (and its
-        // temporary file renamed) twice.
         let key_of = |name: &str| name.replace('\\', "/").to_lowercase();
         let mut owner: HashMap<String, usize> = HashMap::new();
         for (i, job) in jobs.iter().enumerate() {
@@ -318,16 +376,45 @@ pub async fn install(
             }
         }
 
-        // Plan: which files need work, and where each chunk comes from.
-        let mut files: Vec<(PathBuf, String, FileEntry)> = Vec::new();
+        let mut saved = Record::load(dir);
+        if !how.unfinished {
+            saved.files.retain(|_, s| !matches!(s, FileState::Patching(_)));
+        }
+        let mut journaled = how.unfinished && patch::has_journal(dir)?;
+        let mixed = !saved.files.is_empty() && {
+            let wanted: HashSet<Fingerprint> = jobs
+                .iter()
+                .flat_map(|j| &j.manifest.files)
+                .map(resume::fingerprint)
+                .collect();
+            saved
+                .files
+                .iter()
+                .any(|(fp, s)| !matches!(s, FileState::Partial(_)) && !wanted.contains(fp))
+        };
+        if journaled && (mixed || !saved.is_patching()) {
+            // Keep the journal intact if rollback fails so recovery state is never lost.
+            patch::undo(dir)?;
+            saved = Record::default();
+            journaled = false;
+        }
+        if !journaled {
+            patch::remove_journal(dir)?;
+        }
+
+        let mut record = Record::default();
+        let installed_at = how.installed_at.filter(|_| !how.check);
+        let mut files: Vec<Planned> = Vec::new();
         let mut work: Vec<Work> = Vec::new();
-        // Reuse one 256 KiB buffer across all file checks instead of mmap/munmap per file.
+        let mut sources: Vec<(PathBuf, String)> = Vec::new();
+        let mut kept = 0u64;
+        let mut begun = false;
         let mut hash_buf = vec![0u8; 256 * 1024];
+
         for (job_index, job) in jobs.iter().enumerate() {
             let key = Arc::new(crypto::DepotKey::new(&job.key)?);
             let mut old_files: HashMap<String, &FileEntry> = HashMap::new();
-            // Index of every verified chunk in the installed version, for reuse.
-            let mut old_chunks: HashMap<&[u8], (PathBuf, u64)> = HashMap::new();
+            let mut old_chunks: HashMap<&[u8], (usize, u64)> = HashMap::new();
             for f in job
                 .old
                 .iter()
@@ -348,9 +435,10 @@ pub async fn install(
                     if c.sha.len() == 20 {
                         old_chunks
                             .entry(c.sha.as_slice())
-                            .or_insert_with(|| (old_path.clone(), c.offset));
+                            .or_insert((sources.len(), c.offset));
                     }
                 }
+                sources.push((old_path, key_of(&f.name)));
             }
             for f in &job.manifest.files {
                 let path = resolve_inside(dir, &f.name)?;
@@ -367,26 +455,112 @@ pub async fn install(
                     .disk_total
                     .fetch_add(f.size, Ordering::Relaxed);
                 report.files += 1;
-                // Unchanged since the installed version and the size matches: trust it.
-                let same_as_old = old_files
-                    .get(&fkey)
-                    .is_some_and(|o| f.sha.len() == 20 && o.sha == f.sha);
-                let size_ok = fs::symlink_metadata(&path)
-                    .map(|m| !is_symlink_or_reparse(&m) && m.is_file() && m.len() == f.size)
-                    .unwrap_or(false);
-                if size_ok
-                    && (same_as_old
-                        || sha1_file_with_buf(&path, &mut hash_buf)
-                            .is_some_and(|h| f.sha.len() == 20 && h == f.sha))
+                let fp = resume::fingerprint(f);
+                let on_disk = fs::symlink_metadata(&path)
+                    .ok()
+                    .filter(|m| !is_symlink_or_reparse(m) && m.is_file());
+                let size_ok = on_disk.as_ref().is_some_and(|m| m.len() == f.size);
+                let old = old_files.get(&fkey).copied();
+                let trusted = on_disk
+                    .as_ref()
+                    .and_then(|m| patch::trusted(old, m, installed_at));
+                let patching = match saved.files.get(&fp) {
+                    Some(FileState::Patching(b))
+                        if on_disk.is_some() && b.len() == f.chunks.len() =>
+                    {
+                        Some(b.clone())
+                    }
+                    _ => None,
+                };
+                let same_as_old = old.is_some_and(|o| f.sha.len() == 20 && o.sha == f.sha)
+                    && (!mixed && !how.check || trusted.is_some());
+                let finished_before =
+                    f.sha.len() == 20 && saved.files.get(&fp) == Some(&FileState::Finished);
+                let mut complete =
+                    size_ok && patching.is_none() && (same_as_old || finished_before);
+                let part_len = fs::symlink_metadata(part_path(&path))
+                    .ok()
+                    .filter(|m| !is_symlink_or_reparse(m) && m.is_file())
+                    .map(|m| m.len());
+                let mut done = match saved.files.get(&fp) {
+                    Some(FileState::Partial(b))
+                        if part_len == Some(f.size) && b.len() == f.chunks.len() =>
+                    {
+                        Some(b.clone())
+                    }
+                    _ => None,
+                };
+                let can_patch = || {
+                    how.in_place
+                        && !journaled
+                        && patch::is_covered(f)
+                        && !patch::needs_new_file(&path)
+                        && OpenOptions::new().write(true).open(&path).is_ok()
+                };
+                let mut in_place = false;
+                if !complete
+                    && on_disk.is_some()
+                    && (patching.is_some() || done.is_none() && can_patch())
                 {
+                    let stopped = || {
+                        progress_plan.cancel.load(Ordering::Relaxed)
+                            || progress_plan.stop.load(Ordering::Relaxed)
+                    };
+                    let Some(here) =
+                        patch::in_place(&path, f, patching.as_ref(), trusted, stopped)?
+                    else {
+                        return Err(stop_reason(&progress_plan));
+                    };
+                    let stays: u64 = f
+                        .chunks
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, _)| here.get(*i))
+                        .map(|(_, c)| c.size as u64)
+                        .sum();
+                    complete = size_ok && patching.is_none() && stays == f.size;
+                    in_place = !complete
+                        && (patching.is_some() || !patch::better_anew(f.size, stays, how.journal));
+                    if in_place {
+                        done = Some(here);
+                    }
+                } else if !complete && size_ok {
+                    complete = sha1_file_with_buf(&path, &mut hash_buf)
+                        .is_some_and(|h| f.sha.len() == 20 && h == f.sha);
+                }
+                if complete {
                     report.skipped += 1;
                     progress_plan.disk_done.fetch_add(f.size, Ordering::Relaxed);
+                    record.mark_finished(fp);
                     continue;
                 }
+                if let Some(b) = &done {
+                    record.files.insert(
+                        fp,
+                        if in_place {
+                            FileState::Patching(b.clone())
+                        } else {
+                            FileState::Partial(b.clone())
+                        },
+                    );
+                }
                 let idx = files.len();
-                for c in &f.chunks {
+                let mut left = 0;
+                for (index, c) in f.chunks.iter().enumerate() {
+                    if done.as_ref().is_some_and(|b| b.get(index)) {
+                        progress_plan
+                            .disk_done
+                            .fetch_add(c.size as u64, Ordering::Relaxed);
+                        if in_place && patching.is_none() {
+                            kept += c.size as u64;
+                        } else {
+                            report.resumed_bytes += c.size as u64;
+                        }
+                        continue;
+                    }
+                    left += 1;
                     let reuse_from = if c.sha.len() == 20 {
-                        old_chunks.get(c.sha.as_slice()).cloned()
+                        old_chunks.get(c.sha.as_slice()).copied()
                     } else {
                         None
                     };
@@ -397,189 +571,302 @@ pub async fn install(
                     }
                     work.push(Work {
                         file: idx,
+                        index,
                         depot: job.depot,
                         key: key.clone(),
                         chunk: c.clone(),
                         reuse_from,
                     });
                 }
-                files.push((path, f.name.clone(), f.clone()));
+                let old_len = if in_place {
+                    on_disk.map_or(0, |m| m.len())
+                } else {
+                    part_len.unwrap_or(0)
+                };
+                let changes = done
+                    .as_ref()
+                    .filter(|_| in_place)
+                    .map(|here| patch::rewritten(f, here, old_len))
+                    .unwrap_or_default();
+                begun |= patching.is_some();
+                report.patched += usize::from(in_place);
+                files.push(Planned {
+                    path,
+                    entry: f.clone(),
+                    print: fp,
+                    left,
+                    in_place,
+                    old_len,
+                    changes,
+                });
             }
         }
         progress_plan
             .files_total
             .store(files.len(), Ordering::Relaxed);
 
-        // Pre-allocate partial files.
-        for (path, rel, f) in &files {
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            let checked = resolve_inside(dir, rel)?;
-            let part = part_path(&checked);
-            ensure_not_symlink(&part)?;
-            let file = OpenOptions::new()
-                .create(true)
-                .write(true)
-                .truncate(false)
-                .open(&part)?;
-            file.set_len(f.size)?;
+        let journal = how.journal && !journaled && !begun && report.patched > 0;
+        let changed: u64 = files
+            .iter()
+            .flat_map(|f| &f.changes)
+            .map(|(start, end)| end - start)
+            .sum();
+        let need = files
+            .iter()
+            .map(|f| f.entry.size.saturating_sub(f.old_len))
+            .sum::<u64>()
+            + if journal { changed } else { 0 };
+        if let Ok(free) = fs4::available_space(dir)
+            && need > free
+        {
+            return Err(Error::NoSpace(need - free));
         }
-        // Empty files are complete immediately.
-        for (path, rel, f) in &files {
-            if f.chunks.is_empty() {
-                resolve_inside(dir, rel)?;
-                finish_file(path)?;
-                progress_plan.files_done.fetch_add(1, Ordering::Relaxed);
+        if report.patched > 0 {
+            let size: u64 = files
+                .iter()
+                .filter(|f| f.in_place)
+                .map(|f| f.entry.size)
+                .sum();
+            tracing::info!(
+                "patching {} files in place: {} of {} MB change, {} MB of room needed (journal: {})",
+                report.patched,
+                changed / 1_048_576,
+                size / 1_048_576,
+                need / 1_048_576,
+                journal || journaled
+            );
+        }
+        if journal {
+            let originals = files
+                .iter()
+                .filter(|f| f.in_place)
+                .map(|f| patch::Original {
+                    name: f.entry.name.clone(),
+                    path: f.path.clone(),
+                    parts: f.changes.clone(),
+                })
+                .collect::<Vec<_>>();
+            let stopped = || {
+                progress_plan.cancel.load(Ordering::Relaxed)
+                    || progress_plan.stop.load(Ordering::Relaxed)
+            };
+            match patch::write_journal(dir, &originals, stopped) {
+                Ok(true) => {}
+                Ok(false) => return Err(stop_reason(&progress_plan)),
+                Err(e) => {
+                    let _ = patch::remove_journal(dir);
+                    return Err(e);
+                }
             }
         }
-        Ok((jobs, report, files, work))
+
+        // Persist Patching state before touching installed files.
+        let reserved = if report.patched > 0 {
+            record.save(dir).map_err(Error::Io)
+        } else {
+            Ok(())
+        }
+        .and_then(|()| reserve(dir, &files));
+        if let Err(e) = reserved {
+            if !begun && !journaled {
+                for f in files
+                    .iter()
+                    .filter(|f| f.in_place && f.old_len < f.entry.size)
+                {
+                    let _ = OpenOptions::new()
+                        .write(true)
+                        .open(&f.path)
+                        .and_then(|file| file.set_len(f.old_len));
+                }
+                let _ = patch::remove_journal(dir);
+                Record::remove(dir);
+            }
+            return Err(e);
+        }
+
+        Ok((jobs, report, record, files, work, sources, kept))
     })
     .await
     .map_err(|e| Error::Format(format!("install plan task failed: {e}")))??;
 
-    let remaining: Arc<Vec<AtomicUsize>> = Arc::new(
-        files
-            .iter()
-            .map(|(_, _, f)| {
-                AtomicUsize::new(if f.chunks.is_empty() {
-                    usize::MAX
-                } else {
-                    f.chunks.len()
-                })
-            })
-            .collect(),
-    );
+    let (jobs, mut report, mut record, files, work, sources, kept) = plan;
+
+    let hold = report.patched > 0 || (how.in_place && jobs.iter().any(|j| j.old.is_some()));
+    let remaining: Vec<AtomicUsize> = files.iter().map(|f| AtomicUsize::new(f.left)).collect();
+    for (i, f) in files.iter().enumerate() {
+        if f.left == 0 {
+            if !hold {
+                f.finish()?;
+                record.mark_finished(f.print);
+            }
+            progress.files_done.fetch_add(1, Ordering::Relaxed);
+            remaining[i].store(usize::MAX, Ordering::Relaxed);
+        }
+    }
+    if report.resumed_bytes > 0 {
+        tracing::info!(
+            "resuming: {} MB already on disk from the last attempt",
+            report.resumed_bytes / 1_048_576
+        );
+    }
+
+    let checkpoint = Arc::new(Checkpoint::new(dir, record, &files));
+    checkpoint.save(true);
+    let saver = {
+        let checkpoint = checkpoint.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(SAVE_EVERY).await;
+                let checkpoint = checkpoint.clone();
+                let _ = tokio::task::spawn_blocking(move || checkpoint.save(false)).await;
+            }
+        })
+    };
 
     progress.set_phase(Phase::Downloading);
-    let files = Arc::new(files);
-    // Keep a small bounded pool of open `.sirpart` handles so multi-thousand-chunk
-    // files use positional writes (`pwrite`/`seek_write`) instead of open+close per chunk.
-    let open_handles: Arc<Mutex<HashMap<usize, Arc<File>>>> = Arc::new(Mutex::new(HashMap::new()));
     let reused = Arc::new(AtomicU64::new(0));
     let started = Instant::now();
-    let dir_buf = dir.to_path_buf();
     let concurrency = progress.concurrency.load(Ordering::Relaxed).clamp(1, 64) as usize;
-    let writes = Arc::new(Semaphore::new(concurrency));
-    let chunk_stream = futures_util::stream::iter(work.into_iter().map(|w| {
-        let (cdn, files, remaining, open_handles, progress, reused, dir_buf) = (
+    let cpu = Arc::new(Semaphore::new(unpack_threads(
+        std::thread::available_parallelism().map_or(1, |n| n.get()),
+    )));
+    // Keep twice as many chunks in flight as connections so network stays busy during decode/write.
+    let under_way = concurrency * 2;
+    let (net, disk) = (
+        Arc::new(Semaphore::new(concurrency)),
+        Arc::new(Semaphore::new(under_way)),
+    );
+    let ended = Arc::new(Semaphore::new(0));
+
+    let key_of = |name: &str| name.replace('\\', "/").to_lowercase();
+    let patched: HashMap<String, usize> = files
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| f.in_place)
+        .map(|(i, f)| (key_of(&f.entry.name), i))
+        .collect();
+    let changing = |w: &Work| {
+        let (source, at) = w.reuse_from?;
+        let file = *patched.get(&sources[source].1)?;
+        patch::touches(&files[file].changes, at, at + w.chunk.size as u64).then_some(patch::Move {
+            from: (file, at),
+            to: files[w.file]
+                .in_place
+                .then_some((w.file, w.chunk.offset)),
+            size: w.chunk.size as u64,
+        })
+    };
+    let mut moves = Vec::new();
+    let (moved, mut work): (Vec<Work>, Vec<Work>) = work.into_iter().partition(|w| {
+        let m = changing(w);
+        moves.extend(m);
+        m.is_some()
+    });
+    let sources: Arc<Vec<PathBuf>> = Arc::new(sources.into_iter().map(|(path, _)| path).collect());
+    let writer = Arc::new(Writer {
+        files,
+        remaining,
+        progress: progress.clone(),
+        checkpoint: checkpoint.clone(),
+        hold,
+    });
+    let mut result: Result<()> = Ok(());
+    match copy_moved(moved, &moves, &sources, &writer, &disk, &reused).await {
+        Ok(lost) => work.extend(lost),
+        Err(e) => {
+            result = Err(e);
+            work.clear();
+        }
+    }
+    work.sort_by_key(|w| (w.file, w.chunk.offset));
+
+    let mut chunks = futures_util::stream::iter(work.into_iter().map(|w| {
+        let (cdn, sources, writer, progress, reused) = (
             cdn.clone(),
-            files.clone(),
-            remaining.clone(),
-            open_handles.clone(),
+            sources.clone(),
+            writer.clone(),
             progress.clone(),
             reused.clone(),
-            dir_buf.clone(),
         );
-        let writes = writes.clone();
+        let (cpu, net, disk, ended) = (cpu.clone(), net.clone(), disk.clone(), ended.clone());
         async move {
-            loop {
-                if progress.cancel.load(Ordering::Relaxed) {
-                    return Err(Error::Cancelled);
-                }
-                if !progress.paused.load(Ordering::Relaxed) {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(200)).await;
+            if ended.is_closed() {
+                return Err(Error::Cancelled);
             }
-            let data = match &w.reuse_from {
-                Some((src, off)) => {
-                    let src = src.clone();
-                    let off = *off;
-                    let size = w.chunk.size as usize;
-                    let sha = w.chunk.sha.clone();
-                    let reused_data = tokio::task::spawn_blocking(move || {
-                        read_range(&src, off, size).filter(|d| chunk::verify(d, &sha))
-                    })
-                    .await
-                    .ok()
-                    .flatten();
-                    match reused_data {
-                        Some(d) => {
-                            reused.fetch_add(d.len() as u64, Ordering::Relaxed);
-                            d
-                        }
-                        None => {
-                            progress
-                                .download_total
-                                .fetch_add(w.chunk.compressed as u64, Ordering::Relaxed);
-                            download(&cdn, &w, &progress, started).await?
-                        }
-                    }
-                }
-                None => download(&cdn, &w, &progress, started).await?,
-            };
-            let data_len = data.len() as u64;
-            let file_idx = w.file;
-            let chunk_offset = w.chunk.offset;
-            let permit = writes
-                .acquire_owned()
+            until_ended(&ended, wait_while_paused(&progress))
                 .await
-                .expect("write semaphore is never closed");
-            tokio::task::spawn_blocking(move || -> Result<()> {
-                let _permit = permit;
-                if progress.cancel.load(Ordering::Relaxed) {
-                    return Err(Error::Cancelled);
+                .unwrap_or(Err(Error::Cancelled))?;
+            let reusable = match w.reuse_from {
+                Some((src, off)) => {
+                    let (size, sha) = (w.chunk.size as usize, w.chunk.sha.clone());
+                    on_cpu(&cpu, move || {
+                        read_range(&sources[src], off, size).filter(|d| chunk::verify(d, &sha))
+                    })
+                    .await?
                 }
-                let (path, rel, _) = &files[file_idx];
-                let handle = {
-                    let existing = open_handles.lock().unwrap().get(&file_idx).cloned();
-                    match existing {
-                        Some(h) => h,
-                        None => {
-                            resolve_inside(&dir_buf, rel)?;
-                            let part = part_path(path);
-                            ensure_not_symlink(&part)?;
-                            let f = Arc::new(OpenOptions::new().write(true).open(&part)?);
-                            let mut map = open_handles.lock().unwrap();
-                            if map.len() >= 32 {
-                                map.clear();
+                None => None,
+            };
+            let data = match reusable {
+                Some(d) => {
+                    reused.fetch_add(d.len() as u64, Ordering::Relaxed);
+                    d
+                }
+                None => {
+                    if w.reuse_from.is_some() {
+                        progress
+                            .download_total
+                            .fetch_add(w.chunk.compressed as u64, Ordering::Relaxed);
+                    }
+                    loop {
+                        match download(&cdn, &w, &progress, started, &net, &cpu, &ended).await {
+                            Ok(d) => break d,
+                            Err(_) if progress.paused.load(Ordering::Relaxed) => {
+                                until_ended(&ended, wait_while_paused(&progress))
+                                    .await
+                                    .unwrap_or(Err(Error::Cancelled))?
                             }
-                            map.entry(file_idx).or_insert_with(|| f.clone()).clone()
+                            Err(e) => return Err(e),
                         }
                     }
-                };
-                write_file_at(&handle, chunk_offset, &data)?;
-                drop(handle);
-                progress.disk_done.fetch_add(data_len, Ordering::Relaxed);
-                progress.written.fetch_add(data_len, Ordering::Relaxed);
-                if remaining[file_idx].fetch_sub(1, Ordering::AcqRel) == 1 {
-                    // Release any cached handle BEFORE rename (mandatory on Windows).
-                    open_handles.lock().unwrap().remove(&file_idx);
-                    resolve_inside(&dir_buf, rel)?;
-                    finish_file(path)?;
-                    progress.files_done.fetch_add(1, Ordering::Relaxed);
                 }
-                Ok(())
-            })
-            .await
-            .map_err(|e| Error::Format(format!("chunk write task failed: {e}")))?
+            };
+            blocking(&disk, move || writer.put(&w, &data)).await??;
+            Ok(())
         }
     }))
-    .buffer_unordered(concurrency);
+    .buffer_unordered(under_way);
 
-    let mut stream = chunk_stream;
-    let mut failure = None;
-    while let Some(result) = stream.next().await {
-        if let Err(error) = result {
-            failure = Some(error);
-            break;
+    // Close `ended` on the first failure so queued network requests stop immediately
+    // while already-received chunks finish decoding, writing, and checkpointing.
+    while let Some(done) = chunks.next().await {
+        if result.is_ok() && done.is_err() {
+            result = done;
+            ended.close();
         }
     }
-    drop(stream);
-    // A dropped spawn_blocking handle does not stop its writes. Wait before
-    // returning so cancellation cleanup or a retry cannot race a part-file write.
-    if let Some(error) = failure {
-        let _drained = writes
-            .acquire_many(concurrency as u32)
-            .await
-            .expect("write semaphore is never closed");
-        return Err(error);
+    if result.is_ok() && progress.cancel.load(Ordering::Relaxed) {
+        result = Err(Error::Cancelled);
     }
-    open_handles.lock().unwrap().clear();
+    saver.abort();
+    if let Err(e) = result {
+        // Wait for in-flight disk writes so cleanup or retry cannot race them.
+        let _ = disk.acquire_many(under_way as u32).await;
+        if !matches!(e, Error::Cancelled) || writer.hold {
+            let checkpoint = checkpoint.clone();
+            let _ = tokio::task::spawn_blocking(move || checkpoint.save(false)).await;
+        }
+        checkpoint.close();
+        return Err(e);
+    }
 
-    // Remove files the new version no longer has and apply executable bits on blocking thread.
     progress.set_phase(Phase::Finishing);
+    if hold {
+        let (at, writer) = (dir.to_path_buf(), writer.clone());
+        tokio::task::spawn_blocking(move || writer.finish_all(&at))
+            .await
+            .map_err(|_| Error::Cancelled)??;
+    }
+
     let dir_finish = dir.to_path_buf();
     let removed = tokio::task::spawn_blocking(move || -> usize {
         let dir = dir_finish.as_path();
@@ -587,7 +874,7 @@ pub async fn install(
         let mut removed = 0usize;
         for job in &jobs {
             if let Some(old) = &job.old {
-                let keep: std::collections::HashSet<String> =
+                let keep: HashSet<String> =
                     job.manifest.files.iter().map(|f| key_of(&f.name)).collect();
                 for f in old
                     .files
@@ -625,35 +912,312 @@ pub async fn install(
     })
     .await
     .map_err(|e| Error::Format(format!("install finishing task failed: {e}")))?;
+
+    checkpoint.close();
+    Record::remove(dir);
     report.removed = removed;
-    report.reused_bytes = reused.load(Ordering::Relaxed);
+    report.reused_bytes = kept + reused.load(Ordering::Relaxed);
     report.downloaded_bytes = progress.downloaded.load(Ordering::Relaxed);
     progress.set_phase(Phase::Done);
     Ok(report)
 }
 
-async fn download(cdn: &Cdn, w: &Work, progress: &Progress, started: Instant) -> Result<Vec<u8>> {
+fn stop_reason(progress: &Progress) -> Error {
+    if progress.cancel.load(Ordering::Relaxed) {
+        Error::Cancelled
+    } else {
+        Error::Stopped
+    }
+}
+
+fn reserve(dir: &Path, files: &[Planned]) -> Result<()> {
+    for f in files {
+        if let Some(parent) = f.path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let checked = resolve_inside(dir, &f.entry.name)?;
+        if f.in_place {
+            if f.old_len < f.entry.size {
+                OpenOptions::new()
+                    .write(true)
+                    .open(&checked)?
+                    .set_len(f.entry.size)?;
+            }
+            continue;
+        }
+        let part = part_path(&checked);
+        ensure_not_symlink(&part)?;
+        let file = OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(&part)?;
+        file.set_len(f.entry.size)?;
+    }
+    Ok(())
+}
+
+async fn copy_moved(
+    work: Vec<Work>,
+    moves: &[patch::Move],
+    sources: &Arc<Vec<PathBuf>>,
+    writer: &Arc<Writer>,
+    disk: &Arc<Semaphore>,
+    reused: &AtomicU64,
+) -> Result<Vec<Work>> {
+    let work: Vec<Arc<Work>> = work.into_iter().map(Arc::new).collect();
+    let read = |w: &Arc<Work>| {
+        let (w, sources) = (w.clone(), sources.clone());
+        move || {
+            let (source, at) = w.reuse_from?;
+            read_range(&sources[source], at, w.chunk.size as usize)
+                .filter(|d| chunk::verify(d, &w.chunk.sha))
+        }
+    };
+    let mut held: HashMap<usize, Vec<u8>> = HashMap::new();
+    let mut lost = Vec::new();
+    for step in patch::order(moves) {
+        wait_while_paused(&writer.progress).await?;
+        match step {
+            patch::Step::Hold(i) => {
+                if let Some(data) = blocking(disk, read(&work[i])).await? {
+                    held.insert(i, data);
+                }
+            }
+            patch::Step::Copy(i) => {
+                let (read, held, w, writer) = (
+                    read(&work[i]),
+                    held.remove(&i),
+                    work[i].clone(),
+                    writer.clone(),
+                );
+                let copied = blocking(disk, move || match held.or_else(read) {
+                    Some(data) => writer.put(&w, &data).map(|()| true),
+                    None => Ok(false),
+                });
+                if copied.await?? {
+                    reused.fetch_add(work[i].chunk.size as u64, Ordering::Relaxed);
+                } else {
+                    lost.push(i);
+                }
+            }
+            patch::Step::Fetch(i) => lost.push(i),
+        }
+    }
+    let again = |i: usize| {
+        let w = &work[i];
+        writer
+            .progress
+            .download_total
+            .fetch_add(w.chunk.compressed as u64, Ordering::Relaxed);
+        Work {
+            file: w.file,
+            index: w.index,
+            depot: w.depot,
+            key: w.key.clone(),
+            chunk: w.chunk.clone(),
+            reuse_from: None,
+        }
+    };
+    Ok(lost.into_iter().map(again).collect())
+}
+
+struct Writer {
+    files: Vec<Planned>,
+    remaining: Vec<AtomicUsize>,
+    progress: Arc<Progress>,
+    checkpoint: Arc<Checkpoint>,
+    hold: bool,
+}
+
+impl Writer {
+    fn put(&self, w: &Work, data: &[u8]) -> Result<()> {
+        let f = &self.files[w.file];
+        let target = f.target();
+        ensure_not_symlink(&target)?;
+        let file = OpenOptions::new().write(true).open(&target)?;
+        write_file_at(&file, w.chunk.offset, data)?;
+        drop(file);
+        self.checkpoint.wrote(w.file, w.index);
+        self.progress
+            .disk_done
+            .fetch_add(data.len() as u64, Ordering::Relaxed);
+        self.progress
+            .written
+            .fetch_add(data.len() as u64, Ordering::Relaxed);
+        if self.remaining[w.file].fetch_sub(1, Ordering::AcqRel) == 1 {
+            if !self.hold {
+                f.finish()?;
+                self.checkpoint.finished(w.file);
+            }
+            self.progress.files_done.fetch_add(1, Ordering::Relaxed);
+        }
+        Ok(())
+    }
+
+    fn finish_all(&self, dir: &Path) -> Result<()> {
+        for f in self.files.iter().filter(|f| f.in_place) {
+            OpenOptions::new().write(true).open(&f.path)?.sync_all()?;
+        }
+        self.checkpoint.save(true);
+        patch::remove_journal(dir)?;
+        self.files.iter().try_for_each(Planned::finish)
+    }
+}
+
+struct Checkpoint {
+    dir: PathBuf,
+    files: Vec<(PathBuf, PathBuf, Fingerprint, usize)>,
+    pending: std::sync::Mutex<Pending>,
+    record: std::sync::Mutex<Option<Record>>,
+}
+
+#[derive(Default)]
+struct Pending {
+    chunks: Vec<(usize, usize)>,
+    finished: Vec<usize>,
+}
+
+impl Checkpoint {
+    fn new(dir: &Path, record: Record, files: &[Planned]) -> Checkpoint {
+        let files = files
+            .iter()
+            .map(|f| (f.target(), f.path.clone(), f.print, f.entry.chunks.len()))
+            .collect();
+        Checkpoint {
+            dir: dir.to_path_buf(),
+            files,
+            pending: Default::default(),
+            record: std::sync::Mutex::new(Some(record)),
+        }
+    }
+
+    fn wrote(&self, file: usize, index: usize) {
+        self.pending.lock().unwrap().chunks.push((file, index));
+    }
+
+    fn finished(&self, file: usize) {
+        self.pending.lock().unwrap().finished.push(file);
+    }
+
+    fn save(&self, always: bool) {
+        let mut guard = self.record.lock().unwrap();
+        let Some(record) = guard.as_mut() else {
+            return;
+        };
+        let pending = std::mem::take(&mut *self.pending.lock().unwrap());
+        if pending.chunks.is_empty() && pending.finished.is_empty() && !always {
+            return;
+        }
+        let finished_set: HashSet<usize> = pending.finished.iter().copied().collect();
+        let sync_ok = |p: &Path| {
+            !fs::symlink_metadata(p).is_ok_and(|m| is_symlink_or_reparse(&m))
+                && OpenOptions::new()
+                    .write(true)
+                    .open(p)
+                    .and_then(|f| f.sync_data())
+                    .is_ok()
+        };
+        let mut flushed_chunks = HashSet::new();
+        for &(file, _) in &pending.chunks {
+            if !flushed_chunks.contains(&file) && sync_ok(&self.files[file].0) {
+                flushed_chunks.insert(file);
+            }
+        }
+        let mut flushed_finished = HashSet::new();
+        for &file in &finished_set {
+            if sync_ok(&self.files[file].1) {
+                flushed_finished.insert(file);
+            }
+        }
+        for (file, index) in pending
+            .chunks
+            .into_iter()
+            .filter(|c| flushed_chunks.contains(&c.0))
+        {
+            let (_, _, fp, n) = self.files[file];
+            record.mark_chunk(fp, n, index);
+        }
+        for file in pending
+            .finished
+            .into_iter()
+            .filter(|f| flushed_finished.contains(f))
+        {
+            record.mark_finished(self.files[file].2);
+        }
+        if let Err(e) = record.save(&self.dir) {
+            tracing::warn!("couldn't save download progress: {e}");
+        }
+    }
+
+    fn close(&self) {
+        *self.record.lock().unwrap() = None;
+    }
+}
+
+fn unpack_threads(cores: usize) -> usize {
+    cores.saturating_sub((cores / 4).max(1)).clamp(1, 12)
+}
+
+async fn on_cpu<T: Send + 'static>(
+    cpu: &Arc<Semaphore>,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T> {
+    blocking(cpu, work).await
+}
+
+async fn blocking<T: Send + 'static>(
+    slots: &Arc<Semaphore>,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T> {
+    let permit = slots
+        .clone()
+        .acquire_owned()
+        .await
+        .map_err(|_| Error::Cancelled)?;
+    let run = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        work()
+    });
+    run.await.map_err(|e| {
+        if e.is_panic() {
+            std::panic::resume_unwind(e.into_panic())
+        } else {
+            Error::Cancelled
+        }
+    })
+}
+
+async fn download(
+    cdn: &Cdn,
+    w: &Work,
+    progress: &Progress,
+    started: Instant,
+    net: &Semaphore,
+    cpu: &Arc<Semaphore>,
+    ended: &Semaphore,
+) -> Result<Vec<u8>> {
     let mut last = None;
     for _ in 0..3 {
-        let raw = cdn.chunk(w.depot, &w.chunk.sha).await?;
+        let fetch = async {
+            let _connection = net.acquire().await.map_err(|_| Error::Cancelled)?;
+            cdn.chunk(w.depot, &w.chunk.sha).await
+        };
+        let raw = until_ended(ended, fetch)
+            .await
+            .unwrap_or(Err(Error::Cancelled))?;
         let len = raw.len() as u64;
-        let key = w.key.clone();
-        let sha = w.chunk.sha.clone();
-        let decoded = tokio::task::spawn_blocking(move || {
+        let (key, sha) = (w.key.clone(), w.chunk.sha.clone());
+        let unpacked = on_cpu(cpu, move || {
             let mut scratch = Vec::new();
             let data = chunk::decode_with_key(&raw, &key, &mut scratch)?;
-            if chunk::verify(&data, &sha) {
-                Ok(Some(data))
-            } else {
-                Ok(None)
-            }
+            Ok::<_, Error>(chunk::verify(&data, &sha).then_some(data))
         })
-        .await
-        .map_err(|e| Error::Format(format!("chunk decode task failed: {e}")))?;
-        match decoded {
+        .await?;
+        match unpacked {
             Ok(Some(data)) => {
                 let total = progress.downloaded.fetch_add(len, Ordering::Relaxed) + len;
-                throttle(progress, total, started).await;
+                until_ended(ended, throttle(progress, total, started)).await;
                 return Ok(data);
             }
             Ok(None) => {
@@ -668,7 +1232,29 @@ async fn download(cdn: &Cdn, w: &Work, progress: &Progress, started: Instant) ->
     Err(last.unwrap_or(Error::NoServers))
 }
 
-/// Keep the average rate under the user's limit.
+async fn until_ended<T>(ended: &Semaphore, work: impl Future<Output = T>) -> Option<T> {
+    tokio::select! {
+        biased;
+        done = work => Some(done),
+        _ = ended.acquire() => None,
+    }
+}
+
+async fn wait_while_paused(progress: &Progress) -> Result<()> {
+    loop {
+        if progress.cancel.load(Ordering::Relaxed) {
+            return Err(Error::Cancelled);
+        }
+        if progress.stop.load(Ordering::Relaxed) {
+            return Err(Error::Stopped);
+        }
+        if !progress.paused.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
 async fn throttle(progress: &Progress, total: u64, started: Instant) {
     let limit = progress.limit_kbps.load(Ordering::Relaxed);
     if limit == 0 {
@@ -714,8 +1300,7 @@ fn write_file_at(file: &File, mut offset: u64, mut data: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// Detect native executables and scripts by magic bytes so depots uploaded from
-/// Windows without `EDepotFileFlag::Executable` (e.g. Celeste) still launch.
+/// Detects ELF, Mach-O, and shebang files so unflagged executables still launch.
 #[cfg(unix)]
 fn looks_executable(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
@@ -761,7 +1346,7 @@ fn looks_executable(path: &Path) -> bool {
     false
 }
 
-/// Add the x bits wherever the r bits are (like `chmod +x` with a umask).
+/// Adds execute bits wherever read bits are set.
 #[cfg(unix)]
 fn make_executable(path: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
@@ -841,7 +1426,6 @@ mod exec_tests {
         assert!(!looks_executable(&empty));
         assert!(!looks_executable(&link));
 
-        // Already-executable files are skipped without re-chmodding.
         make_executable(&elf).unwrap();
         assert!(!looks_executable(&elf));
 
@@ -933,6 +1517,167 @@ mod exec_tests {
 }
 
 #[cfg(test)]
+mod resume_tests {
+    use super::*;
+
+    const CHUNK: usize = 1000;
+
+    fn chunk_data(i: usize) -> Vec<u8> {
+        (0..CHUNK).map(|b| (b * 7 + i * 31) as u8).collect()
+    }
+
+    fn sha(data: &[u8]) -> Vec<u8> {
+        Sha1::digest(data).to_vec()
+    }
+
+    fn entry(name: &str, chunks: &[usize]) -> FileEntry {
+        let data: Vec<u8> = chunks.iter().flat_map(|&i| chunk_data(i)).collect();
+        FileEntry {
+            name: name.into(),
+            size: data.len() as u64,
+            sha: sha(&data),
+            chunks: chunks
+                .iter()
+                .enumerate()
+                .map(|(n, &i)| Chunk {
+                    sha: sha(&chunk_data(i)),
+                    offset: (n * CHUNK) as u64,
+                    size: CHUNK as u32,
+                    compressed: CHUNK as u32,
+                })
+                .collect(),
+            directory: false,
+            executable: false,
+            link: None,
+        }
+    }
+
+    fn job(dir: &Path, have: &[usize]) -> DepotJob {
+        let old = entry("old.bin", have);
+        let data: Vec<u8> = have.iter().flat_map(|&i| chunk_data(i)).collect();
+        fs::write(dir.join("old.bin"), data).unwrap();
+        let manifest = Manifest {
+            files: vec![entry("game.bin", &[0, 1, 2])],
+            ..Default::default()
+        };
+        DepotJob {
+            depot: 1,
+            manifest,
+            key: vec![0; 32],
+            old: Some(Manifest {
+                files: vec![old],
+                ..Default::default()
+            }),
+        }
+    }
+
+    fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("sir-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    async fn run(dir: &Path, have: &[usize]) -> Result<Report> {
+        install(
+            Arc::new(Cdn::new(Vec::new())),
+            dir,
+            vec![job(dir, have)],
+            Arc::new(Progress::default()),
+        )
+        .await
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_interrupted_download_resumes_where_it_was() {
+        let dir = temp("resume-run");
+        assert!(run(&dir, &[0, 1]).await.is_err());
+        let fp = resume::fingerprint(&entry("game.bin", &[0, 1, 2]));
+        let FileState::Partial(bits) = &Record::load(&dir).files[&fp] else {
+            panic!("no record")
+        };
+        assert_eq!((bits.get(0), bits.get(1), bits.get(2)), (true, true, false));
+
+        let r = run(&dir, &[2]).await.unwrap();
+        assert_eq!(r.resumed_bytes, 2 * CHUNK as u64);
+        assert_eq!(r.reused_bytes, CHUNK as u64);
+        let want: Vec<u8> = (0..3).flat_map(chunk_data).collect();
+        assert_eq!(fs::read(dir.join("game.bin")).unwrap(), want);
+        assert!(!Record::path(&dir).exists());
+        assert!(!dir.join("game.bin.sirpart").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_failure_keeps_the_chunks_under_way() {
+        let dir = temp("under-way");
+        let progress = Arc::new(Progress::default());
+        progress.concurrency.store(4, Ordering::Relaxed);
+        let result = install(
+            Arc::new(Cdn::new(Vec::new())),
+            &dir,
+            vec![job(&dir, &[0, 1])],
+            progress,
+        )
+        .await;
+        assert!(matches!(result, Err(Error::NoServers)), "{result:?}");
+        let fp = resume::fingerprint(&entry("game.bin", &[0, 1, 2]));
+        let saved = Record::load(&dir);
+        let Some(FileState::Partial(bits)) = saved.files.get(&fp) else {
+            panic!("no record")
+        };
+        assert_eq!((bits.get(0), bits.get(1), bits.get(2)), (true, true, false));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_record_without_its_file_is_ignored() {
+        let dir = temp("stale");
+        assert!(run(&dir, &[0, 1]).await.is_err());
+        fs::remove_file(dir.join("game.bin.sirpart")).unwrap();
+        let r = run(&dir, &[0, 1, 2]).await.unwrap();
+        assert_eq!(r.resumed_bytes, 0);
+        assert_eq!(r.reused_bytes, 3 * CHUNK as u64);
+        let want: Vec<u8> = (0..3).flat_map(chunk_data).collect();
+        assert_eq!(fs::read(dir.join("game.bin")).unwrap(), want);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn notes_only_chunks_that_reached_the_disk() {
+        let dir = temp("checkpoint");
+        let files = [entry("a.bin", &[0, 1]), entry("gone.bin", &[0])].map(|f| Planned {
+            path: dir.join(&f.name),
+            print: resume::fingerprint(&f),
+            left: f.chunks.len(),
+            entry: f,
+            in_place: false,
+            old_len: 0,
+            changes: Vec::new(),
+        });
+        let prints = files.each_ref().map(|f| f.print);
+        fs::write(dir.join("a.bin.sirpart"), vec![0u8; 2 * CHUNK]).unwrap();
+        // Existing old target must not satisfy sync for missing `.sirpart`.
+        fs::write(dir.join("gone.bin"), vec![0u8; CHUNK]).unwrap();
+        let cp = Checkpoint::new(&dir, Record::default(), &files);
+        cp.wrote(0, 1);
+        cp.wrote(1, 0);
+        cp.save(false);
+        let saved = Record::load(&dir);
+        let FileState::Partial(bits) = &saved.files[&prints[0]] else {
+            panic!()
+        };
+        assert!(bits.get(1) && !bits.get(0));
+        assert!(!saved.files.contains_key(&prints[1]));
+        cp.close();
+        cp.wrote(0, 0);
+        cp.save(true);
+        assert_eq!(Record::load(&dir), saved);
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
 mod security_tests {
     use super::*;
 
@@ -972,6 +1717,10 @@ mod security_tests {
             "com1.bin",
             "game.exe.sirpart",
             "GAME.EXE.SIRPART",
+            ".sirresume",
+            ".sirresume.tmp",
+            ".sirjournal",
+            ".sirnew",
         ] {
             let m = Manifest {
                 depot: 1,
@@ -1026,7 +1775,6 @@ mod security_tests {
         );
         assert!(!outside.join("pwned.txt").exists());
 
-        // Old manifest removal must not delete ../victim.txt or traverse symlink dir/sub.
         let new_m = Manifest {
             depot: 1,
             gid: 3,
@@ -1054,7 +1802,6 @@ mod security_tests {
         assert!(root.join("victim.txt").exists());
         assert!(outside.join("sym_victim.txt").exists());
 
-        // Symlinked .sirpart or top-level install dir must also be refused.
         symlink(outside.join("sym_victim.txt"), dir.join("evil.txt.sirpart")).unwrap();
         let m3 = Manifest {
             depot: 1,
@@ -1149,5 +1896,103 @@ mod security_tests {
         .await;
         assert!(res.is_err(), "empty SHA must not skip verification");
         let _ = fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod failure_tests {
+    use super::*;
+    use crate::cdn::Server;
+    use std::net::TcpListener;
+
+    fn broken_server() -> (Arc<Cdn>, Arc<AtomicUsize>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let host = listener.local_addr().unwrap().to_string();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let count = hits.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                count.fetch_add(1, Ordering::Relaxed);
+                drop(stream);
+            }
+        });
+        (
+            Arc::new(Cdn::new(vec![Server {
+                host,
+                https: true,
+                load: 0.0,
+            }])),
+            hits,
+        )
+    }
+
+    fn job(chunks: u64) -> DepotJob {
+        let file = FileEntry {
+            name: "game.bin".into(),
+            size: chunks,
+            sha: vec![1; 20],
+            chunks: (0..chunks)
+                .map(|i| Chunk {
+                    sha: vec![i as u8; 20],
+                    offset: i,
+                    size: 1,
+                    compressed: 1,
+                })
+                .collect(),
+            directory: false,
+            executable: false,
+            link: None,
+        };
+        DepotJob {
+            depot: 1,
+            manifest: Manifest {
+                files: vec![file],
+                ..Default::default()
+            },
+            key: vec![0; 32],
+            old: None,
+        }
+    }
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("sir-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        dir
+    }
+
+    #[tokio::test]
+    async fn gives_up_at_the_first_failed_chunk() {
+        let (cdn, hits) = broken_server();
+        let dir = temp_dir("fail-fast");
+        let progress = Arc::new(Progress::default());
+        progress.concurrency.store(4, Ordering::Relaxed);
+        let result = install(cdn, &dir, vec![job(40)], progress).await;
+        let hits = hits.load(Ordering::Relaxed);
+        let _ = fs::remove_dir_all(&dir);
+        assert!(matches!(result, Err(Error::Http(_))), "{result:?}");
+        // 4 chunks in flight with 5 attempts each, leaving the other 36 unstarted.
+        assert!(
+            hits <= 24,
+            "kept downloading after a failure: {hits} connections"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failure_while_paused_is_retried_not_fatal() {
+        let (cdn, _) = broken_server();
+        let dir = temp_dir("paused");
+        let progress = Arc::new(Progress::default());
+        progress.concurrency.store(4, Ordering::Relaxed);
+        let (at, shared) = (dir.clone(), progress.clone());
+        let task = tokio::spawn(async move { install(cdn, &at, vec![job(8)], shared).await });
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        progress.paused.store(true, Ordering::Relaxed);
+        tokio::time::sleep(Duration::from_secs(6)).await;
+        let finished_while_paused = task.is_finished();
+        progress.cancel.store(true, Ordering::Relaxed);
+        let result = task.await.unwrap();
+        let _ = fs::remove_dir_all(&dir);
+        assert!(!finished_while_paused, "failed while paused: {result:?}");
+        assert!(matches!(result, Err(Error::Cancelled)), "{result:?}");
     }
 }

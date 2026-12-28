@@ -2881,3 +2881,11 @@
 "Switch Account…" = "Сменить аккаунт…"
 "Show sidebar" = "Показать боковую панель"
 "Hide sidebar" = "Скрыть боковую панель"
+
+"Update games in place" = "Обновлять игры на месте"
+"Writes only the parts that changed into the installed files, so even a very big game needs little free space. Off: builds every changed file anew next to the old one first." = "Записывает в установленные файлы только изменившиеся части, поэтому даже очень большой игре нужно минимум свободного места. Выключено: каждый изменённый файл сначала собирается заново рядом со старым."
+"Keep the old version until an update is complete" = "Сохранять старую версию до завершения обновления"
+"Saves the replaced parts meanwhile, so cancelling an update brings the old version back. Off: takes less space, but an update you cancel halfway has to finish before you can play." = "Сохраняет заменяемые части на время обновления, чтобы при отмене можно было вернуть старую версию. Выключено: занимает меньше места, но прерванное обновление придётся завершить перед запуском игры."
+"SteamOxide can't write to this library folder, so the game would download but never show as installed. Install it in another folder, or give your user account write access to this one." = "SteamOxide не может записывать в эту папку библиотеки, поэтому игра скачается, но не отобразится как установленная. Установите её в другую папку или выдайте своей учётной записи право записи в эту."
+"The update was already changing the game's files. It has to finish before you can play." = "Обновление уже начало изменять файлы игры. Его нужно завершить перед запуском."
+"This game has an unfinished update and can't start until it finishes." = "У этой игры есть незавершённое обновление, и её нельзя запустить, пока оно не закончится."

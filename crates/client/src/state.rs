@@ -980,7 +980,13 @@ impl State {
             Event::Download(d) => {
                 self.downloads.insert(d.app_id, d.clone());
             }
-            Event::DownloadQueue(q) => self.download_queue = q.clone(),
+            Event::DownloadQueue(q) => {
+                // Drop stale active entries when a stopped download returns to the queue.
+                for id in q {
+                    self.downloads.remove(id);
+                }
+                self.download_queue = q.clone();
+            }
             Event::VerifyFinished { app_id, .. } => {
                 if self.downloads.get(app_id).is_some_and(|d| d.verifying()) {
                     self.downloads.remove(app_id);

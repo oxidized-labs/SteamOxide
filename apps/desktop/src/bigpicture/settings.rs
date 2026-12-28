@@ -554,6 +554,22 @@ fn rows(bp: &mut BigPicture, f: &mut Frame, ctx: &egui::Context) -> Vec<Row> {
                 }),
             ));
             out.push(toggle(
+                "dl-in-place",
+                t!("Update games in place"),
+                t!("Writes only the parts that changed into the installed files, so even a very big game needs little free space. Off: builds every changed file anew next to the old one first."),
+                s.in_place_patching,
+                dl(|d| d.in_place_patching = !d.in_place_patching),
+            ));
+            if s.in_place_patching {
+                out.push(toggle(
+                    "dl-journal",
+                    t!("Keep the old version until an update is complete"),
+                    t!("Saves the replaced parts meanwhile, so cancelling an update brings the old version back. Off: takes less space, but an update you cancel halfway has to finish before you can play."),
+                    s.update_journal,
+                    dl(|d| d.update_journal = !d.update_journal),
+                ));
+            }
+            out.push(toggle(
                 "dl-bits",
                 t!("Show speeds in bits per second"),
                 "",

@@ -24,6 +24,8 @@ pub struct Cdn {
     /// Servers best-first, with their average download speed in bytes/s
     /// (0 until measured); reordered as we learn which are fast.
     servers: Mutex<Vec<(Server, f64)>>,
+    /// The server the player picked, kept first through ranking.
+    picked: Option<String>,
     requests: AtomicUsize,
 }
 
@@ -66,8 +68,30 @@ impl Cdn {
         Self {
             http,
             servers: Mutex::new(s),
+            picked: None,
             requests: AtomicUsize::new(0),
         }
+    }
+
+    /// Uses `host`, the server the player picked, before the others.
+    pub fn prefer(mut self, host: &str) -> Self {
+        if valid_host(host) {
+            let servers = self.servers.get_mut().unwrap();
+            servers.retain(|s| s.0.host != host);
+            servers.insert(
+                0,
+                (
+                    Server {
+                        host: host.to_string(),
+                        https: true,
+                        load: 0.0,
+                    },
+                    0.0,
+                ),
+            );
+            self.picked = Some(host.to_string());
+        }
+        self
     }
 
     pub fn server_count(&self) -> usize {
@@ -105,9 +129,10 @@ impl Cdn {
             }))
             .await;
         if !timed.is_empty() {
-            timed.sort_by(|a, b| a.1.total_cmp(&b.1));
+            let others = |s: &Server| self.picked.as_ref() != Some(&s.host);
+            timed.sort_by(|a, b| others(&a.0).cmp(&others(&b.0)).then(a.1.total_cmp(&b.1)));
             tracing::info!(
-                "fastest content server: {} ({:.0} ms)",
+                "first content server: {} ({:.0} ms)",
                 timed[0].0.host,
                 timed[0].1
             );
@@ -410,5 +435,21 @@ mod tests {
         assert_eq!(c.pick(4).unwrap().host, "e");
         assert_eq!(c.pick(5).unwrap().host, "f");
         assert_eq!(c.pick(6).unwrap().host, "a");
+    }
+
+    #[tokio::test]
+    async fn preferred_server_stays_first_after_rank() {
+        // Never answers, so it is slower than the refused port below.
+        let picked = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let server = |port: u16| Server {
+            host: format!("127.0.0.1:{port}"),
+            https: true,
+            load: 1.0,
+        };
+        let host = server(picked.local_addr().unwrap().port()).host;
+        let c = Cdn::new(vec![server(1)]).prefer(&host);
+        assert_eq!(c.server_count(), 2);
+        c.rank().await;
+        assert_eq!(c.pick(0).unwrap().host, host);
     }
 }

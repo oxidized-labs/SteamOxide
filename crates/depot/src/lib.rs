@@ -4,6 +4,8 @@
 //! - [`manifest`]: depot manifests (file lists with chunk maps).
 //! - [`chunk`]: decrypt + decompress chunks (VZip/LZMA, VZstd, zip).
 //! - [`install`]: install/update a set of depots into a folder.
+//! - [`patch`]: in-place delta patching with rollback journal.
+//! - [`resume`]: crash-safe resume record for unfinished downloads.
 //!
 //! Getting depot keys, manifest request codes and the server list needs a
 //! logged-in CM connection; that orchestration lives in the `client` crate.
@@ -13,10 +15,13 @@ pub mod chunk;
 pub mod crypto;
 pub mod install;
 pub mod manifest;
+pub mod patch;
+pub mod resume;
 
 pub use cdn::{Cdn, Server};
-pub use install::{DepotJob, Phase, Progress, Report, install};
+pub use install::{DepotJob, Phase, Progress, Report, install, update};
 pub use manifest::Manifest;
+pub use patch::Patching;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -32,8 +37,12 @@ pub enum Error {
     Crypto(String),
     #[error("no content servers available")]
     NoServers,
+    #[error("not enough disk space: needs {} MB more", .0 / 1_048_576)]
+    NoSpace(u64),
     #[error("cancelled")]
     Cancelled,
+    #[error("stopped")]
+    Stopped,
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

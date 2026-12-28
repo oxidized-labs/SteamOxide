@@ -707,6 +707,13 @@ pub enum Command {
         limit_kbps: u64,
         concurrency: u32,
     },
+    /// Whether updates patch changed chunks in place and keep a rollback journal.
+    UpdateInPlace {
+        on: bool,
+        journal: bool,
+    },
+    /// Local hours when automatic updates may run (`None` = any time).
+    UpdateHours(Option<(u8, u8)>),
     /// Unsubscribe from a workshop item (Steam removes it from the game).
     UnsubscribeWorkshop {
         app_id: AppId,
@@ -1576,6 +1583,12 @@ impl std::fmt::Debug for Command {
                 .field("limit_kbps", limit_kbps)
                 .field("concurrency", concurrency)
                 .finish(),
+            Command::UpdateInPlace { on, journal } => f
+                .debug_struct("UpdateInPlace")
+                .field("on", on)
+                .field("journal", journal)
+                .finish(),
+            Command::UpdateHours(hours) => f.debug_tuple("UpdateHours").field(hours).finish(),
             Command::UnsubscribeWorkshop { app_id, file_id } => f
                 .debug_struct("UnsubscribeWorkshop")
                 .field("app_id", app_id)

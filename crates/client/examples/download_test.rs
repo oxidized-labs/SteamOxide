@@ -74,6 +74,8 @@ fn main() {
                     skip_dlc: vec![],
                     add_dlc: vec![],
                     platform: String::new(),
+                    auto: false,
+                    check: false,
                 }));
             }
             Event::Download(d) => println!(

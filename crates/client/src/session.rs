@@ -694,6 +694,8 @@ struct Online {
     active: Option<(AppId, std::sync::Arc<depot::Progress>)>,
     /// The running download's request, kept so it can be saved and resumed.
     active_req: Option<crate::download::InstallRequest>,
+    /// Auto-update stopped when update hours ended, plus whether the user cancelled it.
+    set_aside: Option<(crate::download::InstallRequest, bool)>,
     /// Unfinished downloads from the last run were put back in the queue.
     downloads_restored: bool,
     /// The library came from Steam this session (not just the saved copy
@@ -704,6 +706,11 @@ struct Online {
     verifying: HashMap<AppId, std::sync::Arc<local::manage::Progress>>,
     limit_kbps: u64,
     concurrency: u32,
+    /// Whether updates patch changed chunks in place and keep a rollback journal.
+    in_place: bool,
+    journal: bool,
+    /// Local hours when automatic updates may run (`None` = any time).
+    update_hours: Option<(u8, u8)>,
     refresh_token: String,
     /// Short-lived web token for steamcommunity.com (memory only).
     web: crate::market::WebCache,
@@ -856,12 +863,16 @@ async fn online(
         launched_dirs: HashMap::new(),
         queue: Default::default(),
         active_req: None,
+        set_aside: None,
         downloads_restored: false,
         apps_fresh: false,
         verifying: HashMap::new(),
         active: None,
         limit_kbps: 0,
         concurrency: 16,
+        in_place: true,
+        journal: true,
+        update_hours: None,
         refresh_token: account.refresh_token.clone(),
         web: Default::default(),
         ipc: ipc_server,
@@ -1946,6 +1957,12 @@ async fn online(
                     } else {
                         // A download being cancelled doesn't count: "Apply now" restarts it.
                         let running = st.active.as_ref().is_some_and(|(a, p)| *a == req.app_id && !p.cancel.load(std::sync::atomic::Ordering::Relaxed));
+                        if !req.auto {
+                            st.active_req.iter_mut().chain(st.queue.iter_mut()).filter(|q| q.app_id == req.app_id).for_each(|q| q.auto = false);
+                            if st.set_aside.as_ref().is_some_and(|(r, _)| r.app_id == req.app_id) {
+                                st.set_aside = Some((req.clone(), false));
+                            }
+                        }
                         if !running && !st.queue.iter().any(|q| q.app_id == req.app_id) {
                             st.queue.push_back(req);
                         }
@@ -1967,6 +1984,14 @@ async fn online(
                     }
                 }
                 Some(Command::CancelDownload { app_id }) => {
+                    let running = st.active.as_ref().is_some_and(|a| a.0 == app_id);
+                    let queued = st.queue.iter().find(|q| q.app_id == app_id).filter(|_| !running).cloned();
+                    if let (Some(req), Some(app)) = (queued, st.apps.get(&app_id).cloned()) {
+                        tokio::task::spawn_blocking(move || crate::download::discard(&req, &app));
+                    }
+                    if let Some((_, cancelled)) = st.set_aside.as_mut().filter(|(r, _)| r.app_id == app_id) {
+                        *cancelled = true;
+                    }
                     st.queue.retain(|q| q.app_id != app_id);
                     st.with_progress(app_id, |p| p.cancel.store(true, std::sync::atomic::Ordering::Relaxed));
                     if st.active_req.as_ref().is_some_and(|r| r.app_id == app_id) {
@@ -1986,6 +2011,14 @@ async fn online(
                     if let Some((_, p)) = &st.active {
                         p.limit_kbps.store(limit_kbps, std::sync::atomic::Ordering::Relaxed);
                     }
+                }
+                Some(Command::UpdateInPlace { on, journal }) => {
+                    st.in_place = on;
+                    st.journal = journal;
+                }
+                Some(Command::UpdateHours(hours)) => {
+                    st.update_hours = hours;
+                    st.keep_update_hours(sink, &dl_tx);
                 }
                 Some(Command::UnsubscribeWorkshop { app_id, file_id }) => st.unsubscribe(app_id, file_id, sink),
                 Some(Command::WorkshopQuery { request_id, app_id, query_type, page, search, days, tags }) => {
@@ -2148,7 +2181,23 @@ async fn online(
                 st.active = None;
                 st.active_req = None;
                 st.auto_paused = false;
-                sink(Event::DownloadFinished { app_id, result });
+                if let Some((aside, cancelled)) = st.set_aside.take().filter(|(r, _)| r.app_id == app_id) {
+                    if cancelled {
+                        if result.as_ref().is_err_and(|e| e == &depot::Error::Stopped.to_string()) {
+                            if let Some(app) = st.apps.get(&app_id).cloned() {
+                                let req = aside.clone();
+                                tokio::task::spawn_blocking(move || crate::download::discard(&req, &app));
+                            }
+                            sink(Event::DownloadFinished { app_id, result: Err(depot::Error::Cancelled.to_string()) });
+                        } else {
+                            sink(Event::DownloadFinished { app_id, result });
+                        }
+                    } else if !st.queue.iter().any(|q| q.app_id == aside.app_id) {
+                        st.queue.push_front(aside);
+                    }
+                } else {
+                    sink(Event::DownloadFinished { app_id, result });
+                }
                 st.pump(sink, &dl_tx);
                 st.save_downloads();
             }
@@ -2288,6 +2337,7 @@ async fn online(
                         });
                     }
                 }
+                st.keep_update_hours(sink, &dl_tx);
                 if st.cache_dirty && st.cache_saved.elapsed() > Duration::from_secs(60) {
                     st.save_cache();
                 }
@@ -2818,6 +2868,29 @@ impl Online {
         }
     }
 
+    fn in_update_hours(&self) -> bool {
+        crate::download::in_hours(self.update_hours, local_hour())
+    }
+
+    fn keep_update_hours(
+        &mut self,
+        sink: &Sink,
+        done: &mpsc::UnboundedSender<(AppId, Result<String, String>)>,
+    ) {
+        if self.in_update_hours() {
+            if self.active.is_none() && self.queue.iter().any(|q| q.auto) {
+                self.pump(sink, done);
+            }
+        } else if let (Some((_, p)), Some(req), None) =
+            (&self.active, &self.active_req, &self.set_aside)
+            && req.auto
+            && !p.paused.load(std::sync::atomic::Ordering::Relaxed)
+        {
+            p.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            self.set_aside = Some((req.clone(), false));
+        }
+    }
+
     /// Start the next queued download if nothing is running.
     fn pump(&mut self, sink: &Sink, done: &mpsc::UnboundedSender<(AppId, Result<String, String>)>) {
         // The queue is reported after the next game leaves it, so the one
@@ -2828,7 +2901,8 @@ impl Online {
             ));
             return;
         }
-        let next = self.queue.pop_front();
+        let in_hours = self.in_update_hours();
+        let next = crate::download::take_next(&mut self.queue, in_hours);
         sink(Event::DownloadQueue(
             self.queue.iter().map(|q| q.app_id).collect(),
         ));
@@ -2906,15 +2980,22 @@ impl Online {
                 sink3(Event::Download(status));
                 if p2.phase() == depot::Phase::Done
                     || p2.cancel.load(std::sync::atomic::Ordering::Relaxed)
+                    || p2.stop.load(std::sync::atomic::Ordering::Relaxed)
                 {
                     break;
                 }
             }
         });
+        let patching = depot::Patching {
+            in_place: self.in_place && !self.running.contains_key(&app_id),
+            journal: self.journal,
+            ..Default::default()
+        };
         tokio::spawn(async move {
             let ended = progress.clone();
             let result =
-                crate::download::run(conn, app, owned, req, cell, host, me, progress).await;
+                crate::download::run(conn, app, owned, req, cell, host, me, patching, progress)
+                    .await;
             ended
                 .ended
                 .store(true, std::sync::atomic::Ordering::Relaxed);
@@ -4131,6 +4212,12 @@ impl Online {
                 return Ok(());
             }
             sink(Event::Error(format!("{} is already running", app.name)));
+            return Ok(());
+        }
+        if crate::download::half_updated(app_id, dir) {
+            sink(Event::Error(
+                "This game has an unfinished update and can't start until it finishes.".into(),
+            ));
             return Ok(());
         }
         let mode = self.game_launch_mode(app, dir, args.controller);
@@ -6008,6 +6095,27 @@ fn validate_support_ticket_url(url: &str) -> Result<reqwest::Url, String> {
         .map_err(|_| "not a Steam Support link".to_string())
 }
 
+/// Returns the current local hour (0..=23).
+fn local_hour() -> u8 {
+    #[cfg(unix)]
+    {
+        let now = unix_now() as libc::time_t;
+        let mut tm = std::mem::MaybeUninit::<libc::tm>::zeroed();
+        // SAFETY: `now` and `tm` are valid pointers for the duration of `localtime_r`.
+        let ptr = unsafe { libc::localtime_r(&now, tm.as_mut_ptr()) };
+        if ptr.is_null() {
+            0
+        } else {
+            // SAFETY: `localtime_r` returned non-null, so `tm` is initialized.
+            unsafe { tm.assume_init() }.tm_hour.clamp(0, 23) as u8
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        (unix_now() / 3600 % 24) as u8
+    }
+}
+
 /// The queue in the order asked for; games not in `order` follow, in the
 /// order they were, so nothing is ever dropped.
 fn reorder(
@@ -6040,6 +6148,8 @@ mod reorder_tests {
                 skip_dlc: Vec::new(),
                 add_dlc: Vec::new(),
                 platform: String::new(),
+                auto: false,
+                check: false,
             })
             .collect()
     }
