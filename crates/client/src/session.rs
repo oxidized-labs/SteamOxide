@@ -694,8 +694,8 @@ struct Online {
     active: Option<(AppId, std::sync::Arc<depot::Progress>)>,
     /// The running download's request, kept so it can be saved and resumed.
     active_req: Option<crate::download::InstallRequest>,
-    /// Auto-update stopped when update hours ended and re-queued when its task returns.
-    set_aside: Option<crate::download::InstallRequest>,
+    /// Auto-update stopped when update hours ended, plus whether the user cancelled it.
+    set_aside: Option<(crate::download::InstallRequest, bool)>,
     /// Unfinished downloads from the last run were put back in the queue.
     downloads_restored: bool,
     /// The library came from Steam this session (not just the saved copy
@@ -1959,6 +1959,9 @@ async fn online(
                         let running = st.active.as_ref().is_some_and(|(a, p)| *a == req.app_id && !p.cancel.load(std::sync::atomic::Ordering::Relaxed));
                         if !req.auto {
                             st.active_req.iter_mut().chain(st.queue.iter_mut()).filter(|q| q.app_id == req.app_id).for_each(|q| q.auto = false);
+                            if st.set_aside.as_ref().is_some_and(|(r, _)| r.app_id == req.app_id) {
+                                st.set_aside = Some((req.clone(), false));
+                            }
                         }
                         if !running && !st.queue.iter().any(|q| q.app_id == req.app_id) {
                             st.queue.push_back(req);
@@ -1986,8 +1989,8 @@ async fn online(
                     if let (Some(req), Some(app)) = (queued, st.apps.get(&app_id).cloned()) {
                         tokio::task::spawn_blocking(move || crate::download::discard(&req, &app));
                     }
-                    if st.set_aside.as_ref().is_some_and(|r| r.app_id == app_id) {
-                        st.set_aside = None;
+                    if let Some((_, cancelled)) = st.set_aside.as_mut().filter(|(r, _)| r.app_id == app_id) {
+                        *cancelled = true;
                     }
                     st.queue.retain(|q| q.app_id != app_id);
                     st.with_progress(app_id, |p| p.cancel.store(true, std::sync::atomic::Ordering::Relaxed));
@@ -2178,8 +2181,18 @@ async fn online(
                 st.active = None;
                 st.active_req = None;
                 st.auto_paused = false;
-                if let Some(aside) = st.set_aside.take().filter(|r| r.app_id == app_id) {
-                    if !st.queue.iter().any(|q| q.app_id == aside.app_id) {
+                if let Some((aside, cancelled)) = st.set_aside.take().filter(|(r, _)| r.app_id == app_id) {
+                    if cancelled {
+                        if result.as_ref().is_err_and(|e| e == &depot::Error::Stopped.to_string()) {
+                            if let Some(app) = st.apps.get(&app_id).cloned() {
+                                let req = aside.clone();
+                                tokio::task::spawn_blocking(move || crate::download::discard(&req, &app));
+                            }
+                            sink(Event::DownloadFinished { app_id, result: Err(depot::Error::Cancelled.to_string()) });
+                        } else {
+                            sink(Event::DownloadFinished { app_id, result });
+                        }
+                    } else if !st.queue.iter().any(|q| q.app_id == aside.app_id) {
                         st.queue.push_front(aside);
                     }
                 } else {
@@ -2871,9 +2884,10 @@ impl Online {
         } else if let (Some((_, p)), Some(req), None) =
             (&self.active, &self.active_req, &self.set_aside)
             && req.auto
+            && !p.paused.load(std::sync::atomic::Ordering::Relaxed)
         {
             p.stop.store(true, std::sync::atomic::Ordering::Relaxed);
-            self.set_aside = Some(req.clone());
+            self.set_aside = Some((req.clone(), false));
         }
     }
 

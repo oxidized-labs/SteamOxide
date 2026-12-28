@@ -381,9 +381,10 @@ fn read_journal(dir: &Path) -> std::io::Result<Option<Vec<Saved>>> {
             let len = u64::from_le_bytes(bytes(&mut from)?);
             let secs = u64::from_le_bytes(bytes(&mut from)?);
             let nanos = u32::from_le_bytes(bytes(&mut from)?);
-            let Some(changed) = UNIX_EPOCH
-                .checked_add(Duration::from_secs(secs) + Duration::from_nanos(nanos as u64))
-            else {
+            if nanos >= 1_000_000_000 {
+                return Ok(None);
+            }
+            let Some(changed) = UNIX_EPOCH.checked_add(Duration::new(secs, nanos)) else {
                 return Ok(None);
             };
             let mut pieces = Vec::new();
@@ -1057,6 +1058,24 @@ mod tests {
         fs::remove_file(dir.join("a.pak")).unwrap();
         assert!(undo(&dir).is_err());
         assert!(Record::path(&dir).exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn malformed_journal_timestamp_does_not_panic() {
+        let dir = temp("bad-ts");
+        let mut raw = Vec::new();
+        raw.extend_from_slice(HEADER);
+        raw.extend_from_slice(&5u32.to_le_bytes());
+        raw.extend_from_slice(b"a.pak");
+        raw.extend_from_slice(&10u64.to_le_bytes());
+        raw.extend_from_slice(&u64::MAX.to_le_bytes());
+        raw.extend_from_slice(&1_000_000_000u32.to_le_bytes());
+        raw.extend_from_slice(&0u32.to_le_bytes());
+        raw.extend_from_slice(&u32::MAX.to_le_bytes());
+        raw.extend_from_slice(END);
+        fs::write(journal_path(&dir), &raw).unwrap();
+        assert!(!has_journal(&dir).unwrap());
         let _ = fs::remove_dir_all(&dir);
     }
 

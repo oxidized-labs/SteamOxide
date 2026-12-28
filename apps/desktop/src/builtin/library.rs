@@ -6329,13 +6329,7 @@ impl InstallDialog {
         }
         let owned = ctx.state.apps.as_ref().and_then(|a| a.get(&app));
         let folder = owned
-            .map(|o| {
-                if !o.install_dir.is_empty() {
-                    o.install_dir.clone()
-                } else {
-                    o.name.clone()
-                }
-            })
+            .and_then(|o| client::download::install_folder_name(o).ok())
             .unwrap_or_default();
         let choose_platform = cfg!(not(windows))
             && owned.is_some_and(|o| {

@@ -232,7 +232,7 @@ fn is_valid_segment(seg: &str) -> bool {
     if lower.ends_with(".sirpart")
         || matches!(
             lower.as_str(),
-            resume::FILE_NAME | ".sirresume.tmp" | patch::JOURNAL
+            resume::FILE_NAME | ".sirresume.tmp" | patch::JOURNAL | ".sirnew"
         )
         || is_windows_reserved(seg)
     {
@@ -381,7 +381,7 @@ pub async fn update(
             saved.files.retain(|_, s| !matches!(s, FileState::Patching(_)));
         }
         let mut journaled = how.unfinished && patch::has_journal(dir)?;
-        let mut mixed = !saved.files.is_empty() && {
+        let mixed = !saved.files.is_empty() && {
             let wanted: HashSet<Fingerprint> = jobs
                 .iter()
                 .flat_map(|j| &j.manifest.files)
@@ -393,13 +393,8 @@ pub async fn update(
                 .any(|(fp, s)| !matches!(s, FileState::Partial(_)) && !wanted.contains(fp))
         };
         if journaled && (mixed || !saved.is_patching()) {
-            mixed = patch::undo(dir)
-                .inspect_err(|e| {
-                    tracing::warn!(
-                        "couldn't take back an unfinished update, checking its files instead: {e}"
-                    )
-                })
-                .is_err();
+            // Keep the journal intact if rollback fails so recovery state is never lost.
+            patch::undo(dir)?;
             saved = Record::default();
             journaled = false;
         }
@@ -849,6 +844,9 @@ pub async fn update(
             ended.close();
         }
     }
+    if result.is_ok() && progress.cancel.load(Ordering::Relaxed) {
+        result = Err(Error::Cancelled);
+    }
     saver.abort();
     if let Err(e) = result {
         // Wait for in-flight disk writes so cleanup or retry cannot race them.
@@ -1111,31 +1109,40 @@ impl Checkpoint {
         if pending.chunks.is_empty() && pending.finished.is_empty() && !always {
             return;
         }
-        let touched: std::collections::BTreeSet<usize> = pending
+        let finished_set: HashSet<usize> = pending.finished.iter().copied().collect();
+        let sync_ok = |p: &Path| {
+            !fs::symlink_metadata(p).is_ok_and(|m| is_symlink_or_reparse(&m))
+                && OpenOptions::new()
+                    .write(true)
+                    .open(p)
+                    .and_then(|f| f.sync_data())
+                    .is_ok()
+        };
+        let mut flushed_chunks = HashSet::new();
+        for &(file, _) in &pending.chunks {
+            if !flushed_chunks.contains(&file) && sync_ok(&self.files[file].0) {
+                flushed_chunks.insert(file);
+            }
+        }
+        let mut flushed_finished = HashSet::new();
+        for &file in &finished_set {
+            if sync_ok(&self.files[file].1) {
+                flushed_finished.insert(file);
+            }
+        }
+        for (file, index) in pending
             .chunks
-            .iter()
-            .map(|c| c.0)
-            .chain(pending.finished.iter().copied())
-            .collect();
-        let flushed: HashSet<usize> = touched
             .into_iter()
-            .filter(|&i| {
-                let (part, done, ..) = &self.files[i];
-                [part, done].iter().any(|p| {
-                    !fs::symlink_metadata(p).is_ok_and(|m| is_symlink_or_reparse(&m))
-                        && OpenOptions::new()
-                            .write(true)
-                            .open(p)
-                            .and_then(|f| f.sync_data())
-                            .is_ok()
-                })
-            })
-            .collect();
-        for (file, index) in pending.chunks.into_iter().filter(|c| flushed.contains(&c.0)) {
+            .filter(|c| flushed_chunks.contains(&c.0))
+        {
             let (_, _, fp, n) = self.files[file];
             record.mark_chunk(fp, n, index);
         }
-        for file in pending.finished.into_iter().filter(|f| flushed.contains(f)) {
+        for file in pending
+            .finished
+            .into_iter()
+            .filter(|f| flushed_finished.contains(f))
+        {
             record.mark_finished(self.files[file].2);
         }
         if let Err(e) = record.save(&self.dir) {
@@ -1650,6 +1657,8 @@ mod resume_tests {
         });
         let prints = files.each_ref().map(|f| f.print);
         fs::write(dir.join("a.bin.sirpart"), vec![0u8; 2 * CHUNK]).unwrap();
+        // Existing old target must not satisfy sync for missing `.sirpart`.
+        fs::write(dir.join("gone.bin"), vec![0u8; CHUNK]).unwrap();
         let cp = Checkpoint::new(&dir, Record::default(), &files);
         cp.wrote(0, 1);
         cp.wrote(1, 0);
@@ -1711,6 +1720,7 @@ mod security_tests {
             ".sirresume",
             ".sirresume.tmp",
             ".sirjournal",
+            ".sirnew",
         ] {
             let m = Manifest {
                 depot: 1,

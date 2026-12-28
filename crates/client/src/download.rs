@@ -499,7 +499,7 @@ pub fn status(app_id: AppId, p: &depot::Progress, speed: u64) -> DownloadStatus 
     }
 }
 
-pub(crate) fn install_folder_name(app: &OwnedApp) -> Result<String, String> {
+pub fn install_folder_name(app: &OwnedApp) -> Result<String, String> {
     if !app.install_dir.is_empty() {
         return depot::install::validate_folder_name(&app.install_dir).map_err(|e| e.to_string());
     }
