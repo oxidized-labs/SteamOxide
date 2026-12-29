@@ -28,9 +28,8 @@ const FRESH_FOR: Duration = Duration::from_secs(3 * 24 * 60 * 60);
 const MAX_BYTES: u64 = 512 * 1024 * 1024;
 /// Downloads at once (Steam's CDN drops connections when flooded).
 const PARALLEL: usize = 16;
-/// Textures not drawn (or prefetched) for this long are unloaded.
-const MAX_TEXTURE_BYTES: usize = 96 * 1024 * 1024;
-const UNUSED_FOR: Duration = Duration::from_secs(30);
+/// Downloaded bytes nobody asked for in this long are dropped (the file is on disk).
+const UNCLAIMED_FOR: Duration = Duration::from_secs(20);
 /// Failed in-memory entries expire after this TTL so transient errors can retry,
 /// and the failed-entry set is capped to avoid unbounded growth in long sessions.
 const FAILED_TTL: Duration = Duration::from_secs(120);
@@ -82,6 +81,7 @@ pub struct ImageCache {
     trusted_http: reqwest::Client,
     slots: Arc<tokio::sync::Semaphore>,
     entries: Arc<Mutex<HashMap<String, Entry>>>,
+    swept: Mutex<std::time::Instant>,
 }
 
 /// Where pictures are kept: `<cache dir>/images`.
@@ -134,11 +134,12 @@ impl ImageCache {
             trusted_http,
             slots: Arc::new(tokio::sync::Semaphore::new(PARALLEL)),
             entries: Default::default(),
+            swept: Mutex::new(std::time::Instant::now()),
         }));
         // Once a picture is a texture, drop its downloaded and decoded copies
         // (the disk cache has it), and unload textures that are off screen.
         ctx.options_mut(|o| o.reduce_texture_memory = true);
-        ctx.add_texture_loader(Arc::new(UnloadUnused::default()));
+        crate::texture_cache::TextureCache::install(ctx);
         // Still pictures decoded at the size they're drawn at (sized_images.rs).
         crate::sized_images::SizedLoader::install(ctx);
     }
@@ -181,10 +182,11 @@ impl BytesLoader for ImageCache {
         }
         let trusted_cdn = {
             let mut map = self.entries.lock().unwrap();
-            if let Some(e) = map.get(uri) {
+            if let Some(e) = map.get_mut(uri) {
                 match e {
                     Entry::Pending => return Ok(BytesPoll::Pending { size: None }),
-                    Entry::Ready(bytes, mime, _) => {
+                    Entry::Ready(bytes, mime, asked) => {
+                        *asked = std::time::Instant::now();
                         return Ok(BytesPoll::Ready {
                             size: None,
                             bytes: bytes.clone(),
@@ -440,6 +442,15 @@ impl BytesLoader for ImageCache {
         self.entries.lock().unwrap().clear();
     }
 
+    fn end_pass(&self, _pass: u64) {
+        let mut swept = self.swept.lock().unwrap();
+        if swept.elapsed() < Duration::from_secs(5) {
+            return;
+        }
+        *swept = std::time::Instant::now();
+        drop_unclaimed(&mut self.entries.lock().unwrap(), UNCLAIMED_FOR);
+    }
+
     fn byte_size(&self) -> usize {
         self.entries
             .lock()
@@ -456,99 +467,9 @@ impl BytesLoader for ImageCache {
     }
 }
 
-/// The standard texture cache, plus unloading: a texture that hasn't been
-/// drawn for [`UNUSED_FOR`] is dropped (scrolled away, another page open).
-#[derive(Default)]
-struct UnloadUnused {
-    inner: egui::load::DefaultTextureLoader,
-    /// When each loaded texture was last asked for.
-    used: Mutex<HashMap<String, std::time::Instant>>,
-    last_sweep: Mutex<Option<std::time::Instant>>,
-}
-
-impl egui::load::TextureLoader for UnloadUnused {
-    fn id(&self) -> &str {
-        egui::generate_loader_id!(UnloadUnused)
-    }
-
-    fn load(
-        &self,
-        ctx: &egui::Context,
-        uri: &str,
-        texture_options: egui::TextureOptions,
-        size_hint: egui::SizeHint,
-    ) -> egui::load::TextureLoadResult {
-        let result = self.inner.load(ctx, uri, texture_options, size_hint);
-        if matches!(result, Ok(egui::load::TexturePoll::Ready { .. })) {
-            let now = std::time::Instant::now();
-            let mut used = self.used.lock().unwrap();
-            match used.get_mut(uri) {
-                Some(t) => *t = now,
-                None => {
-                    used.insert(uri.to_owned(), now);
-                }
-            }
-        }
-        result
-    }
-
-    fn forget(&self, uri: &str) {
-        self.used.lock().unwrap().remove(uri);
-        self.inner.forget(uri);
-    }
-
-    fn forget_all(&self) {
-        self.used.lock().unwrap().clear();
-        self.inner.forget_all();
-    }
-
-    fn end_pass(&self, pass_index: u64) {
-        self.inner.end_pass(pass_index);
-        let now = std::time::Instant::now();
-        {
-            let mut last = self.last_sweep.lock().unwrap();
-            if last.is_some_and(|t| now.duration_since(t) < Duration::from_secs(1)) {
-                return;
-            }
-            *last = Some(now);
-        }
-        let stale: Vec<String> = {
-            let mut used = self.used.lock().unwrap();
-            let stale: Vec<String> = used
-                .iter()
-                .filter(|(_, t)| now.duration_since(**t) > UNUSED_FOR)
-                .map(|(uri, _)| uri.clone())
-                .collect();
-            for uri in &stale {
-                used.remove(uri);
-            }
-            stale
-        };
-        for uri in stale {
-            self.inner.forget(&uri);
-        }
-        if self.inner.byte_size() > MAX_TEXTURE_BYTES {
-            let mut used = self.used.lock().unwrap();
-            // Keep textures used in the current pass. Evict older ones first.
-            let mut candidates: Vec<_> = used
-                .iter()
-                .filter(|(_, t)| now.duration_since(**t) > Duration::from_millis(200))
-                .map(|(uri, t)| (*t, uri.clone()))
-                .collect();
-            candidates.sort_unstable_by_key(|(t, _)| *t);
-            for (_, uri) in candidates {
-                if self.inner.byte_size() <= MAX_TEXTURE_BYTES {
-                    break;
-                }
-                used.remove(&uri);
-                self.inner.forget(&uri);
-            }
-        }
-    }
-
-    fn byte_size(&self) -> usize {
-        self.inner.byte_size()
-    }
+/// Drop downloaded bytes nobody asked for within `after`.
+fn drop_unclaimed(entries: &mut HashMap<String, Entry>, after: Duration) {
+    entries.retain(|_, e| !matches!(e, Entry::Ready(_, _, asked) if asked.elapsed() > after));
 }
 
 /// Delete expired `.missing` markers and the oldest pictures until the folder
@@ -1119,5 +1040,28 @@ mod tests {
                 "must reject disallowed trusted CDN IP: {blocked_ip}"
             );
         }
+    }
+
+    #[test]
+    fn bytes_nobody_asks_for_are_dropped() {
+        let mut entries = HashMap::new();
+        let old = std::time::Instant::now() - Duration::from_secs(60);
+        entries.insert(
+            "https://x/late.jpg".to_string(),
+            Entry::Ready(Bytes::from(vec![0u8; 1024]), None, old),
+        );
+        entries.insert(
+            "https://x/fresh.jpg".to_string(),
+            Entry::Ready(
+                Bytes::from(vec![0u8; 1024]),
+                None,
+                std::time::Instant::now(),
+            ),
+        );
+        entries.insert("https://x/loading.jpg".to_string(), Entry::Pending);
+        drop_unclaimed(&mut entries, UNCLAIMED_FOR);
+        let mut left: Vec<&String> = entries.keys().collect();
+        left.sort();
+        assert_eq!(left, ["https://x/fresh.jpg", "https://x/loading.jpg"]);
     }
 }

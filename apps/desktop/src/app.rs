@@ -333,6 +333,7 @@ impl SteamApp {
         // screen). Other systems keep grayscale text: only Linux gets the
         // per-channel blending (see vendor/egui_glow).
         ui::install_fonts_with(&cc.egui_ctx, lcd_subpixel_enabled());
+        cc.egui_ctx.add_plugin(OtherWindowsScrollSpeed);
         let mut prefs: Prefs = cc
             .storage
             .and_then(|s| eframe::get_value(s, "prefs"))
@@ -923,14 +924,6 @@ impl SteamApp {
                     if let Some(a) = &mut self.activate {
                         a.busy = false;
                         a.result = Some(r.clone());
-                    }
-                    if r.is_ok() {
-                        self.client.send(Command::SetPersonaState(
-                            self.state
-                                .me()
-                                .map(|m| m.state)
-                                .unwrap_or(self.prefs.persona_state),
-                        ));
                     }
                 }
                 _ => {}
@@ -1847,22 +1840,16 @@ impl eframe::App for SteamApp {
 
     /// Scroll faster than egui's default (Settings → Accessibility → Scroll
     /// speed). Ctrl/Cmd + wheel zooms, so those events stay as they are.
-    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         self.bigpicture.feed_input(raw_input);
-        let speed = self.prefs.scroll_speed;
-        let scale_scroll = (speed - 1.0).abs() >= f32::EPSILON;
-        for event in &mut raw_input.events {
+        let speed = self.prefs.scroll_speed.clamp(0.5, 3.0);
+        ctx.data_mut(|d| d.insert_temp(egui::Id::unique(OtherWindowsScrollSpeed::ID), speed));
+        for event in &raw_input.events {
             if matches!(event, egui::Event::Touch { .. }) {
                 self.bigpicture.system.mark_touchscreen();
-            } else if scale_scroll
-                && let egui::Event::MouseWheel {
-                    delta, modifiers, ..
-                } = event
-                && !modifiers.command
-            {
-                *delta *= speed;
             }
         }
+        scale_wheel(raw_input, speed);
         // After the speed setting: autoscroll's speed follows the pointer.
         if self.bigpicture.active {
             self.autoscroll.stop();
@@ -1872,7 +1859,7 @@ impl eframe::App for SteamApp {
         if !self.prefs.smooth_scroll {
             instant_wheel(
                 raw_input,
-                _ctx.options(|o| o.input_options.line_scroll_speed),
+                ctx.options(|o| o.input_options.line_scroll_speed),
             );
         }
     }
@@ -1902,6 +1889,7 @@ impl eframe::App for SteamApp {
         }
         self.last_frame = Some(std::time::Instant::now());
         let ctx = ui.ctx().clone();
+        crate::texture_cache::tick(&ctx);
         self.sync_theme_state(&ctx);
         self.autoscroll.paint(&ctx, self.prefs.theme.accent);
         if self.applied_zoom != self.prefs.zoom {
@@ -2771,5 +2759,104 @@ mod memory_trim_tests {
         pending_memory_trim = 1;
         assert!(finish_memory_trim(&ctx, &mut pending_memory_trim));
         assert!(!finish_memory_trim(&ctx, &mut pending_memory_trim));
+    }
+}
+
+fn scale_wheel(raw_input: &mut egui::RawInput, speed: f32) {
+    if (speed - 1.0).abs() <= f32::EPSILON {
+        return;
+    }
+    for event in &mut raw_input.events {
+        if let egui::Event::MouseWheel {
+            delta, modifiers, ..
+        } = event
+        {
+            // Ctrl/Cmd + wheel zooms; leave its speed alone.
+            if !modifiers.command && !modifiers.ctrl {
+                delta.x *= speed;
+                delta.y *= speed;
+            }
+        }
+    }
+}
+
+/// eframe skips `raw_input_hook` for secondary viewports; a plugin sees all of them.
+struct OtherWindowsScrollSpeed;
+
+impl OtherWindowsScrollSpeed {
+    const ID: &str = "scroll_speed";
+}
+
+impl egui::Plugin for OtherWindowsScrollSpeed {
+    fn debug_name(&self) -> &'static str {
+        Self::ID
+    }
+
+    fn input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        if input.viewport_id != egui::ViewportId::ROOT {
+            let speed = ctx
+                .data(|d| d.get_temp(egui::Id::unique(Self::ID)))
+                .unwrap_or(1.0);
+            scale_wheel(input, speed);
+        }
+    }
+}
+
+#[cfg(test)]
+mod scroll_speed_tests {
+    use super::OtherWindowsScrollSpeed;
+    use egui::{
+        Event, Modifiers, MouseWheelSource, MouseWheelUnit, Plugin, RawInput, TouchPhase,
+        ViewportId, vec2,
+    };
+
+    fn wheel(viewport_id: ViewportId, modifiers: Modifiers) -> RawInput {
+        RawInput {
+            viewport_id,
+            events: vec![Event::MouseWheel {
+                unit: MouseWheelUnit::Line,
+                delta: vec2(0.0, 1.0),
+                phase: TouchPhase::Move,
+                source: MouseWheelSource::Unknown,
+                modifiers,
+            }],
+            ..Default::default()
+        }
+    }
+
+    fn dy(input: &RawInput) -> f32 {
+        match input.events[0] {
+            Event::MouseWheel { delta, .. } => delta.y,
+            _ => unreachable!(),
+        }
+    }
+
+    fn scrolled(viewport_id: ViewportId, modifiers: Modifiers) -> f32 {
+        let ctx = egui::Context::default();
+        ctx.data_mut(|d| d.insert_temp(egui::Id::unique(OtherWindowsScrollSpeed::ID), 2.5_f32));
+        let mut input = wheel(viewport_id, modifiers);
+        OtherWindowsScrollSpeed.input_hook(&ctx, &mut input);
+        dy(&input)
+    }
+
+    #[test]
+    fn friends_window_scrolls_at_the_set_speed() {
+        assert_eq!(
+            scrolled(ViewportId::from_hash_of("friends-window"), Modifiers::NONE),
+            2.5
+        );
+    }
+
+    #[test]
+    fn ctrl_wheel_zoom_keeps_its_own_speed() {
+        assert_eq!(
+            scrolled(ViewportId::from_hash_of("friends-window"), Modifiers::CTRL),
+            1.0
+        );
+    }
+
+    #[test]
+    fn main_window_is_left_to_raw_input_hook() {
+        assert_eq!(scrolled(ViewportId::ROOT, Modifiers::NONE), 1.0);
     }
 }

@@ -110,14 +110,12 @@ pub fn show(
         }
         // Like a web player's full screen: a borderless window covering the
         // whole monitor the app is on (taskbar included).
-        let ppp = ctx
-            .input(|i| i.viewport().native_pixels_per_point)
-            .unwrap_or(1.0);
+        let ppp = ctx.pixels_per_point();
         let area = main.and_then(|r| monitor_at(r.center(), ppp)).or(main);
         let mut builder = egui::ViewportBuilder::default()
             .with_title(title)
             .with_decorations(false)
-            .with_resizable(false)
+            .with_fullscreen(true)
             .with_taskbar(false);
         if let Some(r) = area {
             builder = builder.with_position(r.min).with_inner_size(r.size());
