@@ -167,7 +167,7 @@ pub fn show(app: &mut SteamApp, ctx: &egui::Context) {
     ctx.request_repaint_after(std::time::Duration::from_millis(250));
     if let Some(err) = report {
         app.reveal_window(ctx);
-        app.open_report(format!("Failed to launch {name} ({app_id}): {err}"));
+        app.open_report(format!("Failed to launch {name} ({app_id}): {err}"), None);
         app.launch_popup = None;
         return;
     }

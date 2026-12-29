@@ -2,6 +2,7 @@
 
 use std::collections::VecDeque;
 use std::fmt;
+use std::io::{Read, Seek, SeekFrom};
 use std::sync::{LazyLock, Mutex};
 use tracing::field::{Field, Visit};
 use tracing::{Event, Subscriber};
@@ -85,12 +86,29 @@ pub fn steamclient_log_tail() -> String {
     let Some(path) = steamclient_log_path() else {
         return String::new();
     };
-    let Ok(bytes) = std::fs::read(&path) else {
+    read_log_tail(&path)
+}
+
+fn read_log_tail(path: &std::path::Path) -> String {
+    let Ok(mut file) = std::fs::File::open(path) else {
         return String::new();
     };
-    // Keep at most the last 64 KiB so huge logs do not exhaust memory.
-    let start = bytes.len().saturating_sub(MAX_STEAMCLIENT_BYTES);
-    let text = String::from_utf8_lossy(&bytes[start..]);
+    let Ok(meta) = file.metadata() else {
+        return String::new();
+    };
+    let start = meta.len().saturating_sub(MAX_STEAMCLIENT_BYTES as u64);
+    if file.seek(SeekFrom::Start(start)).is_err() {
+        return String::new();
+    }
+    let mut bytes = Vec::new();
+    if file
+        .take(MAX_STEAMCLIENT_BYTES as u64)
+        .read_to_end(&mut bytes)
+        .is_err()
+    {
+        return String::new();
+    }
+    let text = String::from_utf8_lossy(&bytes);
     let lines: Vec<&str> = text.lines().collect();
     let from = lines.len().saturating_sub(MAX_STEAMCLIENT_LINES);
     scrub(&lines[from..].join("\n"))
@@ -136,6 +154,10 @@ pub fn scrub(input: &str) -> String {
                 if slashed != home {
                     out = out.replace(&slashed, "~");
                 }
+                let escaped = home.replace('\\', "\\\\");
+                if escaped != home {
+                    out = out.replace(&escaped, "~");
+                }
             }
         }
     }
@@ -155,7 +177,11 @@ fn redact_steam_ids(input: &str) -> String {
                 i += 1;
             }
             let digits = &input[start..i];
-            if digits.len() == 17 && digits.starts_with("7656119") {
+            let is_individual_id = digits.len() == 17
+                && digits
+                    .parse::<u64>()
+                    .is_ok_and(|id| (0x0110_0001_0000_0000..=0x0110_0001_FFFF_FFFF).contains(&id));
+            if is_individual_id {
                 out.push_str("[steamid]");
             } else {
                 out.push_str(digits);
@@ -203,14 +229,24 @@ fn redact_secret_values(input: &str) -> String {
                 let tail = &current[prefix_end..];
                 let trimmed = tail.trim_start();
                 let ws_len = tail.len() - trimmed.len();
-                let val_end = trimmed
-                    .find(|c: char| matches!(c, ' ' | '\t' | ',' | ';' | '&' | ')' | '}' | ']'))
-                    .unwrap_or(trimmed.len());
+                let val_end = if *key == "authorization" {
+                    trimmed.len()
+                } else if let Some(quote) = trimmed.chars().next().filter(|c| *c == '"' || *c == '\'')
+                {
+                    trimmed[1..]
+                        .find(quote)
+                        .map(|close| close + 2)
+                        .unwrap_or(trimmed.len())
+                } else {
+                    trimmed
+                        .find(|c: char| matches!(c, ' ' | '\t' | ',' | ';' | '&' | ')' | '}' | ']'))
+                        .unwrap_or(trimmed.len())
+                };
                 let kept_tail = &trimmed[val_end..];
                 let replacement = format!("{}[redacted]", &tail[..ws_len]);
-                let replace_end = prefix_end + ws_len + val_end;
                 current = format!("{}{}{}", &current[..prefix_end], replacement, kept_tail);
-                search_from = replace_end.min(current.len());
+                // Advance using the replacement length because current changed size.
+                search_from = (prefix_end + replacement.len()).min(current.len());
             }
         }
         lines.push(current);
@@ -230,7 +266,7 @@ pub fn system_info() -> String {
 }
 
 /// Builds the full markdown body shown in the preview modal and saved to disk.
-pub fn report_markdown(error: &str, note: &str, logs: &str) -> String {
+pub fn report_markdown(error: &str, note: &str, logs: &str, dll_logs: &str) -> String {
     let mut out = String::new();
     out.push_str("### Summary\n");
     out.push_str(&scrub(error));
@@ -246,10 +282,9 @@ pub fn report_markdown(error: &str, note: &str, logs: &str) -> String {
         out.push_str(&scrub(logs.trim()));
         out.push_str("\n```\n");
     }
-    let dll_logs = steamclient_log_tail();
     if !dll_logs.trim().is_empty() {
         out.push_str("\n### steamclient DLL logs\n```\n");
-        out.push_str(dll_logs.trim());
+        out.push_str(&scrub(dll_logs.trim()));
         out.push_str("\n```\n");
     }
     out
@@ -333,11 +368,48 @@ mod tests {
     }
 
     #[test]
+    fn scrubs_multiple_tokens_auth_quotes_utf8_and_upper_steam_ids() {
+        let multi = scrub("token=123456789012345678901234567890 token=LEAK");
+        assert!(!multi.contains("LEAK"));
+        assert_eq!(multi, "token=[redacted] token=[redacted]");
+
+        let utf8 = scrub("token=123456789012 éé");
+        assert_eq!(utf8, "token=[redacted] éé");
+
+        let auth = scrub("authorization: Bearer example-secret");
+        assert!(!auth.contains("example-secret"));
+        assert_eq!(auth, "authorization: [redacted]");
+
+        let quoted = scrub("password=\"two words\"");
+        assert!(!quoted.contains("words"));
+        assert_eq!(quoted, "password=[redacted]");
+
+        let upper_id = scrub("player 76561200000000000");
+        assert_eq!(upper_id, "player [steamid]");
+    }
+
+    #[test]
+    fn read_log_tail_limits_read_to_final_64kib() {
+        let path = std::env::temp_dir().join(format!(
+            "steamoxide-tail-test-{}.log",
+            std::process::id()
+        ));
+        let mut content = "A".repeat(MAX_STEAMCLIENT_BYTES + 1024);
+        content.push_str("\nfinal-line\n");
+        std::fs::write(&path, &content).unwrap();
+        let tail = read_log_tail(&path);
+        let _ = std::fs::remove_file(&path);
+        assert!(tail.ends_with("final-line"));
+        assert!(tail.len() <= MAX_STEAMCLIENT_BYTES);
+    }
+
+    #[test]
     fn report_markdown_includes_steamoxide_header_and_scrubbed_sections() {
         let md = report_markdown(
             "failed for 76561198012345678",
             "password=hunter2",
             "token=secretval",
+            "cookie: sid=abc",
         );
         assert!(md.contains("SteamOxide: v"));
         assert!(md.contains("[steamid]"));
@@ -345,5 +417,6 @@ mod tests {
         assert!(!md.contains("76561198012345678"));
         assert!(!md.contains("hunter2"));
         assert!(!md.contains("secretval"));
+        assert!(!md.contains("sid=abc"));
     }
 }

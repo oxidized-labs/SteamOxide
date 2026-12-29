@@ -365,7 +365,7 @@ fn dispatch_shell_action(app: &mut SteamApp, ui: &Ui, actions: &mut Vec<Action>,
             "back" => app.go_back(),
             "forward" => app.go_forward(),
             "check_updates" => crate::updater::check(ui.ctx().clone(), true),
-            "report_issue" => app.open_report(String::new()),
+            "report_issue" => app.open_report(String::new(), None),
             "open_logs" => {
                 if let Some(dir) = crate::diagnostics::logs_dir() {
                     let _ = std::fs::create_dir_all(&dir);

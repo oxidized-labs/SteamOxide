@@ -2904,3 +2904,5 @@
 "SteamOxide closed unexpectedly" = "SteamOxide неожиданно закрылся"
 "Steps to reproduce or extra context…" = "Шаги для воспроизведения или дополнительный контекст…"
 "What happened? (optional)" = "Что произошло? (необязательно)"
+"Could not save report to file" = "Не удалось сохранить отчет в файл"
+"Report copied to clipboard, but the browser could not be opened" = "Отчет скопирован в буфер, но браузер не удалось открыть"

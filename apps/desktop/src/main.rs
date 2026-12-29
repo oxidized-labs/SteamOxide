@@ -184,7 +184,7 @@ fn init_logging() {
             .with_filter(filter())
     });
     tracing_subscriber::registry()
-        .with(diagnostics::RingLayer)
+        .with(diagnostics::RingLayer.with_filter(filter()))
         .with(tracing_subscriber::fmt::layer().with_filter(filter()))
         .with(to_file)
         .init();

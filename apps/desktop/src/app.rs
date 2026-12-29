@@ -225,14 +225,15 @@ pub struct Toast {
     pub title: String,
     pub body: String,
     pub until: f64,
-    /// When set, the toast shows a button opening the diagnostic report modal.
-    pub report_error: Option<String>,
+    /// Error text and log snapshot used when the toast opens the report modal.
+    pub report_error: Option<(String, String)>,
 }
 
 pub struct ReportDialog {
     pub error: String,
     pub note: String,
     pub logs: String,
+    pub dll_logs: String,
 }
 
 struct AntiCheatNotice {
@@ -258,6 +259,7 @@ pub struct SteamApp {
     pub login: crate::login::LoginForm,
     pub toasts: Vec<Toast>,
     pub report_dialog: Option<ReportDialog>,
+    pub last_crash: Option<String>,
     /// Friend-in-game notices waiting for the name of a game outside the library.
     waiting_game_notices: crate::desktop_notify::Waiting,
     pub friend_filter: String,
@@ -532,6 +534,7 @@ impl SteamApp {
             login: Default::default(),
             toasts: Vec::new(),
             report_dialog: None,
+            last_crash: None,
             waiting_game_notices: Default::default(),
             friend_filter: String::new(),
             friend_dialog: None,
@@ -603,11 +606,12 @@ impl SteamApp {
         }
         if !demo {
             if let Some(crash) = crate::diagnostics::take_last_crash() {
+                app.last_crash = Some(crash.clone());
                 app.toasts.push(Toast {
                     title: i18n::t!("SteamOxide closed unexpectedly").into(),
                     body: i18n::t!("Send a bug report with the scrubbed crash log?").into(),
                     until: 60.0,
-                    report_error: Some(crash),
+                    report_error: Some((crash, String::new())),
                 });
             }
         }
@@ -630,19 +634,28 @@ impl SteamApp {
         body: impl Into<String>,
         raw_error: String,
     ) {
+        let logs = crate::diagnostics::recent_logs();
         self.toasts.push(Toast {
             title: title.into(),
             body: body.into(),
             until: now + 10.0,
-            report_error: Some(raw_error),
+            report_error: Some((raw_error, logs)),
         });
     }
 
-    pub fn open_report(&mut self, error: String) {
+    pub fn open_report(&mut self, mut error: String, logs: Option<String>) {
+        if error.is_empty() {
+            if let Some(crash) = self.last_crash.take() {
+                error = crash;
+            }
+        } else if self.last_crash.as_deref() == Some(error.as_str()) {
+            self.last_crash = None;
+        }
         self.report_dialog = Some(ReportDialog {
             error,
             note: String::new(),
-            logs: crate::diagnostics::recent_logs(),
+            logs: logs.unwrap_or_else(crate::diagnostics::recent_logs),
+            dll_logs: crate::diagnostics::steamclient_log_tail(),
         });
     }
 

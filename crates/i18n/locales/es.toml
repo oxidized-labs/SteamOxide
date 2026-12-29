@@ -2779,3 +2779,5 @@
 "SteamOxide closed unexpectedly" = "SteamOxide se cerró inesperadamente"
 "Steps to reproduce or extra context…" = "Pasos para reproducir o contexto adicional…"
 "What happened? (optional)" = "¿Qué pasó? (opcional)"
+"Could not save report to file" = "No se pudo guardar el informe en el archivo"
+"Report copied to clipboard, but the browser could not be opened" = "Informe copiado al portapapeles, pero no se pudo abrir el navegador"

@@ -2088,7 +2088,7 @@ fn app_menu(app: &mut SteamApp, ui: &mut Ui, t: &Theme, actions: &mut Vec<Action
             crate::updater::check(ui.ctx().clone(), true);
         }
         if item(ui, icons::WARNING, t!("Report an issue…")) {
-            app.open_report(String::new());
+            app.open_report(String::new(), None);
         }
         if item(ui, icons::FOLDER, t!("Open logs folder")) {
             if let Some(dir) = crate::diagnostics::logs_dir() {
@@ -3222,7 +3222,7 @@ pub fn toasts(app: &mut SteamApp, ctx: &egui::Context, keyboard_inset: f32) {
         return;
     }
     let t = &app.prefs.theme;
-    let mut open_report: Option<String> = None;
+    let mut open_report: Option<(String, String)> = None;
     egui::Area::new(egui::Id::unique("toasts"))
         .anchor(
             Align2::RIGHT_BOTTOM,
@@ -3257,7 +3257,7 @@ pub fn toasts(app: &mut SteamApp, ctx: &egui::Context, keyboard_inset: f32) {
                         if !toast.body.is_empty() {
                             ui.add(egui::Label::new(w::text(&toast.body, 13.0, t.text_dim)).wrap());
                         }
-                        if let Some(err) = &toast.report_error {
+                        if let Some((err, logs)) = &toast.report_error {
                             ui.add_space(6.0);
                             if w::button(
                                 ui,
@@ -3269,7 +3269,7 @@ pub fn toasts(app: &mut SteamApp, ctx: &egui::Context, keyboard_inset: f32) {
                             )
                             .clicked()
                             {
-                                open_report = Some(err.clone());
+                                open_report = Some((err.clone(), logs.clone()));
                             }
                         }
                     });
@@ -3284,8 +3284,8 @@ pub fn toasts(app: &mut SteamApp, ctx: &egui::Context, keyboard_inset: f32) {
                 ui.add_space(8.0);
             }
         });
-    if let Some(err) = open_report {
-        app.open_report(err);
+    if let Some((err, logs)) = open_report {
+        app.open_report(err, (!logs.is_empty()).then_some(logs));
     }
     ctx.request_repaint_after(std::time::Duration::from_millis(200));
 }
@@ -3319,7 +3319,12 @@ pub fn report_dialog(app: &mut SteamApp, ctx: &egui::Context) {
                 .hint_text(t!("Steps to reproduce or extra context…")),
         );
         ui.add_space(10.0);
-        let preview = crate::diagnostics::report_markdown(&dlg.error, &dlg.note, &dlg.logs);
+        let preview = crate::diagnostics::report_markdown(
+            &dlg.error,
+            &dlg.note,
+            &dlg.logs,
+            &dlg.dll_logs,
+        );
         ui.label(w::text_semibold(t!("Preview"), 13.0, t.text));
         ui.add_space(4.0);
         egui::Frame::new()
@@ -3332,7 +3337,7 @@ pub fn report_dialog(app: &mut SteamApp, ctx: &egui::Context) {
                     .id_salt("report_preview")
                     .max_height(210.0)
                     .show(ui, |ui| {
-                        let mut text = preview.clone();
+                        let mut text = preview.as_str();
                         ui.add(
                             egui::TextEdit::multiline(&mut text)
                                 .font(egui::TextStyle::Monospace)
@@ -3354,8 +3359,8 @@ pub fn report_dialog(app: &mut SteamApp, ctx: &egui::Context) {
             .clicked()
             {
                 ctx.copy_text(preview.clone());
-                let short_err = dlg
-                    .error
+                let scrubbed_err = crate::diagnostics::scrub(&dlg.error);
+                let short_err = scrubbed_err
                     .lines()
                     .next()
                     .unwrap_or("Error")
@@ -3364,10 +3369,16 @@ pub fn report_dialog(app: &mut SteamApp, ctx: &egui::Context) {
                     .collect::<String>();
                 let title = format!("[Bug] {short_err}");
                 let url = crate::diagnostics::github_issue_url(&title, &preview);
-                crate::links::open_http(&url);
-                toast_saved =
-                    Some(t!("Report copied to clipboard and opened in browser").to_string());
-                close = true;
+                if crate::links::open_http(&url) {
+                    toast_saved =
+                        Some(t!("Report copied to clipboard and opened in browser").to_string());
+                    close = true;
+                } else {
+                    toast_saved = Some(
+                        t!("Report copied to clipboard, but the browser could not be opened")
+                            .to_string(),
+                    );
+                }
             }
             if w::button(
                 ui,
@@ -3383,9 +3394,10 @@ pub fn report_dialog(app: &mut SteamApp, ctx: &egui::Context) {
                     .set_file_name("steamoxide-report.md")
                     .save_file()
                 {
-                    if std::fs::write(&path, &preview).is_ok() {
-                        toast_saved = Some(t!("Saved report to file").to_string());
-                    }
+                    toast_saved = Some(match std::fs::write(&path, &preview) {
+                        Ok(()) => t!("Saved report to file").to_string(),
+                        Err(_) => t!("Could not save report to file").to_string(),
+                    });
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
