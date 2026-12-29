@@ -11,9 +11,11 @@ Thanks for helping! A few things keep the project easy to work on.
   - `perf:`, `ui:`, `i18n:` (translations), `docs:`, `chore:`, `ci:`, `refactor:`, `test:`
   - Add `!` for breaking changes: `feat!: …`
 - PRs are **squash-merged**, so the title is what ends up in the history.
-- CI must pass: it builds the Linux app and runs the Linux test suite.
-- The Build workflow attaches a Linux tarball artifact to its run, so you can
-  try a change before it's released.
+- The required **PR checks** job validates the title and installer, builds the
+  Linux runtime and runs selected crate tests. New commits cancel older runs.
+  CI also runs on main when build inputs change to refresh the dependency cache.
+- For a preview tarball, run **Actions → Build → Run workflow** on the branch
+  you want to test. The archive and checksum are attached to the run.
 
 ## Releases (maintainers)
 
