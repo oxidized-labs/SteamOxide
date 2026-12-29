@@ -225,6 +225,15 @@ pub struct Toast {
     pub title: String,
     pub body: String,
     pub until: f64,
+    /// Error text and log snapshot used when the toast opens the report modal.
+    pub report_error: Option<(String, String)>,
+}
+
+pub struct ReportDialog {
+    pub error: String,
+    pub note: String,
+    pub logs: String,
+    pub dll_logs: String,
 }
 
 struct AntiCheatNotice {
@@ -249,6 +258,8 @@ pub struct SteamApp {
     pub ask_language: Option<i18n::Lang>,
     pub login: crate::login::LoginForm,
     pub toasts: Vec<Toast>,
+    pub report_dialog: Option<ReportDialog>,
+    pub last_crash: Option<String>,
     /// Friend-in-game notices waiting for the name of a game outside the library.
     waiting_game_notices: crate::desktop_notify::Waiting,
     pub friend_filter: String,
@@ -522,6 +533,8 @@ impl SteamApp {
             ask_language,
             login: Default::default(),
             toasts: Vec::new(),
+            report_dialog: None,
+            last_crash: None,
             waiting_game_notices: Default::default(),
             friend_filter: String::new(),
             friend_dialog: None,
@@ -591,6 +604,17 @@ impl SteamApp {
             }
             app.overlay.open = true;
         }
+        if !demo {
+            if let Some(crash) = crate::diagnostics::take_last_crash() {
+                app.last_crash = Some(crash.clone());
+                app.toasts.push(Toast {
+                    title: i18n::t!("SteamOxide closed unexpectedly").into(),
+                    body: i18n::t!("Send a bug report with the scrubbed crash log?").into(),
+                    until: 60.0,
+                    report_error: Some((crash, String::new())),
+                });
+            }
+        }
         app
     }
 
@@ -599,7 +623,47 @@ impl SteamApp {
             title: title.into(),
             body: body.into(),
             until: now + 5.0,
+            report_error: None,
         });
+    }
+
+    pub fn toast_error(
+        &mut self,
+        now: f64,
+        title: impl Into<String>,
+        body: impl Into<String>,
+        raw_error: String,
+    ) {
+        let logs = crate::diagnostics::recent_logs();
+        self.toasts.push(Toast {
+            title: title.into(),
+            body: body.into(),
+            until: now + 10.0,
+            report_error: Some((raw_error, logs)),
+        });
+    }
+
+    pub fn open_report(&mut self, mut error: String, logs: Option<String>) {
+        if error.is_empty() {
+            if let Some(crash) = self.last_crash.take() {
+                error = crash;
+            }
+        } else if self.last_crash.as_deref() == Some(error.as_str()) {
+            self.last_crash = None;
+        }
+        self.report_dialog = Some(ReportDialog {
+            error,
+            note: String::new(),
+            logs: logs.unwrap_or_else(crate::diagnostics::recent_logs),
+            dll_logs: crate::diagnostics::steamclient_log_tail(),
+        });
+    }
+
+    pub fn reveal_window(&mut self, ctx: &egui::Context) {
+        self.hidden = false;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
     }
 
     fn notify(
@@ -838,9 +902,12 @@ impl SteamApp {
                         .filter(|p| matches!(p.stage, crate::launch_popup::Stage::Launching))
                     {
                         Some(p) => p.stage = crate::launch_popup::Stage::Failed(msg.clone()),
-                        None => {
-                            self.toast(now, i18n::t!("Something went wrong"), i18n::tr_dyn(msg))
-                        }
+                        None => self.toast_error(
+                            now,
+                            i18n::t!("Something went wrong"),
+                            i18n::tr_dyn(msg),
+                            msg.clone(),
+                        ),
                     }
                 }
                 Event::ChatAttachmentFailed(msg) => {
@@ -2284,6 +2351,7 @@ impl eframe::App for SteamApp {
             0.0
         };
         crate::shell::toasts(self, &ctx, keyboard_inset);
+        crate::shell::report_dialog(self, &ctx);
         crate::builtin::chat_render::show_lightbox(&ctx, &self.prefs.theme);
         if !big_picture || self.bigpicture.is_windowed() {
             if signed_in || self.bigpicture.is_windowed() {

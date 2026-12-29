@@ -88,6 +88,8 @@ style = { font_size = 12, color = "$text_dim", hover_color = "$text", padding = 
 items = [
     { label = "Steam Support", action = "open_url:https://help.steampowered.com" },
     { label = "Check for Updates...", action = "check_updates" },
+    { label = "Report an issue…", action = "report_issue" },
+    { label = "Open logs folder", action = "open_logs" },
 ]
 
 [[shell.children.children]]

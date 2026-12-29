@@ -212,6 +212,8 @@ fn icon_for_name(name: &str) -> &str {
         "tag" => icons::TAG,
         "plugs" | "plugins" => icons::PLUGS,
         "refresh" => icons::REFRESH,
+        "warning" => icons::WARNING,
+        "folder" => icons::FOLDER,
         "users" | "friends" => icons::USERS,
         "users_three" | "community" => icons::USERS_THREE,
         "power" | "exit" => icons::POWER,
@@ -363,6 +365,13 @@ fn dispatch_shell_action(app: &mut SteamApp, ui: &Ui, actions: &mut Vec<Action>,
             "back" => app.go_back(),
             "forward" => app.go_forward(),
             "check_updates" => crate::updater::check(ui.ctx().clone(), true),
+            "report_issue" => app.open_report(String::new(), None),
+            "open_logs" => {
+                if let Some(dir) = crate::diagnostics::logs_dir() {
+                    let _ = std::fs::create_dir_all(&dir);
+                    local::open_folder(&dir);
+                }
+            }
             "logout" => app.client.send(Command::LogOut),
             "exit" => app.request_exit(ui.ctx()),
             "window:close" => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),

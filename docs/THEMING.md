@@ -297,6 +297,8 @@ Every node accepts an optional `style = { ... }` table with any subset of these 
 | `"toggle_friends_drawer"` | Toggle the docked Friends drawer. |
 | `"back"` / `"forward"` | Navigate history back or forward. |
 | `"check_updates"` | Check for SteamOxide updates. |
+| `"report_issue"` | Open the diagnostic bug report preview modal. |
+| `"open_logs"` | Open the local diagnostics logs folder (`steamclient.log`, `last_crash.txt`). |
 | `"logout"` | Sign out / switch account. |
 | `"exit"` | Quit SteamOxide. |
 | `"open_url:<url>"` | Open an external HTTPS URL in the browser. |
