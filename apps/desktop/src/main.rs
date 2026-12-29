@@ -8,6 +8,7 @@ mod builtin;
 mod chrome;
 mod demo;
 mod desktop_notify;
+mod diagnostics;
 mod friends_window;
 #[cfg(target_os = "linux")]
 mod hyprland;
@@ -157,17 +158,25 @@ fn open_log_file(dir: &std::path::Path) -> Option<std::fs::File> {
     }
 }
 
-/// Log to the terminal and to `steamoxide.log` in the settings folder (the
-/// last run's log is kept as `steamoxide.old.log`). On Windows the app has no
-/// console, so the file is the only log a player can send.
+/// Log to the terminal, `steamoxide.log` (or `STEAMOXIDE_LOG_FILE`), and the
+/// in-memory diagnostic ring buffer. The last run's log is kept as `steamoxide.old.log`.
 fn init_logging() {
     use tracing_subscriber::prelude::*;
     let filter = || {
         tracing_subscriber::EnvFilter::try_from_default_env()
             .unwrap_or_else(|_| "info,eframe=warn,egui_glow=warn".into())
     };
-    let dir = client::store::config_dir();
-    let file = open_log_file(&dir);
+    let file = match std::env::var_os("STEAMOXIDE_LOG_FILE") {
+        Some(p) => std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(p)
+            .ok(),
+        None => {
+            let dir = client::store::config_dir();
+            open_log_file(&dir)
+        }
+    };
     let to_file = file.map(|f| {
         tracing_subscriber::fmt::layer()
             .with_ansi(false)
@@ -175,9 +184,19 @@ fn init_logging() {
             .with_filter(filter())
     });
     tracing_subscriber::registry()
+        .with(diagnostics::RingLayer)
         .with(tracing_subscriber::fmt::layer().with_filter(filter()))
         .with(to_file)
         .init();
+
+    // Persist a crash marker so the next launch can offer to report it.
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let msg = format!("panic: {info}");
+        tracing::error!("{msg}");
+        diagnostics::record_panic(&msg);
+        default_hook(info);
+    }));
 }
 
 #[cfg(all(test, unix))]

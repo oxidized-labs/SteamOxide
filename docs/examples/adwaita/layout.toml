@@ -119,6 +119,8 @@ items = [
     { label = "Add a Game…", icon = "plus", action = "add_game" },
     { label = "Activate a Product…", icon = "key", action = "activate_product" },
     { label = "Check for Updates", icon = "refresh", action = "check_updates" },
+    { label = "Report an issue…", icon = "warning", action = "report_issue" },
+    { label = "Open logs folder", icon = "folder", action = "open_logs" },
     "separator",
     { label = "Minimize", action = "window:minimize" },
     { label = "Maximize / Restore", action = "window:maximize" },
