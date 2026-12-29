@@ -61,6 +61,13 @@ pub fn draw(bp: &mut BigPicture, ui: &mut Ui, f: &mut Frame, pos: f32) -> f32 {
         Page::Tab(Tab::Store) => store_tab(bp, ui, f, top),
         Page::Tab(Tab::Downloads) => downloads(bp, ui, f, top),
         Page::Tab(Tab::Friends) => friends(bp, ui, f, top),
+        Page::Tab(Tab::Plugins) => super::plugins::tab(bp, ui, f, top),
+        Page::Plugin(id) => super::plugins::page(bp, ui, f, top, &id),
+        Page::PluginText {
+            plugin,
+            field,
+            hint,
+        } => super::plugins::text_page(bp, ui, f, top, &plugin, &field, &hint),
         Page::Game(id) => game(bp, ui, f, top, id),
         Page::GameManage(id) => super::manage::page(bp, ui, f, top, id),
         Page::Controller(id) => controller_page(bp, ui, f, top, id),
@@ -97,7 +104,7 @@ pub fn x_hint(bp: &BigPicture) -> Option<String> {
         Page::Tab(Tab::Library) => Some(t!("Change filter").into()),
         Page::Game(_) => Some(t!("Favorite").into()),
         Page::Install(_) => Some(t!("Desktop shortcut").into()),
-        Page::Search | Page::Chat(_) => Some(t!("Keyboard").into()),
+        Page::Search | Page::Chat(_) | Page::PluginText { .. } => Some(t!("Keyboard").into()),
         _ => None,
     }
 }
@@ -1698,7 +1705,12 @@ fn game(bp: &mut BigPicture, ui: &mut Ui, f: &mut Frame, top: f32, id: AppId) ->
     {
         bp.open(Page::Controller(id), f.now);
     }
-    y += 72.0 * s + 44.0 * s;
+    y += 72.0 * s + 20.0 * s;
+    let extra = super::plugins::game_buttons(bp, ui, f, left, y, id);
+    if extra > 0.0 {
+        y += extra + 24.0 * s;
+    }
+    y += 24.0 * s;
 
     // Facts.
     let played = installed
@@ -4456,6 +4468,10 @@ fn friend_page(
         Kind::Secondary,
     ) {
         bp.open(Page::Profile(id), f.now);
+    }
+    let extra = super::plugins::friend_buttons(bp, ui, f, left, y + 88.0 * s, id);
+    if extra > 0.0 {
+        y += extra + 24.0 * s;
     }
     y + 112.0 * s - top
 }

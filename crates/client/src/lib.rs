@@ -188,6 +188,14 @@ pub enum Command {
     StopGame {
         app_id: AppId,
     },
+    /// Report games as playing without launching them. Empty stops idling.
+    IdleStart {
+        app_ids: Vec<AppId>,
+        duration: Option<u64>,
+        pause_on_launch: bool,
+    },
+    /// Stop reporting idled games as playing.
+    IdleStop,
     /// For developers: let a game started by hand (a debugger, a test probe)
     /// use this session's Steam features. Answered with
     /// [`Event::GameAttached`]; nothing is reported to Steam as played.
@@ -673,6 +681,17 @@ pub enum Command {
         since: u64,
         seen: Vec<u32>,
     },
+    /// Unlock or lock an achievement by API name or display name.
+    SetAchievement {
+        app_id: AppId,
+        name: String,
+        unlocked: bool,
+    },
+    /// Reset a game's stats (and optionally its achievements too).
+    ResetStats {
+        app_id: AppId,
+        achievements_too: bool,
+    },
     /// Redeem a product key (CD key).
     ActivateKey {
         key: String,
@@ -921,6 +940,17 @@ impl std::fmt::Debug for Command {
             Command::StopGame { app_id } => {
                 f.debug_struct("StopGame").field("app_id", app_id).finish()
             }
+            Command::IdleStart {
+                app_ids,
+                duration,
+                pause_on_launch,
+            } => f
+                .debug_struct("IdleStart")
+                .field("app_ids", app_ids)
+                .field("duration", duration)
+                .field("pause_on_launch", pause_on_launch)
+                .finish(),
+            Command::IdleStop => f.write_str("IdleStop"),
             Command::AttachGame {
                 app_id,
                 install_dir,
@@ -1550,6 +1580,24 @@ impl std::fmt::Debug for Command {
                 .debug_struct("CheckAchievementUnlocks")
                 .field("app_id", app_id)
                 .finish(),
+            Command::SetAchievement {
+                app_id,
+                name,
+                unlocked,
+            } => f
+                .debug_struct("SetAchievement")
+                .field("app_id", app_id)
+                .field("name", name)
+                .field("unlocked", unlocked)
+                .finish(),
+            Command::ResetStats {
+                app_id,
+                achievements_too,
+            } => f
+                .debug_struct("ResetStats")
+                .field("app_id", app_id)
+                .field("achievements_too", achievements_too)
+                .finish(),
             Command::ActivateKey { .. } => f
                 .debug_struct("ActivateKey")
                 .field("key", &"[REDACTED]")
@@ -1731,6 +1779,23 @@ impl std::fmt::Debug for Command {
     }
 }
 
+/// Games reported as played without launching them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct IdleStatus {
+    pub games: Vec<(AppId, u64)>,
+    pub elapsed: u64,
+    pub duration: Option<u64>,
+    pub paused_for: Option<AppId>,
+    pub pause_on_launch: bool,
+    pub timed_out: bool,
+}
+
+impl IdleStatus {
+    pub fn active(&self) -> bool {
+        !self.games.is_empty()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum Event {
     ChatAttachmentFailed(String),
@@ -1843,6 +1908,8 @@ pub enum Event {
     GameStopped {
         app_id: AppId,
     },
+    /// Full idle farming status (games being reported as played without launching).
+    Idle(IdleStatus),
     /// A game was stopped because its Steam DRM refused SteamOxide's
     /// steamclient; Play it again (it now starts on Valve's engine).
     RelaunchForSteamDrm {
