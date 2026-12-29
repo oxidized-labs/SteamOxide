@@ -1892,8 +1892,85 @@ pub struct Inventory {
     pub error: Option<String>,
 }
 
+/// Where a trade offer stands, as Steam reports it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum TradeState {
+    #[default]
+    Active,
+    Accepted,
+    Countered,
+    Expired,
+    Cancelled,
+    Declined,
+    InvalidItems,
+    NeedsConfirmation,
+    InEscrow,
+    Other,
+}
+
+impl TradeState {
+    pub fn from_steam(n: u64) -> TradeState {
+        match n {
+            2 => TradeState::Active,
+            3 => TradeState::Accepted,
+            4 => TradeState::Countered,
+            5 => TradeState::Expired,
+            6 | 10 => TradeState::Cancelled,
+            7 => TradeState::Declined,
+            8 => TradeState::InvalidItems,
+            9 => TradeState::NeedsConfirmation,
+            11 => TradeState::InEscrow,
+            _ => TradeState::Other,
+        }
+    }
+
+    pub fn open(self) -> bool {
+        matches!(self, TradeState::Active | TradeState::NeedsConfirmation)
+    }
+}
+
+/// One item in a trade offer.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TradeItem {
+    pub app_id: AppId,
+    pub item: InventoryItem,
+    pub missing: bool,
+}
+
+/// A trade offer sent or received.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TradeOffer {
+    pub id: u64,
+    pub partner: SteamId,
+    pub message: String,
+    /// Unix seconds.
+    pub created: u64,
+    pub updated: u64,
+    pub expires: u64,
+    pub escrow_end: u64,
+    pub state: TradeState,
+    pub ours: bool,
+    pub give: Vec<TradeItem>,
+    pub get: Vec<TradeItem>,
+}
+
+/// Active and recently changed trade offers.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TradeOffers {
+    pub received: Vec<TradeOffer>,
+    pub sent: Vec<TradeOffer>,
+}
+
+/// An answer to a trade offer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TradeAction {
+    Accept,
+    Decline,
+    Cancel,
+}
+
 /// An item in a trade offer.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct TradeAsset {
     pub app_id: AppId,
     pub context_id: u64,

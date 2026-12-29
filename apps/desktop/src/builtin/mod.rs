@@ -12,7 +12,7 @@ pub mod group_chat;
 pub mod hub;
 pub mod inventory;
 pub mod library;
-mod plugins;
+pub(crate) mod plugins;
 pub(crate) mod profile;
 mod reviews;
 mod screenshots;
@@ -52,7 +52,7 @@ pub fn registry(
     r.register(screenshots::Screenshots::new(rt.clone(), ctx.clone()));
     r.register(servers::Servers::default());
     r.register(support::Support::default());
-    r.register(plugins::Plugins::new());
+    r.register(plugins::Plugins::new(rt.clone(), ctx.clone()));
     r.register(settings::Settings::new(flags, themes));
     r
 }

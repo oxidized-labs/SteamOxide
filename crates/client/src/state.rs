@@ -150,6 +150,8 @@ pub struct State {
     pub group_member_search: HashMap<GroupChatId, Vec<Persona>>,
     pub launching: Option<AppId>,
     pub playing: Option<AppId>,
+    /// Games being reported as played without launching them.
+    pub idle: crate::IdleStatus,
     /// The running game's lobby, if it's in one ("Invite to lobby").
     pub game_lobby: Option<u64>,
     /// The running game's join string, rich presence `connect` ("Invite to game").
@@ -941,6 +943,9 @@ impl State {
                         p.game_name = None;
                     }
                 }
+            }
+            Event::Idle(status) => {
+                self.idle = status.clone();
             }
             Event::AntiCheatWarning { app_id, .. } => {
                 if self.launching == Some(*app_id) {

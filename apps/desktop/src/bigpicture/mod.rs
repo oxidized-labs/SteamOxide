@@ -14,6 +14,7 @@ mod manage;
 mod menu;
 mod osk;
 mod paint;
+mod plugins;
 mod profile;
 pub(crate) mod quick_access;
 mod screens;
@@ -40,14 +41,17 @@ pub enum Tab {
     Store,
     Downloads,
     Friends,
+    /// Plugin pages marked `bigpicture = true` (shown only when present).
+    Plugins,
 }
 
-const TABS: [Tab; 5] = [
+const TABS: [Tab; 6] = [
     Tab::Home,
     Tab::Library,
     Tab::Store,
     Tab::Downloads,
     Tab::Friends,
+    Tab::Plugins,
 ];
 
 impl Tab {
@@ -58,6 +62,7 @@ impl Tab {
             Tab::Store => t!("Store"),
             Tab::Downloads => t!("Downloads"),
             Tab::Friends => t!("Friends"),
+            Tab::Plugins => t!("Plugins"),
         }
     }
     fn index(self) -> usize {
@@ -106,6 +111,14 @@ pub(crate) enum Page {
     Video(AppId, usize),
     /// Before installing: size, where, shortcut.
     Install(AppId),
+    /// A plugin page whose manifest has `bigpicture = true`.
+    Plugin(String),
+    /// Text entry for a plugin page field.
+    PluginText {
+        plugin: String,
+        field: String,
+        hint: String,
+    },
 }
 
 impl Page {
@@ -285,6 +298,7 @@ pub struct BigPicture {
     modal_keys: Vec<(egui::Key, egui::Modifiers)>,
     reviews_requested: Option<(AppId, i18n::Lang)>,
     review_cursor: Option<String>,
+    plugins: plugins::PluginUi,
 }
 
 impl BigPicture {
@@ -314,6 +328,7 @@ impl BigPicture {
             let id = id.parse().unwrap_or(0);
             match kind {
                 "library" => bp.tab = Tab::Library,
+                "plugins" => bp.tab = Tab::Plugins,
                 "settings" => {
                     bp.settings.open_at(id as usize);
                     bp.stack.push(Page::Settings);
@@ -340,6 +355,12 @@ impl BigPicture {
                     }
                 }
                 "game" => bp.stack.push(Page::Game(id)),
+                "plugin" => {
+                    bp.tab = Tab::Plugins;
+                    bp.stack.push(Page::Plugin(
+                        arg.split_once(':').map(|x| x.1).unwrap_or("").to_string(),
+                    ));
+                }
                 "install" => bp.stack.push(Page::Install(id)),
                 "profile" => bp.stack.push(Page::Profile(wide)),
                 "profile-edit" => bp.stack.push(Page::ProfileEdit),
@@ -532,11 +553,25 @@ impl BigPicture {
         self.stack.last().cloned().unwrap_or(Page::Tab(self.tab))
     }
 
+    fn tabs(&self) -> Vec<Tab> {
+        TABS.iter()
+            .copied()
+            .filter(|t| *t != Tab::Plugins || self.plugins.has_pages())
+            .collect()
+    }
+
+    fn tab_by(&self, step: isize) -> Tab {
+        let tabs = self.tabs();
+        let at = tabs.iter().position(|t| *t == self.tab).unwrap_or(0) as isize;
+        tabs[(at + step).rem_euclid(tabs.len() as isize) as usize]
+    }
+
     pub(crate) fn osk_open(&self) -> bool {
         let page = self.page();
         (page == Page::Search && self.search_osk_open)
             || (matches!(page, Page::Chat(_)) && self.chat_keys)
             || (page == Page::Tab(Tab::Library) && self.library_search_open)
+            || matches!(page, Page::PluginText { .. })
             || self.profile.active_text_open(&page)
     }
 
@@ -954,13 +989,21 @@ impl BigPicture {
         self.osk.hover_haptics = app.prefs.osk_touchpad_haptics;
         self.ensure_fullscreen(&ctx, now);
 
+        plugins::refresh(self, app, actions, now);
+        if self.tab == Tab::Plugins && !self.plugins.has_pages() {
+            self.tab = Tab::Home;
+            self.stack
+                .retain(|p| !matches!(p, Page::Plugin(_) | Page::PluginText { .. }));
+        }
+
         // ---- input ----
         let drawer_open = self.menu.is_some() || self.quick_access.is_some();
         let page = self.page();
         let chat = matches!(page, Page::Chat(_));
         let lib_typing = page == Page::Tab(Tab::Library) && self.library_search_open;
+        let plugin_typing = matches!(page, Page::PluginText { .. });
         let prof_typing = self.profile.active_text_open(&page);
-        let typing = (page == Page::Search || chat || lib_typing || prof_typing)
+        let typing = (page == Page::Search || chat || lib_typing || plugin_typing || prof_typing)
             && !drawer_open
             && !self.launch_dialog;
         let osk_active = self.osk_open() && !drawer_open && !self.launch_dialog;
@@ -1068,12 +1111,16 @@ impl BigPicture {
                     Press::A if typing && from_keys && prof_typing => {
                         self.profile.close_osk(&page);
                     }
+                    Press::A if typing && from_keys && plugin_typing => {
+                        self.plugins.submit = true
+                    }
                     Press::A
                         if typing && from_keys && !chat && self.query.trim() != self.submitted =>
                     {
                         submit = true
                     }
                     Press::A => press = true,
+                    Press::B if self.plugins.adjusting.is_some() => self.plugins.adjusting = None,
                     Press::B => self.back(now),
                     Press::X => x = true,
                     Press::Y => y = true,
@@ -1092,14 +1139,8 @@ impl BigPicture {
                     }
                     Press::L3 | Press::R3 => {}
                     Press::Scroll(delta) => stick_scroll += delta as f32 * 110.0 * s,
-                    Press::Lb => self.switch_tab(
-                        TABS[(self.tab.index() + TABS.len() - 1) % TABS.len()],
-                        now,
-                        true,
-                    ),
-                    Press::Rb => {
-                        self.switch_tab(TABS[(self.tab.index() + 1) % TABS.len()], now, true)
-                    }
+                    Press::Lb => self.switch_tab(self.tab_by(-1), now, true),
+                    Press::Rb => self.switch_tab(self.tab_by(1), now, true),
                     Press::Start | Press::Guide => self.open_menu(now),
                     Press::QuickAccess => {
                         self.open_quick_access(&ctx, quick_access::Section::System, now)
@@ -1115,6 +1156,16 @@ impl BigPicture {
             dir = None;
             press = false;
             stick_scroll = 0.0;
+        }
+        // Left/right move a picked slider on a plugin page.
+        if let (Page::Plugin(_), Some(d @ (Dir::Left | Dir::Right))) = (self.page(), dir)
+            && self.plugins.adjusting.is_some()
+        {
+            self.plugins.nudge += if d == Dir::Left { -1 } else { 1 };
+            dir = None;
+        }
+        if !matches!(self.page(), Page::Plugin(_)) {
+            self.plugins.adjusting = None;
         }
         // A trailer: A pauses, left/right move 10 seconds.
         if let Page::Video(..) = self.page() {
@@ -1849,15 +1900,17 @@ impl BigPicture {
             self.tab_pill = None;
             return;
         }
-        let labels = TABS.map(|tab| tab_label(f, tab));
-        let natural = labels
-            .each_ref()
-            .map(|label| paint::text_width(&p, label, w::font_bold(24.0 * s)));
-        let (mut x, fit, gap, widths) = fit_tabs(available, bar.center().x, s, natural);
+        let visible_tabs = self.tabs();
+        let labels: Vec<String> = visible_tabs.iter().map(|tab| tab_label(f, *tab)).collect();
+        let natural: Vec<f32> = labels
+            .iter()
+            .map(|label| paint::text_width(&p, label, w::font_bold(24.0 * s)))
+            .collect();
+        let (mut x, fit, gap, widths) = fit_tabs(available, bar.center().x, s, &natural);
         let font = w::font_bold((24.0 * s * fit).max(1.0));
         let tab_h = 52.0 * s;
-        let mut tabs = Vec::with_capacity(TABS.len());
-        for (i, tab) in TABS.iter().enumerate() {
+        let mut tabs = Vec::with_capacity(visible_tabs.len());
+        for (i, tab) in visible_tabs.iter().enumerate() {
             let r = Rect::from_min_size(
                 pos2(x, bar.center().y - tab_h / 2.0),
                 vec2(widths[i], tab_h),
@@ -1890,7 +1943,11 @@ impl BigPicture {
             tabs.push((r, hit.glow));
         }
         // The selected tab's fill, underline and focus outline share one animation.
-        let target = tabs[self.tab.index()].0;
+        let active_idx = visible_tabs
+            .iter()
+            .position(|t| *t == self.tab)
+            .unwrap_or(0);
+        let target = tabs[active_idx].0;
         let dt = ui.input(|i| i.stable_dt.min(0.1));
         let k = 1.0 - (-dt * 14.0).exp();
         let cur = self
@@ -2159,6 +2216,9 @@ fn typing_target_id(bp: &BigPicture, page: &Page) -> Option<Id> {
         Page::Search => Some(Id::unique("bp-osk-search")),
         Page::Chat(target) => Some(Id::unique(("bp-osk-chat", target))),
         Page::Tab(Tab::Library) if bp.library_search_open => Some(Id::unique("bp-osk-lib")),
+        Page::PluginText { plugin, field, .. } => {
+            Some(Id::unique(("bp-osk-plugin", plugin, field)))
+        }
         _ => bp.profile.active_target_id(page),
     }
 }
@@ -2174,10 +2234,13 @@ fn split_osk_field<'a>(
         library_query,
         profile,
         library_search_open,
+        plugins,
         ..
     } = bp;
     let field: &mut String = if matches!(page, Page::Chat(_)) {
         message
+    } else if matches!(page, Page::PluginText { .. }) {
+        &mut plugins.text
     } else if *page == Page::Tab(Tab::Library) && *library_search_open {
         library_query
     } else if let Some(s) = profile.active_text_mut(page) {
@@ -2238,6 +2301,7 @@ fn apply_field_overlay_action(
                 bp.search_osk_open = false;
             }
             Page::Tab(Tab::Library) => bp.library_search_open = false,
+            Page::PluginText { .. } => bp.plugins.submit = true,
             Page::Chat(_) => {
                 if !bp.message.trim().is_empty() {
                     bp.send_now = true;
@@ -2273,17 +2337,17 @@ fn fit_tabs(
     available: egui::Rangef,
     center: f32,
     s: f32,
-    text: [f32; TABS.len()],
-) -> (f32, f32, f32, [f32; TABS.len()]) {
-    let count = TABS.len() as f32;
+    text: &[f32],
+) -> (f32, f32, f32, Vec<f32>) {
+    let count = text.len().max(1) as f32;
     let available_width = available.span();
-    let text_total = text.iter().sum::<f32>();
+    let text_total: f32 = text.iter().sum();
     // Reduce whitespace first, then reduce text and padding together.
     let spacing = 10.0 * s * (count - 1.0);
     let padding = ((available_width - text_total - spacing) / count).clamp(12.0 * s, 38.0 * s);
     let natural = text_total + padding * count + spacing;
     let fit = (available_width / natural).min(1.0);
-    let widths = text.map(|width| (width + padding) * fit);
+    let widths: Vec<f32> = text.iter().map(|width| (width + padding) * fit).collect();
     let gap = 10.0 * s * fit;
     let total = (widths.iter().sum::<f32>() + gap * (count - 1.0)).min(available_width);
     let start =
@@ -2493,7 +2557,7 @@ mod layout_tests {
         // set of interactive icons leave a narrow, off-center tab strip.
         let free = egui::Rangef::new(260.0, 790.0);
         let (start, fit, gap, widths) =
-            fit_tabs(free, 640.0, 0.92 * 1.35, [105.0, 150.0, 118.0, 170.0, 96.0]);
+            fit_tabs(free, 640.0, 0.92 * 1.35, &[105.0, 150.0, 118.0, 170.0, 96.0]);
         let end = start + widths.iter().sum::<f32>() + gap * 4.0;
         assert!(start >= free.min && end <= free.max + 0.01);
         assert!((0.6..1.0).contains(&fit));

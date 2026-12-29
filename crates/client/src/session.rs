@@ -683,6 +683,7 @@ struct Online {
     steamclient_apps: std::collections::HashSet<AppId>,
     apps: HashMap<AppId, OwnedApp>,
     playing: Option<AppId>,
+    idle: IdleFarm,
     /// Process ids of games we started.
     running: HashMap<AppId, u32>,
     /// Per-game stop flags to cancel launch waits or post-exit grace immediately.
@@ -862,6 +863,7 @@ async fn online(
         steamclient_apps: Default::default(),
         apps: HashMap::new(),
         playing: None,
+        idle: IdleFarm::default(),
         running: HashMap::new(),
         stop_flags: HashMap::new(),
         cell_id: info.cell_id,
@@ -1972,6 +1974,26 @@ async fn online(
                         st.load_achievements(app_id, language, Some((since, seen)), sink);
                     }
                 }
+                Some(Command::SetAchievement { app_id, name, unlocked }) => st.set_achievement(app_id, name, unlocked, sink),
+                Some(Command::ResetStats { app_id, achievements_too }) => st.reset_stats(app_id, achievements_too, sink),
+                Some(Command::IdleStart { app_ids, duration, pause_on_launch }) => {
+                    if st.link != Link::Online {
+                        sink(Event::Error("Farming needs a connection to Steam".into()));
+                    } else if !st.official.is_empty() {
+                        sink(Event::Error("Can't idle while a game is running through Steam".into()));
+                    } else if app_ids.is_empty() {
+                        st.stop_idle(false, sink);
+                    } else {
+                        // shortcut: duration timer is not wired in the session loop yet; plugins pass None.
+                        let mut farm = IdleFarm { duration, pause_on_launch, ..Default::default() };
+                        farm.start(app_ids);
+                        st.idle = farm;
+                        st.sync_idle_pause();
+                        let _ = st.send_played();
+                        sink(Event::Idle(st.idle.status()));
+                    }
+                }
+                Some(Command::IdleStop) => st.stop_idle(false, sink),
                 Some(Command::ActivateKey { key }) => st.activate_key(key, sink),
                 Some(Command::Install(req)) => {
                     if storage_busy(storage, req.app_id) {
@@ -2275,7 +2297,11 @@ async fn online(
                 }
                 if st.playing == Some(app_id) {
                     st.playing = None;
-                    let _ = games_played(&conn, None);
+                    st.sync_idle_pause();
+                    let _ = st.send_played();
+                    if st.idle.active() {
+                        sink(Event::Idle(st.idle.status()));
+                    }
                 }
                 sink(Event::GameStopped { app_id });
                 if st.drm_relaunch.remove(&app_id) {
@@ -2393,22 +2419,105 @@ fn set_persona(conn: &Connection, s: PersonaState) -> Result<(), Error> {
 /// older `ClientGamesPlayed` (742) Steam marks you "In-Game" but shows no game.
 const CLIENT_GAMES_PLAYED_WITH_DATA_BLOB: u32 = 5410;
 
-fn games_played(conn: &Connection, app: Option<AppId>) -> Result<(), Error> {
+fn games_played(conn: &Connection, apps: &[AppId]) -> Result<(), Error> {
     conn.send(
         CLIENT_GAMES_PLAYED_WITH_DATA_BLOB,
         &CMsgClientGamesPlayed {
-            games_played: app
-                .map(|id| c_msg_client_games_played::GamePlayed {
+            games_played: apps
+                .iter()
+                .map(|&id| c_msg_client_games_played::GamePlayed {
                     game_id: Some(id as u64),
                     ..Default::default()
                 })
-                .into_iter()
                 .collect(),
             client_os_type: Some(OS_TYPE_WIN11),
             ..Default::default()
         },
     )?;
     Ok(())
+}
+
+#[derive(Default)]
+struct IdleFarm {
+    games: Vec<IdleGame>,
+    since: Option<std::time::Instant>,
+    elapsed: u64,
+    duration: Option<u64>,
+    paused_for: Option<AppId>,
+    pause_on_launch: bool,
+}
+
+struct IdleGame {
+    app_id: AppId,
+    seconds: u64,
+    since: Option<std::time::Instant>,
+}
+
+impl IdleFarm {
+    fn active(&self) -> bool {
+        !self.games.is_empty()
+    }
+
+    fn start(&mut self, app_ids: Vec<AppId>) {
+        let now = std::time::Instant::now();
+        self.games = app_ids
+            .into_iter()
+            .map(|app_id| IdleGame {
+                app_id,
+                seconds: 0,
+                since: Some(now),
+            })
+            .collect();
+        self.since = Some(now);
+        self.elapsed = 0;
+        self.paused_for = None;
+    }
+
+    fn pause(&mut self, app_id: AppId) {
+        let now = std::time::Instant::now();
+        if let Some(t) = self.since.take() {
+            self.elapsed += now.saturating_duration_since(t).as_secs();
+        }
+        for g in &mut self.games {
+            if let Some(t) = g.since.take() {
+                g.seconds += now.saturating_duration_since(t).as_secs();
+            }
+        }
+        self.paused_for = Some(app_id);
+    }
+
+    fn resume(&mut self) {
+        let now = std::time::Instant::now();
+        self.since = Some(now);
+        for g in &mut self.games {
+            g.since = Some(now);
+        }
+        self.paused_for = None;
+    }
+
+    fn status(&self) -> crate::IdleStatus {
+        let now = std::time::Instant::now();
+        let extra = self
+            .since
+            .map_or(0, |t| now.saturating_duration_since(t).as_secs());
+        crate::IdleStatus {
+            games: self
+                .games
+                .iter()
+                .map(|g| {
+                    let more = g
+                        .since
+                        .map_or(0, |t| now.saturating_duration_since(t).as_secs());
+                    (g.app_id, g.seconds + more)
+                })
+                .collect(),
+            elapsed: self.elapsed + extra,
+            duration: self.duration,
+            paused_for: self.paused_for,
+            pause_on_launch: self.pause_on_launch,
+            timed_out: false,
+        }
+    }
 }
 
 fn is_individual(id: SteamId) -> bool {
@@ -4069,6 +4178,169 @@ impl Online {
         });
     }
 
+    async fn reload_achievements(conn: Connection, me: SteamId, app_id: AppId, sink: Sink) {
+        let schema = conn
+            .call::<_, CPlayerGetGameAchievementsResponse>(
+                "Player.GetGameAchievements#1",
+                &CPlayerGetGameAchievementsRequest {
+                    appid: Some(app_id),
+                    language: Some("english".into()),
+                    hash_only: Some(false),
+                },
+            )
+            .await;
+        let mine = conn
+            .call::<_, CPlayerGetUserAchievementsResponse>(
+                "Player.GetUserAchievements#1",
+                &CPlayerGetUserAchievementsRequest {
+                    steamid: Some(me),
+                    appid: Some(app_id),
+                },
+            )
+            .await;
+        let result = match (schema, mine) {
+            (Err(e), _) | (_, Err(e)) => Err(e.to_string()),
+            (Ok(schema), Ok(mine)) => {
+                let unlocked: HashMap<u32, u64> = mine
+                    .achievements
+                    .iter()
+                    .filter(|a| a.unlocked())
+                    .map(|a| (a.internal_key(), a.unlock_time() as u64))
+                    .collect();
+                let image = |file: &str| {
+                    if file.is_empty() {
+                        String::new()
+                    } else {
+                        format!(
+                            "https://cdn.akamai.steamstatic.com/steamcommunity/public/images/apps/{app_id}/{file}"
+                        )
+                    }
+                };
+                Ok(schema
+                    .achievements
+                    .iter()
+                    .filter(|a| !a.archived())
+                    .map(|a| model::Achievement {
+                        name: a.localized_name().to_string(),
+                        description: a.localized_desc().to_string(),
+                        icon: image(a.icon()),
+                        icon_gray: image(a.icon_gray()),
+                        hidden: a.hidden(),
+                        unlocked: unlocked.contains_key(&a.internal_key()),
+                        unlock_time: unlocked.get(&a.internal_key()).copied().unwrap_or(0),
+                        global_percent: a.player_percent_unlocked().parse().unwrap_or(0.0),
+                    })
+                    .collect())
+            }
+        };
+        sink(Event::Achievements { app_id, result });
+    }
+
+    fn set_achievement(&self, app_id: AppId, name: String, unlocked: bool, sink: &Sink) {
+        let (conn, sink, me) = (self.conn.clone(), sink.clone(), self.me);
+        tokio::spawn(async move {
+            let stats = match crate::ipc::user_stats(&conn, app_id, me, "english").await {
+                Ok(s) => s,
+                Err(e) => {
+                    sink(Event::Error(format!(
+                        "Couldn't load stats for app {app_id}: {e}"
+                    )));
+                    return;
+                }
+            };
+            let target = stats
+                .achievements
+                .iter()
+                .find(|a| a.name == name || a.name.eq_ignore_ascii_case(&name))
+                .or_else(|| {
+                    stats.achievements.iter().find(|a| {
+                        a.display_name == name || a.display_name.eq_ignore_ascii_case(&name)
+                    })
+                });
+            let Some(ach) = target else {
+                sink(Event::Error(format!(
+                    "Achievement '{name}' not found for app {app_id}"
+                )));
+                return;
+            };
+            let mut values: Vec<(u32, u32)> =
+                stats.stats.iter().map(|s| (s.id, s.value)).collect();
+            let entry = match values.iter_mut().find(|(id, _)| *id == ach.block) {
+                Some(e) => e,
+                None => {
+                    values.push((ach.block, 0));
+                    match values.last_mut() {
+                        Some(e) => e,
+                        None => return,
+                    }
+                }
+            };
+            if ach.bit >= 32 {
+                sink(Event::Error(format!(
+                    "Invalid achievement bit {} for '{name}' on app {app_id}",
+                    ach.bit
+                )));
+                return;
+            }
+            if unlocked {
+                entry.1 |= 1u32 << ach.bit;
+            } else {
+                entry.1 &= !(1u32 << ach.bit);
+            }
+            let (eresult, _) =
+                crate::ipc::store_stats(&conn, app_id, me, &values, stats.crc, false).await;
+            if eresult != net::eresult::OK {
+                sink(Event::Error(net::eresult::describe(
+                    eresult,
+                    "store achievement",
+                )));
+                return;
+            }
+            Self::reload_achievements(conn, me, app_id, sink).await;
+        });
+    }
+
+    fn reset_stats(&self, app_id: AppId, achievements_too: bool, sink: &Sink) {
+        let (conn, sink, me) = (self.conn.clone(), sink.clone(), self.me);
+        tokio::spawn(async move {
+            let stats = match crate::ipc::user_stats(&conn, app_id, me, "english").await {
+                Ok(s) => s,
+                Err(e) => {
+                    sink(Event::Error(format!(
+                        "Couldn't load stats for app {app_id}: {e}"
+                    )));
+                    return;
+                }
+            };
+            let values: Vec<(u32, u32)> = if achievements_too {
+                Vec::new()
+            } else {
+                stats
+                    .stats
+                    .iter()
+                    .map(|s| {
+                        (
+                            s.id,
+                            if matches!(s.kind, 1..=3) {
+                                s.default
+                            } else {
+                                s.value
+                            },
+                        )
+                    })
+                    .collect()
+            };
+            let (eresult, _) =
+                crate::ipc::store_stats(&conn, app_id, me, &values, stats.crc, achievements_too)
+                    .await;
+            if eresult != net::eresult::OK {
+                sink(Event::Error(net::eresult::describe(eresult, "reset stats")));
+                return;
+            }
+            Self::reload_achievements(conn, me, app_id, sink).await;
+        });
+    }
+
     fn load_player_games(&self, steam_id: SteamId, language: String, sink: &Sink) {
         let (conn, sink) = (self.conn.clone(), sink.clone());
         tokio::spawn(async move {
@@ -4266,6 +4538,8 @@ impl Online {
         let stop_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         match mode {
             crate::LaunchMode::OfficialSteam { .. } => {
+                // Stop idling before handing play state to the official client.
+                self.stop_idle(false, sink);
                 // The official client runs it; we only follow along. No
                 // GamesPlayed from us (Steam sends its own) and no cloud sync.
                 self.running.insert(app_id, 0);
@@ -4288,6 +4562,9 @@ impl Online {
                 return Ok(());
             }
             crate::LaunchMode::HeadlessHost { steam_drm } => {
+                let app = app.clone();
+                // Stop idling before the headless host opens a second CM session.
+                self.stop_idle(false, sink);
                 // The user's own Steam engine, headless, signs in on a second
                 // CM session and reports ClientGamesPlayed itself once the game
                 // connects via Steamworks. Do NOT call games_played() on
@@ -4295,7 +4572,6 @@ impl Online {
                 // gaming and will kick SteamOxide with EResult::LoggedInElsewhere
                 // ("Logged in from another location") as soon as the game
                 // initializes Steamworks (#139). It needs the live refresh token.
-                let app = app.clone();
                 let (account, token, me, persona) = (
                     self.account.clone(),
                     self.refresh_token.clone(),
@@ -4548,14 +4824,20 @@ impl Online {
         self.stop_flags.insert(app_id, stop_flag.clone());
         self.launched_dirs.insert(app_id, dir.to_path_buf());
         self.playing = Some(app_id);
+        self.sync_idle_pause();
         if self.link == Link::Online {
-            let _ = games_played(&self.conn, Some(app_id));
+            if let Err(e) = self.send_played() {
+                tracing::warn!("couldn't report the game being played: {e}");
+            }
         } else {
             // Steam won't see this; keep the time here.
             self.unconnected_play
                 .insert(app_id, (unix_now(), self.link == Link::Offline));
         }
         sink(Event::GameStarted { app_id });
+        if self.idle.active() {
+            sink(Event::Idle(self.idle.status()));
+        }
         let tx = exit_tx.clone();
         let dir_owned = dir.to_path_buf();
         tokio::task::spawn_blocking(move || {
@@ -5431,12 +5713,72 @@ impl Online {
         self.send_offline_lists(sink);
     }
 
+    /// Return the launched game plus idle-farmed games (unless paused).
+    fn played_ids(&self) -> Vec<AppId> {
+        // Never send ClientGamesPlayed while OfficialSteam/HeadlessHost owns the session.
+        if !self.official.is_empty() {
+            return Vec::new();
+        }
+        let mut ids = Vec::new();
+        if let Some(app) = self.playing {
+            ids.push(app);
+        }
+        if self.idle.paused_for.is_none() {
+            for g in &self.idle.games {
+                if !ids.contains(&g.app_id) {
+                    ids.push(g.app_id);
+                }
+            }
+        }
+        ids
+    }
+
+    fn send_played(&self) -> Result<(), Error> {
+        games_played(&self.conn, &self.played_ids())
+    }
+
+    fn sync_idle_pause(&mut self) {
+        if !self.idle.active() {
+            return;
+        }
+        let active_local = self
+            .playing
+            .or_else(|| self.running.keys().find(|id| !self.official.contains_key(id)).copied());
+        match active_local {
+            Some(app) if self.idle.pause_on_launch => {
+                if self.idle.paused_for != Some(app) {
+                    self.idle.pause(app);
+                }
+            }
+            _ => {
+                if self.idle.paused_for.is_some() {
+                    self.idle.resume();
+                }
+            }
+        }
+    }
+
+    fn stop_idle(&mut self, timed_out: bool, sink: &Sink) {
+        if !self.idle.active() {
+            return;
+        }
+        self.idle = IdleFarm::default();
+        if self.official.is_empty() {
+            let _ = self.send_played();
+        }
+        sink(Event::Idle(crate::IdleStatus {
+            timed_out,
+            ..Default::default()
+        }));
+    }
+
     /// What a fresh connection needs: our status, the game we're in, level
     /// and notifications. Steam sends licenses, friends and personas itself.
     fn connected(&self, sink: &Sink) {
         let _ = set_persona(&self.conn, self.persona_state);
-        if let Some(app) = self.playing {
-            let _ = games_played(&self.conn, Some(app));
+        let played = self.played_ids();
+        if !played.is_empty() {
+            let _ = games_played(&self.conn, &played);
         }
         let (conn, sink2) = (self.conn.clone(), sink.clone());
         tokio::spawn(async move {
