@@ -5741,7 +5741,10 @@ impl Online {
         if !self.idle.active() {
             return;
         }
-        match self.playing {
+        let active_local = self
+            .playing
+            .or_else(|| self.running.keys().find(|id| !self.official.contains_key(id)).copied());
+        match active_local {
             Some(app) if self.idle.pause_on_launch => {
                 if self.idle.paused_for != Some(app) {
                     self.idle.pause(app);

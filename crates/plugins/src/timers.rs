@@ -105,7 +105,7 @@ pub(crate) fn register(e: &mut Engine, host: &Arc<Mutex<Host>>) {
         let before = h.timers.len();
         h.timers.retain(|t| t.id != id);
         let removed = h.timers.len() != before;
-        let pending = h.pending_timers.contains(&id);
+        let pending = h.pending_timers.remove(&id);
         if removed || pending {
             if pending {
                 h.cancelled_timers.insert(id);

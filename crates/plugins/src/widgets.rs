@@ -214,6 +214,7 @@ fn widget_bounded(d: Dynamic, depth: usize, budget: &mut usize) -> Option<Widget
             let max = num("max").unwrap_or(100.0).max(min);
             let span = max - min;
             if !span.is_finite() {
+                *budget -= 1;
                 return None;
             }
             let step = num("step").unwrap_or(span / 100.0).max(span / 1000.0).max(f64::EPSILON);

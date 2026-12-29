@@ -315,6 +315,13 @@ impl Plugins {
         }
     }
 
+    /// Hosts a plugin may load `Widget::Image` URLs from: empty unless `network` is approved.
+    fn image_hosts(&self, p: &Plugin) -> Vec<String> {
+        let net_ok = p.manifest.permissions.contains(&Permission::Network)
+            && self.enabled.get(&p.manifest.id).is_some_and(|a| a.contains(&Permission::Network));
+        if net_ok { p.manifest.hosts.clone() } else { Vec::new() }
+    }
+
     /// Whether a running plugin has this permission.
     fn granted(&self, perm: Permission) -> bool {
         self.list.iter().any(|p| p.is_running() && self.enabled.get(&p.manifest.id).is_some_and(|a| a.contains(&perm)) && p.manifest.permissions.contains(&perm))
@@ -524,8 +531,9 @@ impl Plugins {
                     if c.locale == locale {
                         c.details.insert(id, (now, r));
                         StoreCache::trim(&mut c.details, STORE_PAGES);
-                        c.arrived.push(HostEvent::AppDetailsLoaded { app_id: id });
                     }
+                    // Notify even after a locale switch so plugins can re-query in the new locale.
+                    c.arrived.push(HostEvent::AppDetailsLoaded { app_id: id });
                     c.loading.remove(&key);
                 }
                 StoreLookup::Search(term) => {
@@ -538,8 +546,8 @@ impl Plugins {
                     if c.locale == locale {
                         c.searches.insert(term.clone(), (now, r));
                         StoreCache::trim(&mut c.searches, STORE_SEARCHES);
-                        c.arrived.push(HostEvent::StoreSearchLoaded { term });
                     }
+                    c.arrived.push(HostEvent::StoreSearchLoaded { term });
                     c.loading.remove(&key);
                 }
             }
@@ -1016,7 +1024,7 @@ impl Extension for Plugins {
         self.list[idx].set_snapshot(snap);
         let widgets = self.list[idx].page();
         let mut events = Vec::new();
-        let hosts = self.list[idx].manifest.hosts.clone();
+        let hosts = self.image_hosts(&self.list[idx]);
         let mut inputs = std::mem::take(&mut self.inputs);
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.add_space(26.0);
@@ -1200,7 +1208,7 @@ impl Plugins {
             title: m.page.as_ref().map(|x| x.title.clone()).unwrap_or_default(),
             permissions: m.permissions.iter().map(|x| x.key()).collect(),
             error: p.error.clone(),
-            hosts: m.hosts.clone(),
+            hosts: self.image_hosts(p),
         };
         Some((header, widgets))
     }
@@ -1621,7 +1629,7 @@ fn render(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, widgets: &[Widget], r: &mut Ren
 
 #[cfg(test)]
 mod tests {
-    /// The Wishlist Sales example against Steam's real store (needs the
+    /// The wishlist-sales flow against Steam's real store (needs the
     /// internet): `cargo test -p steamoxide wishlist_sales_live -- --ignored`.
     #[test]
     #[ignore]
@@ -1629,7 +1637,22 @@ mod tests {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let host = super::Plugins::new(rt.handle().clone(), egui::Context::default());
         let dir = std::env::temp_dir().join(format!("sir-ws-{}", std::process::id()));
-        let (_, manifest, script) = plugins::EXAMPLES.iter().find(|e| e.0 == "wishlist-sales").unwrap();
+        let manifest = r#"
+id = "wishlist-sales-live"
+name = "Wishlist Sales Live"
+permissions = ["store.read", "network", "storage"]
+hosts = ["store.steampowered.com"]
+"#;
+        let script = r#"
+fn on_load() {
+    let ids = wishlist().map(|id| id.to_string()).reduce(|a, b| a + "," + b);
+    http_get("https://store.steampowered.com/api/appdetails?filters=price_overview&appids=" + ids);
+}
+fn on_http(id, status, body) {
+    storage_set("checked", "yes");
+    storage_set("sales", body);
+}
+"#;
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("plugin.toml"), manifest).unwrap();
         std::fs::write(dir.join("main.rhai"), script).unwrap();
@@ -1641,19 +1664,18 @@ mod tests {
         assert!(p.error.is_none(), "{:?}", p.error);
         let reqs = p.drain();
         let Some(plugins::Request::Http { id, method, url, body, headers, timeout }) = reqs.into_iter().find(|r| matches!(r, plugins::Request::Http { .. })) else { panic!("no request") };
-        host.fetch("wishlist-sales".into(), id, method, url, body, headers, timeout);
+        host.fetch("wishlist-sales-live".into(), id, method, url, body, headers, timeout);
         let reply = (0..100)
             .find_map(|_| {
                 std::thread::sleep(std::time::Duration::from_millis(200));
                 host.replies.lock().unwrap().pop()
             })
             .expect("an answer");
-        assert_eq!(reply.2, 200, "{}", reply.3);
+        assert_eq!(reply.3, 200, "{}", reply.4);
         p.http_done(reply.2, reply.3, reply.4, reply.5);
         assert!(p.error.is_none(), "{:?}", p.error);
         let saved = p.take_storage().unwrap();
         assert!(saved.contains_key("checked") && saved.contains_key("sales"), "{saved:?}");
-        println!("sales: {}", saved["sales"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1689,6 +1711,7 @@ mod tests {
         assert!(!super::image_allowed("http://cdn.cloudflare.steamstatic.com/x.jpg", &hosts));
         assert!(!super::image_allowed("https://steamstatic.com.evil.com/x.jpg", &hosts));
         assert!(!super::image_allowed("https://evil.com/x.jpg", &hosts));
+        assert!(!super::image_allowed("https://img.cdn.example.com/a.png", &[]));
         assert!(!super::image_allowed("https://user@evil.com/x.jpg", &hosts));
     }
 
