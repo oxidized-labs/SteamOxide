@@ -2911,3 +2911,7 @@
 "Choose which version or mode of the game to start by default." = "Выберите версию или режим игры для запуска по умолчанию."
 "Close Steam after the game" = "Закрывать Steam после игры"
 "Games with anti-cheat run through the official Steam client. If SteamOxide started it for the game, it closes again a few seconds after the game does." = "Игры с античитом запускаются через официальный клиент Steam. Если SteamOxide открыл его ради игры, он закроется через несколько секунд после неё."
+"Installed games first" = "Сначала установленные игры"
+"List installed games above uninstalled ones in the library." = "Показывать установленные игры выше неустановленных в библиотеке."
+"Copy game title" = "Скопировать название игры"
+"Copied" = "Скопировано"

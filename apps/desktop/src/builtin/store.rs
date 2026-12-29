@@ -1938,7 +1938,7 @@ impl Store {
                 }
             });
             ui.add_space(6.0);
-            ui.label(w::text_bold(&d.name, 34.0, Color32::WHITE));
+            ui.add(egui::Label::new(w::text_bold(&d.name, 34.0, Color32::WHITE)).selectable(true));
             ui.add_space(14.0);
 
             let total = ui.available_width();
@@ -3383,6 +3383,7 @@ impl Store {
             return false;
         };
         // The registry's idle cleanup also runs while Big Picture draws this player.
+        self.drawn_frame = self.frames;
         self.drawn_frame = self.frames;
         if self
             .trailer

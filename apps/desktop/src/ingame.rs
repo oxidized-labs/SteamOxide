@@ -334,6 +334,7 @@ impl Session {
         vp.native_pixels_per_point = Some(native);
         vp.focused = Some(true);
         vp.monitor_size = Some(Vec2::new(w, h) / native);
+        crate::texture_cache::tick(&self.ctx);
         let mut out = self.ctx.run_ui(raw, ui);
         self.pixels_per_point = out.pixels_per_point;
         for c in &out.platform_output.commands {

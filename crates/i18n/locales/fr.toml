@@ -2786,3 +2786,7 @@
 "Choose which version or mode of the game to start by default." = "Choisissez la version ou le mode du jeu à lancer par défaut."
 "Close Steam after the game" = "Fermer Steam après le jeu"
 "Games with anti-cheat run through the official Steam client. If SteamOxide started it for the game, it closes again a few seconds after the game does." = "Les jeux avec anti-triche se lancent via le client Steam officiel. Si SteamOxide l'a démarré pour le jeu, il se referme quelques secondes après."
+"Installed games first" = "Jeux installés en premier"
+"List installed games above uninstalled ones in the library." = "Afficher les jeux installés avant les jeux non installés dans la bibliothèque."
+"Copy game title" = "Copier le titre du jeu"
+"Copied" = "Copié"

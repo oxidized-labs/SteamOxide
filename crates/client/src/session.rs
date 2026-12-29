@@ -367,10 +367,19 @@ pub async fn run(mut cmds: Cmds, sink: Sink) {
 }
 
 async fn connect_any() -> Result<(Connection, net::connection::Events), Error> {
+    const MAX_ATTEMPTS: usize = 8;
+    const MAX_CONNECT_TIME: Duration = Duration::from_secs(25);
+    const PER_SERVER_TIMEOUT: Duration = Duration::from_secs(8);
+
     let servers = net::directory::websocket_servers().await?;
+    let deadline = tokio::time::Instant::now() + MAX_CONNECT_TIME;
     let mut last = None;
-    for server in servers.iter().take(4) {
-        match tokio::time::timeout(Duration::from_secs(10), Connection::connect(server)).await {
+    for server in servers.iter().take(MAX_ATTEMPTS) {
+        let Some(remaining) = deadline.checked_duration_since(tokio::time::Instant::now()) else {
+            break;
+        };
+        let timeout = remaining.min(PER_SERVER_TIMEOUT);
+        match tokio::time::timeout(timeout, Connection::connect(server)).await {
             Ok(Ok(c)) => return Ok(c),
             Ok(Err(e)) => {
                 tracing::warn!("{server}: {e}");
@@ -528,6 +537,7 @@ async fn session(
                 steam_id: tokens.steam_id,
                 persona_name: String::new(),
                 avatar_hash: None,
+                status: None,
                 refresh_token: tokens.refresh_token,
                 guard_data: tokens.guard_data,
             }
@@ -548,6 +558,7 @@ async fn session(
                 steam_id: tokens.steam_id,
                 persona_name: String::new(),
                 avatar_hash: None,
+                status: None,
                 refresh_token: tokens.refresh_token,
                 guard_data: tokens.guard_data,
             }
@@ -894,7 +905,10 @@ async fn online(
         generation: 0,
         last_rx: std::time::Instant::now(),
         probing: false,
-        persona_state,
+        // Per-account saved status overrides the global fallback on fresh logins.
+        persona_state: store::find(&account.account_name)
+            .and_then(|a| a.status)
+            .unwrap_or(persona_state),
         unconnected_play: HashMap::new(),
         auto_paused: false,
         auto_downloads: true,
@@ -1204,6 +1218,7 @@ async fn online(
                 }
                 Some(Command::SetPersonaState(s)) => {
                     st.persona_state = s;
+                    store::update(&st.account, |a| a.status = Some(s));
                     let _ = set_persona(&conn, s);
                 }
                 Some(Command::JoinRunningGame { app_id, friend, connect }) => {
@@ -3535,7 +3550,7 @@ impl Online {
     }
 
     fn activate_key(&self, key: String, sink: &Sink) {
-        let (conn, sink) = (self.conn.clone(), sink.clone());
+        let (conn, sink, status) = (self.conn.clone(), sink.clone(), self.persona_state);
         tokio::spawn(async move {
             let req = CStoreRegisterCdKeyRequest {
                 activation_code: Some(key.trim().to_string()),
@@ -3564,6 +3579,9 @@ impl Online {
                 }
                 Err(e) => Err(e.to_string()),
             };
+            if result.is_ok() {
+                let _ = set_persona(&conn, status);
+            }
             sink(Event::KeyActivated(result));
         });
     }
