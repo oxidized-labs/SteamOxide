@@ -1,4 +1,4 @@
-# Prepare the version and changelog only. Maintainers publish via Release.
+# Prepare the version and changelog only. Release publishes when the bot PR merges.
 name: Release Please
 
 on:
