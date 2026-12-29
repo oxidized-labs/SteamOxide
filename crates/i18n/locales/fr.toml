@@ -2781,3 +2781,8 @@
 "What happened? (optional)" = "Que s'est-il passé ? (facultatif)"
 "Could not save report to file" = "Impossible d'enregistrer le rapport dans le fichier"
 "Report copied to clipboard, but the browser could not be opened" = "Rapport copié dans le presse-papiers, mais impossible d'ouvrir le navigateur"
+
+"Launch option" = "Option de lancement"
+"Choose which version or mode of the game to start by default." = "Choisissez la version ou le mode du jeu à lancer par défaut."
+"Close Steam after the game" = "Fermer Steam après le jeu"
+"Games with anti-cheat run through the official Steam client. If SteamOxide started it for the game, it closes again a few seconds after the game does." = "Les jeux avec anti-triche se lancent via le client Steam officiel. Si SteamOxide l'a démarré pour le jeu, il se referme quelques secondes après."

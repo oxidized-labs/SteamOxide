@@ -106,6 +106,9 @@ pub struct OwnedApp {
     /// Folder name under `steamapps/common`.
     #[serde(default)]
     pub install_dir: String,
+    /// Only in package 0 (demos and free games every account has).
+    #[serde(default)]
+    pub everyone: bool,
     #[serde(default)]
     pub depots: Vec<DepotInfo>,
     #[serde(default)]
@@ -389,6 +392,17 @@ pub enum DownloadPhase {
 impl OwnedApp {
     pub fn is_dlc(&self) -> bool {
         self.kind == "dlc"
+    }
+
+    /// True when Steam lists this app in the library (not DLC, and not an
+    /// unadded demo or free game from package 0, while tools stay listed).
+    pub fn listed(&self) -> bool {
+        !self.is_dlc() && (!self.everyone || self.kind == "tool")
+    }
+
+    /// Steam tools (Proton, runtimes, redistributables, SDKs, dedicated servers).
+    pub fn is_tool(&self) -> bool {
+        matches!(self.kind.as_str(), "tool" | "config")
     }
 }
 

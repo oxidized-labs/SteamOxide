@@ -1004,7 +1004,7 @@ fn profile_links_grid(
         .state
         .apps
         .as_ref()
-        .map(|a| a.values().filter(|a| !a.is_dlc()).count());
+        .map(|a| a.values().filter(|a| a.listed()).count());
     let games = match f.app.state.player_games.get(&id) {
         Some(Ok(g)) if mine && g.is_empty() => owned.map(|n| n.to_string()).unwrap_or_default(),
         Some(Ok(g)) => g.len().to_string(),

@@ -72,11 +72,18 @@ pub fn entries<'a>(state: &'a client::State, local: &'a local::LocalState) -> Ve
     let mut out =
         Vec::with_capacity(state.apps.as_ref().map_or(0, |apps| apps.len()) + installed.len());
     if let Some(apps) = &state.apps {
-        for a in apps.values().filter(|a| !a.is_dlc()) {
+        for a in apps.values() {
+            if a.is_dlc() {
+                continue;
+            }
+            let inst = installed.remove(&a.app_id);
+            if !a.listed() && inst.is_none() {
+                continue;
+            }
             out.push(Entry {
                 app_id: a.app_id,
                 name: &a.name,
-                installed: installed.remove(&a.app_id),
+                installed: inst,
                 owned: Some(a),
             });
         }

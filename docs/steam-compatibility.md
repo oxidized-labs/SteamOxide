@@ -251,9 +251,13 @@ While developing, the launcher also finds
   the player's own config, their Workshop choice per controller type, a
   config the game ships, or the game's official configs from its app info.
   Action sets and layers, digital and analog actions, origins, rumble.
-  Without bindings no controller is reported, so the game keeps its own
-  controller support. Tested: Spacewar's bindings found and parsed (no pad
-  was connected for a button test).
+  By default, only games that opt in for Xbox controllers in app info
+  (`steamconfigurator3rdpartynative`, bit 2) receive Steam Input bindings, and
+  only official configurations enabled on `default` (or `public`) are used.
+  Properties → Controller turns it on or off for a game from the next start.
+  When it is off or there are no bindings, no controller is reported so the
+  game keeps its own controller support. Tested: Spacewar's bindings found and
+  parsed (no pad was connected for a button test).
 - **Callbacks and call results**: both the `Steam_BGetCallback` path
   (steam_api's manual dispatch) and `ISteamUtils::GetAPICallResult`.
 
@@ -320,6 +324,9 @@ Detection (`launch::anti_cheat`), safe side when unsure:
   `BattlEye`, `BEService`, `EAAntiCheat`, PunkBuster, XIGNCODE, GameGuard,
   EQU8, ACE, FACEIT, RICOCHET and other known names, or anything with
   "anticheat" in it;
+- `BlizzardBrowser` or `BlizzardError.exe` in the install folder: Blizzard's
+  anti-cheat is embedded in the game binary (Overwatch) with no standalone
+  anti-cheat file;
 - an install folder that can't be read.
 
 How the Windows official Steam fallback runs:
@@ -352,7 +359,10 @@ How the Windows official Steam fallback runs:
    "playing" status (Steam does, and two would clash) and doesn't sync the
    cloud (Steam does). Stop closes processes running from the game folder.
 
-The official client keeps running afterwards, like after any Steam launch.
+When SteamOxide started the official client for a game, it shuts it down with
+`-shutdown` once no game has been running for 15 seconds (controlled by the
+"Close Steam after the game" setting, on by default). It leaves Steam alone if
+it was already open before the launch or was restarted by the player.
 
 Messages you may see: "Steam isn't installed" (install it from
 store.steampowered.com), "Steam is running but not signed in", "Steam didn't

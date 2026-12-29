@@ -72,7 +72,7 @@ pub use launch::{
     default_proton, gameplay_downloads, mode as launch_mode, mode_cached as launch_mode_cached,
     mode_peek as launch_mode_peek, native_build, non_steam_compat_data, overlay_enabled,
     proton_builds, proton_override, safe_connect_args, set_anti_cheat_acknowledged,
-    set_app_overlay, set_app_proton, set_app_protons, set_gameplay_downloads,
+    set_app_overlay, set_app_proton, set_app_protons, set_close_steam, set_gameplay_downloads,
     set_overlay_disabled_apps, set_overlay_enabled, set_overlay_hotkeys,
     set_prefer_official as launch_through_steam, set_proton_override, set_steam_setting,
     spawn_non_steam, steam_setting, steam_settings_locked,
