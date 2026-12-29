@@ -796,8 +796,19 @@ pub fn spawn_with_steamclient(
     for (k, v) in steam_input_env_vars(ctrl_override, &ctrl_settings, pads) {
         cmd.env(k, v);
     }
-    if let Some(log) = std::env::var_os("STEAMINRUST_STEAMCLIENT_LOG") {
+    // Capture steamclient DLL diagnostics by default, rotating at 5 MiB.
+    if let Some(log) = std::env::var_os("STEAMOXIDE_STEAMCLIENT_LOG")
+        .or_else(|| std::env::var_os("STEAMINRUST_STEAMCLIENT_LOG"))
+    {
         cmd.env(crate::ipc::protocol::ENV_LOG, log);
+    } else if let Some(dirs) = directories::ProjectDirs::from("dev", "SteamOxide", "SteamOxide") {
+        let log_dir = dirs.data_local_dir();
+        let _ = std::fs::create_dir_all(log_dir);
+        let log_path = log_dir.join("steamclient.log");
+        if std::fs::metadata(&log_path).is_ok_and(|m| m.len() > 5 * 1024 * 1024) {
+            let _ = std::fs::rename(&log_path, log_dir.join("steamclient.old.log"));
+        }
+        cmd.env(crate::ipc::protocol::ENV_LOG, log_path);
     }
     // Proton: a Steam folder whose legacycompat/ DLLs are ours, which Proton
     // copies into the prefix. Proton's Wine also swaps any "steamclient64"
