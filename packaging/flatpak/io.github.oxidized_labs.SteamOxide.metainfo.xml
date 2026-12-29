@@ -13,7 +13,7 @@
     <p>This experimental sandboxed build is intended for the desktop client. Use a native SteamOxide package for integration with Steam and Proton.</p>
   </description>
   <launchable type="desktop-id">io.github.oxidized_labs.SteamOxide.desktop</launchable>
-  <url type="homepage">https://oxidized-labs.github.io/SteamOxide/</url>
+  <url type="homepage">https://github.com/oxidized-labs/SteamOxide</url>
   <url type="bugtracker">https://github.com/oxidized-labs/SteamOxide/issues</url>
   <url type="vcs-browser">https://github.com/oxidized-labs/SteamOxide</url>
   <releases>

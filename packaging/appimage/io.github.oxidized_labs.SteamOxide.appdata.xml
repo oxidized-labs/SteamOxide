@@ -12,7 +12,7 @@
     <p>SteamOxide is an unofficial native Steam desktop client written in Rust with Store, Library, Downloads, Big Picture mode, Friends and Chat, and game launching with Steam host, Proton, Steamworks, and Vulkan overlay support.</p>
   </description>
   <launchable type="desktop-id">io.github.oxidized_labs.SteamOxide.desktop</launchable>
-  <url type="homepage">https://oxidized-labs.github.io/SteamOxide/</url>
+  <url type="homepage">https://github.com/oxidized-labs/SteamOxide</url>
   <url type="bugtracker">https://github.com/oxidized-labs/SteamOxide/issues</url>
   <content_rating type="oars-1.1" />
 </component>
