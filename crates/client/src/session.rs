@@ -367,10 +367,19 @@ pub async fn run(mut cmds: Cmds, sink: Sink) {
 }
 
 async fn connect_any() -> Result<(Connection, net::connection::Events), Error> {
+    const MAX_ATTEMPTS: usize = 8;
+    const MAX_CONNECT_TIME: Duration = Duration::from_secs(25);
+    const PER_SERVER_TIMEOUT: Duration = Duration::from_secs(8);
+
     let servers = net::directory::websocket_servers().await?;
+    let deadline = tokio::time::Instant::now() + MAX_CONNECT_TIME;
     let mut last = None;
-    for server in &servers {
-        match tokio::time::timeout(Duration::from_secs(10), Connection::connect(server)).await {
+    for server in servers.iter().take(MAX_ATTEMPTS) {
+        let Some(remaining) = deadline.checked_duration_since(tokio::time::Instant::now()) else {
+            break;
+        };
+        let timeout = remaining.min(PER_SERVER_TIMEOUT);
+        match tokio::time::timeout(timeout, Connection::connect(server)).await {
             Ok(Ok(c)) => return Ok(c),
             Ok(Err(e)) => {
                 tracing::warn!("{server}: {e}");

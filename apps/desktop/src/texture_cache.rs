@@ -5,10 +5,12 @@
 //! [`KEEP`] seconds, and trims the oldest unused textures above [`BUDGET`]
 //! without touching anything drawn in the last [`ON_SCREEN`] second.
 
-use egui::load::{ImagePoll, Loaders, SizedTexture, TextureLoadResult, TextureLoader, TexturePoll};
+use egui::load::{
+    BytesLoader, ImagePoll, Loaders, SizedTexture, TextureLoadResult, TextureLoader, TexturePoll,
+};
 use egui::{Context, SizeHint, TextureHandle, TextureOptions, Vec2};
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 /// Active-use seconds a texture stays after it was last drawn.
@@ -39,17 +41,18 @@ pub struct TextureCache {
     state: Mutex<State>,
 }
 
-static INSTALLED: OnceLock<Arc<TextureCache>> = OnceLock::new();
-
 impl TextureCache {
+    const DATA_ID: &str = "steamoxide-texture-cache";
+
     pub fn install(ctx: &Context) {
-        let cache = INSTALLED.get_or_init(Default::default).clone();
+        let cache = Arc::new(Self::default());
+        ctx.data_mut(|d| d.insert_temp(egui::Id::unique(Self::DATA_ID), cache.clone()));
         ctx.add_texture_loader(cache);
     }
 
     fn sweep(&self, now: f64, loaders: Option<&Loaders>) -> usize {
         let freed: Vec<String> = {
-            let mut st = self.state.lock().unwrap();
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             st.last_sweep = now;
             let mut freed = Vec::new();
             st.cache.retain(|(uri, _), e| {
@@ -108,7 +111,13 @@ impl TextureCache {
     }
 
     fn total_bytes(&self) -> usize {
-        self.state.lock().unwrap().cache.values().map(|e| e.bytes).sum()
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .cache
+            .values()
+            .map(|e| e.bytes)
+            .sum()
     }
 }
 
@@ -129,11 +138,11 @@ fn base(uri: &str) -> &str {
 
 /// Advance the active clock and periodically evict unused GPU textures.
 pub fn tick(ctx: &Context) {
-    let Some(cache) = INSTALLED.get() else {
+    let Some(cache) = ctx.data(|d| d.get_temp::<Arc<TextureCache>>(egui::Id::unique(TextureCache::DATA_ID))) else {
         return;
     };
     let now = {
-        let mut st = cache.state.lock().unwrap();
+        let mut st = cache.state.lock().unwrap_or_else(|e| e.into_inner());
         let t = Instant::now();
         let dt = st
             .last_tick
@@ -169,7 +178,7 @@ impl TextureLoader for TextureCache {
         }
         let key = (uri.to_string(), options);
         {
-            let mut st = self.state.lock().unwrap();
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let clock = st.clock;
             if let Some(e) = st.cache.get_mut(&key) {
                 e.used = clock;
@@ -184,8 +193,18 @@ impl TextureLoader for TextureCache {
                 let size = image.source_size;
                 let bytes = image.pixels.len() * 4;
                 let handle = ctx.load_texture(uri, image, options);
+                if ctx.options(|o| o.reduce_texture_memory) {
+                    let loaders = ctx.loaders();
+                    loaders.include.forget(uri);
+                    for loader in loaders.bytes.lock().iter().rev() {
+                        loader.forget(uri);
+                    }
+                    for loader in loaders.image.lock().iter().rev() {
+                        loader.forget(uri);
+                    }
+                }
                 let texture = SizedTexture::new(handle.id(), size);
-                let mut st = self.state.lock().unwrap();
+                let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
                 let used = st.clock;
                 st.cache.insert(
                     key,
@@ -202,11 +221,19 @@ impl TextureLoader for TextureCache {
     }
 
     fn forget(&self, uri: &str) {
-        self.state.lock().unwrap().cache.retain(|(u, _), _| u != uri);
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .cache
+            .retain(|(u, _), _| u != uri);
     }
 
     fn forget_all(&self) {
-        self.state.lock().unwrap().cache.clear();
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .cache
+            .clear();
     }
 
     fn byte_size(&self) -> usize {
@@ -327,5 +354,23 @@ mod tests {
         let blur_bottom = format!("{sized}{}", ui::widgets::BLUR_BOTTOM_SUFFIX);
         assert_eq!(base(&blur), "https://x/a.jpg");
         assert_eq!(base(&blur_bottom), "https://x/a.jpg");
+    }
+
+    #[test]
+    fn separate_contexts_have_isolated_caches() {
+        let a = Context::default();
+        let b = Context::default();
+        TextureCache::install(&a);
+        TextureCache::install(&b);
+        let ca = a
+            .data(|d| d.get_temp::<Arc<TextureCache>>(egui::Id::unique(TextureCache::DATA_ID)))
+            .unwrap();
+        let cb = b
+            .data(|d| d.get_temp::<Arc<TextureCache>>(egui::Id::unique(TextureCache::DATA_ID)))
+            .unwrap();
+        assert!(!Arc::ptr_eq(&ca, &cb));
+        put(&ca, &a, "https://x/only-a.jpg", 4, 1.0);
+        assert_eq!(kept(&ca), ["https://x/only-a.jpg"]);
+        assert!(kept(&cb).is_empty());
     }
 }

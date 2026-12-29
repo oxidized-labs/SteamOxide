@@ -443,12 +443,15 @@ impl BytesLoader for ImageCache {
     }
 
     fn end_pass(&self, _pass: u64) {
-        let mut swept = self.swept.lock().unwrap();
+        let mut swept = self.swept.lock().unwrap_or_else(|e| e.into_inner());
         if swept.elapsed() < Duration::from_secs(5) {
             return;
         }
         *swept = std::time::Instant::now();
-        drop_unclaimed(&mut self.entries.lock().unwrap(), UNCLAIMED_FOR);
+        drop_unclaimed(
+            &mut self.entries.lock().unwrap_or_else(|e| e.into_inner()),
+            UNCLAIMED_FOR,
+        );
     }
 
     fn byte_size(&self) -> usize {

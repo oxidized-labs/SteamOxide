@@ -1998,10 +1998,13 @@ impl Library {
     }
 
     fn last_played(&self, e: &Entry) -> Option<u64> {
-        e.installed
+        let local = e.installed.and_then(|g| g.last_played).filter(|t| *t > 0);
+        let remote = self
+            .play_history
+            .get(&e.app_id)
             .and_then(|g| g.last_played)
-            .filter(|t| *t > 0)
-            .or_else(|| self.play_history.get(&e.app_id).and_then(|g| g.last_played))
+            .filter(|t| *t > 0);
+        local.into_iter().chain(remote).max()
     }
 
     fn minutes_played(&self, e: &Entry) -> Option<u64> {
@@ -5643,6 +5646,9 @@ impl Library {
 
     /// Compact single-column game list for `View -> Small Mode`.
     pub(crate) fn show_small_mode(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx) {
+        if let Some(text) = self.pending_copy.take() {
+            ui.ctx().copy_text(text);
+        }
         self.finish_uninstalls(ctx);
         self.downloading = ctx
             .state
@@ -10264,6 +10270,14 @@ mod library_qol_tests {
         assert_eq!(lib.last_played(&local), Some(100));
         assert_eq!(lib.minutes_played(&local), Some(0));
         assert_eq!(lib.minutes_played(&remote), Some(30));
+        // Newer account timestamp wins over an older local timestamp.
+        let mut older_local = game(7);
+        older_local.last_played = Some(50);
+        let older_entry = Entry {
+            installed: Some(&older_local),
+            ..local
+        };
+        assert_eq!(lib.last_played(&older_entry), Some(100));
         lib.adv.play.insert(2);
         assert!(lib.adv_match(&remote) && !lib.adv_match(&local));
 

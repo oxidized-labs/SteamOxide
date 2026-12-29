@@ -1849,7 +1849,9 @@ impl eframe::App for SteamApp {
                 self.bigpicture.system.mark_touchscreen();
             }
         }
-        scale_wheel(raw_input, speed);
+        if raw_input.viewport_id == egui::ViewportId::ROOT {
+            scale_wheel(raw_input, speed);
+        }
         // After the speed setting: autoscroll's speed follows the pointer.
         if self.bigpicture.active {
             self.autoscroll.stop();
