@@ -135,9 +135,12 @@ When two developers or multiple AI agent sessions work concurrently:
 
 ## Packaging and releases
 
-Linux packages (Arch `.pkg.tar.zst`, `.deb`, `.rpm`, AppImage, Flatpak, tarball,
-and `scripts/install.sh`) are built by [.github/workflows/release.yml](.github/workflows/release.yml)
-and [.github/workflows/build.yml](.github/workflows/build.yml).
+Follow the [release checklist](CONTRIBUTING.md#publish-a-new-version) to
+prepare and publish a version, including the first stable release.
+
+[Release](.github/workflows/release.yml) builds and publishes the Linux
+packages, tarball and installer. [Build](.github/workflows/build.yml)
+creates a preview tarball and checksum without publishing a release.
 
 Release builds run on Ubuntu 22.04 and assert that all Linux ELF artifacts stay
 at or below `GLIBC_2.35` so binaries run on Ubuntu 22.04, Mint 21, and Debian

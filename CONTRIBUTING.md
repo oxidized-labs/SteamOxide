@@ -19,10 +19,44 @@ Thanks for helping! A few things keep the project easy to work on.
 
 ## Releases (maintainers)
 
-Merging PRs doesn't publish anything by itself. A bot keeps an open
-"chore(main): release X.Y.Z" PR with the version bump and changelog.
-Merge it when you want to ship: the release is built and published, and
-installed copies of the app update themselves from it.
+### Publish a new version
+
+Release Please keeps a PR such as `chore(main): release 0.1.0` up to date
+as changes land on `main`. For routine `0.x` releases, the bot picks the
+version. Publishing is a separate manual step.
+
+1. Review the bot's PR. Check the version in `Cargo.toml`, the workspace
+   entries in `Cargo.lock`, the release manifest and the changelog.
+2. Merge the PR after checks pass. Confirm that `main` contains the version
+   and changes you want to ship. The workflow includes later merges too.
+3. Open [Actions → Release](https://github.com/oxidized-labs/SteamOxide/actions/workflows/release.yml)
+   and click **Run workflow**.
+4. Select `main` and leave **Test build** unchecked.
+5. Click **Run workflow** to start the build. The workflow creates the tag
+   and publishes the packages if the version has no tag yet.
+6. When the run finishes, verify the version, packages and checksums on
+   [Releases](https://github.com/oxidized-labs/SteamOxide/releases).
+
+**Test build** and runs outside `main` publish a public prerelease.
+For an unpublished preview, run [Actions → Build](https://github.com/oxidized-labs/SteamOxide/actions/workflows/build.yml).
+
+### Request 1.0.0
+
+When ready for the first stable release, include the following footer after
+a blank line in the commit message that lands on `main`. Keep it in the
+final message when squash merging.
+
+```text
+Release-As: 1.0.0
+```
+
+Once the bot proposes `1.0.0`, follow [Publish a new version](#publish-a-new-version).
+
+### First release baseline
+
+SteamOxide starts at `0.1.0`. The manifest uses `0.0.0` until the first release
+PR merges. Release Please collects changes after the inherited Aurora tag
+`v1.0.0-rc7` until the first SteamOxide release.
 
 ## Code
 
