@@ -104,7 +104,16 @@ pub(crate) fn register(e: &mut Engine, host: &Arc<Mutex<Host>>) {
         let mut h = h.lock().unwrap();
         let before = h.timers.len();
         h.timers.retain(|t| t.id != id);
-        h.timers.len() != before
+        let removed = h.timers.len() != before;
+        let pending = h.pending_timers.contains(&id);
+        if removed || pending {
+            if pending {
+                h.cancelled_timers.insert(id);
+            }
+            true
+        } else {
+            false
+        }
     });
 
     let h = host.clone();
@@ -178,5 +187,32 @@ mod tests {
         p.stop();
         assert!(p.timers(now() + 100).is_none(), "stopping clears timers");
         assert!(p.take_storage().is_none());
+    }
+
+    #[test]
+    fn cancelling_due_timer_during_callback_suppresses_it() {
+        let mut p = run(
+            r#"
+            fn on_load() {
+                let a = schedule_in(10);
+                let b = schedule_every(10);
+                storage_set("a", a);
+                storage_set("b", b);
+            }
+            fn on_timer(id) {
+                let fired = storage_get("fired") ?? "";
+                storage_set("fired", fired + id + ",");
+                if id == storage_get("a") {
+                    storage_set("cancelled", "" + cancel_timer(storage_get("b")));
+                }
+            }
+            "#,
+        );
+        let s = p.take_storage().unwrap();
+        let a = s["a"].clone();
+        p.timers(now() + 60);
+        let s = p.take_storage().unwrap();
+        assert_eq!(s["cancelled"], "true");
+        assert_eq!(s["fired"], format!("{a},"));
     }
 }

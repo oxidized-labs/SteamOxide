@@ -15,9 +15,9 @@
 //! - every API call is checked against the permissions the user approved;
 //! - CPU (operation count), recursion, string, array and map sizes are capped.
 //!
-//! The full list of functions, hooks, events, permissions and widgets is in
-//! [`docs/plugin-api.md`](../../../docs/plugin-api.md). Keep it up to date
-//! when adding to the API (and bump [`API_VERSION`]).
+//! The API is implemented across the sibling modules (`library`, `achievements`,
+//! `downloads`, `items`, `store`, `storage`, `timers`, `net`, `widgets`) and
+//! demonstrated in `examples/`. Bump [`API_VERSION`] when changing the API.
 
 use rhai::{AST, Array, Dynamic, Engine, EvalAltResult, ImmutableString, Map, Scope};
 use serde::{Deserialize, Serialize};
@@ -370,6 +370,21 @@ pub struct MenuItem {
 }
 
 const MAX_OUTBOX: usize = 32;
+const MAX_MANIFEST_BYTES: u64 = 256 * 1024;
+const MAX_SCRIPT_BYTES: u64 = 512 * 1024;
+
+fn read_bounded_string(path: &Path, max_bytes: u64, label: &str) -> Result<String, Error> {
+    use std::io::Read;
+    let file = std::fs::File::open(path).map_err(|e| Error::Io(path.to_path_buf(), e))?;
+    let mut buf = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|e| Error::Io(path.to_path_buf(), e))?;
+    if buf.len() as u64 > max_bytes {
+        return Err(Error::Manifest(format!("{label} exceeds {max_bytes} bytes")));
+    }
+    String::from_utf8(buf).map_err(|e| Error::Manifest(format!("{label} is not valid UTF-8: {e}")))
+}
 
 #[derive(Default)]
 struct Host {
@@ -390,6 +405,8 @@ struct Host {
     store_limit_logged: bool,
     timers: Vec<timers::Timer>,
     next_timer: u64,
+    pending_timers: HashSet<u64>,
+    cancelled_timers: HashSet<u64>,
     /// Web requests waiting for an answer.
     in_flight: HashSet<u64>,
     /// About this plugin, for `plugin_info()`.
@@ -426,10 +443,8 @@ impl Host {
         self.outbox.push(r);
         Ok(())
     }
-    /// Ask the host to load data. Never fails: a request that's already
-    /// queued isn't repeated, and past the outbox limit it's simply asked
-    /// again on a later call.
-    fn push_load(&mut self, r: Request) {
+    /// Ask the host to load data. Returns `false` if the outbox is full.
+    fn push_load(&mut self, r: Request) -> bool {
         let merge = |q: &mut Request| -> bool {
             match (q, &r) {
                 (Request::Prices(a, queued), Request::Prices(b, names)) if a == b => {
@@ -456,11 +471,13 @@ impl Host {
             }
         };
         if self.outbox.iter_mut().any(merge) {
-            return;
+            return true;
         }
         if self.outbox.len() < MAX_OUTBOX {
             self.outbox.push(r);
+            return true;
         }
+        false
     }
     fn log(&mut self, s: String) {
         self.logs.push_back(s);
@@ -531,7 +548,7 @@ fn resolve_main_path(dir: &Path, main: &str) -> Result<(PathBuf, PathBuf), Error
 impl Plugin {
     pub fn load(dir: &Path) -> Result<Plugin, Error> {
         let manifest_path = dir.join("plugin.toml");
-        let text = std::fs::read_to_string(&manifest_path).map_err(|e| Error::Io(manifest_path.clone(), e))?;
+        let text = read_bounded_string(&manifest_path, MAX_MANIFEST_BYTES, "plugin.toml")?;
         let raw: RawManifest = toml::from_str(&text).map_err(|e| Error::Manifest(e.to_string()))?;
         if raw.id.is_empty() || !raw.id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
             return Err(Error::Manifest("id must be letters, digits, '-' or '_'".into()));
@@ -579,10 +596,10 @@ impl Plugin {
                 return;
             }
         };
-        let src = match std::fs::read_to_string(&path) {
+        let src = match read_bounded_string(&path, MAX_SCRIPT_BYTES, "plugin script") {
             Ok(s) => s,
             Err(e) => {
-                self.error = Some(format!("{}: {e}", path.display()));
+                self.error = Some(e.to_string());
                 return;
             }
         };
@@ -635,9 +652,12 @@ impl Plugin {
         }
         self.running = false;
         self.ast = None;
+        self.last_tick = 0;
         let mut h = self.host.lock().unwrap();
         h.granted.clear();
         h.timers.clear();
+        h.pending_timers.clear();
+        h.cancelled_timers.clear();
         h.in_flight.clear();
     }
 
@@ -651,11 +671,27 @@ impl Plugin {
         if !self.running {
             return None;
         }
-        let due = self.host.lock().unwrap().due_timers(now);
+        let due = {
+            let mut h = self.host.lock().unwrap();
+            let due = h.due_timers(now);
+            h.cancelled_timers.clear();
+            h.pending_timers = due.iter().copied().collect();
+            due
+        };
         for id in due {
-            self.call("on_timer", (id.to_string(),));
+            let skip = {
+                let mut h = self.host.lock().unwrap();
+                h.pending_timers.remove(&id);
+                h.cancelled_timers.remove(&id)
+            };
+            if !skip {
+                self.call("on_timer", (id.to_string(),));
+            }
         }
-        self.host.lock().unwrap().next_timer_due()
+        let mut h = self.host.lock().unwrap();
+        h.pending_timers.clear();
+        h.cancelled_timers.clear();
+        h.next_timer_due()
     }
 
     /// How many parameters a hook takes, if the script defines it.
@@ -846,10 +882,16 @@ impl Plugin {
 
     /// Items for a friend's right-click menu.
     pub fn friend_menu(&mut self, steam_id: u64) -> Vec<MenuItem> {
+        if !self.host.lock().unwrap().granted.contains(&Permission::FriendsRead) {
+            return Vec::new();
+        }
         self.call("friend_menu", (steam_id.to_string(),)).map(menu_items).unwrap_or_default()
     }
 
     pub fn friend_menu_click(&mut self, id: &str, steam_id: u64) {
+        if !self.host.lock().unwrap().granted.contains(&Permission::FriendsRead) {
+            return;
+        }
         self.call("on_friend_menu", (ImmutableString::from(id), steam_id.to_string()));
     }
 
@@ -1217,10 +1259,13 @@ fn sandboxed_engine(host: Arc<Mutex<Host>>) -> Engine {
         let mut h = h.lock().unwrap();
         h.need(Permission::Network)?;
         let Ok(id) = id.parse::<u64>() else { return Ok(false) };
-        if !h.in_flight.remove(&id) {
+        if !h.in_flight.contains(&id) {
             return Ok(false);
         }
-        h.push_load(Request::HttpCancel(id));
+        if !h.push_load(Request::HttpCancel(id)) {
+            return Ok(false);
+        }
+        h.in_flight.remove(&id);
         Ok(true)
     });
 
@@ -1495,7 +1540,7 @@ mod tests {
     #[test]
     fn answers_ticks_hooks_and_json() {
         let mut p = plugin(
-            "id = \"h\"\nname = \"H\"\npermissions = [\"storage\"]\ntick = 30\n",
+            "id = \"h\"\nname = \"H\"\npermissions = [\"storage\", \"friends.read\"]\ntick = 30\n",
             r#"
             fn on_http(id, status, body) { storage_set("got", id + " " + status + " " + json_parse(body).name); }
             fn on_tick() { storage_set("ticks", "1"); }
@@ -1506,7 +1551,7 @@ mod tests {
             fn json_round() { json_string(#{a: [1, true, ()]}) }
             "#,
         );
-        p.start(&BTreeSet::from([Permission::Storage]), Default::default());
+        p.start(&BTreeSet::from([Permission::Storage, Permission::FriendsRead]), Default::default());
         assert!(p.error.is_none(), "{:?}", p.error);
         p.host.lock().unwrap().in_flight.insert(7);
         p.http_done(7, 200, r#"{"name":"Ferris"}"#.into(), Vec::new());
@@ -1839,5 +1884,35 @@ name = \"T\"
         p.slider("level", 7.0);
         let s = p.take_storage().unwrap();
         assert_eq!((s["count"].as_str(), s["level"].as_str()), ("1", "7"));
+    }
+
+    #[test]
+    fn oversized_manifest_and_script_are_rejected() {
+        let dir = std::env::temp_dir().join(format!("steamoxide-plugin-size-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("plugin.toml"), "x".repeat(MAX_MANIFEST_BYTES as usize + 1)).unwrap();
+        assert!(Plugin::load(&dir).is_err());
+
+        std::fs::write(dir.join("plugin.toml"), "id = \"big\"\nname = \"Big\"\n").unwrap();
+        std::fs::write(dir.join("main.rhai"), " ".repeat(MAX_SCRIPT_BYTES as usize + 1)).unwrap();
+        let mut p = Plugin::load(&dir).unwrap();
+        p.start(&BTreeSet::new(), BTreeMap::new());
+        assert!(!p.is_running());
+        assert!(p.error.as_deref().is_some_and(|e| e.contains("exceeds")), "{:?}", p.error);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn friend_hooks_require_friends_read() {
+        let script = r#"
+            fn friend_menu(id) { storage_set("seen", id); [#{id: "hi", text: "Hi"}] }
+            fn on_friend_menu(action, id) { storage_set("clicked", id); }
+        "#;
+        let mut p = plugin("id = \"fhook\"\nname = \"F\"\npermissions = [\"storage\"]\n", script);
+        p.start(&BTreeSet::from([Permission::Storage]), BTreeMap::new());
+        assert!(p.friend_menu(76561197960265728).is_empty());
+        p.friend_menu_click("hi", 76561197960265728);
+        assert!(p.take_storage().is_none());
     }
 }

@@ -212,7 +212,11 @@ fn widget_bounded(d: Dynamic, depth: usize, budget: &mut usize) -> Option<Widget
         "slider" => {
             let min = num("min").unwrap_or(0.0);
             let max = num("max").unwrap_or(100.0).max(min);
-            let step = num("step").unwrap_or((max - min) / 100.0).max((max - min) / 1000.0).max(f64::EPSILON);
+            let span = max - min;
+            if !span.is_finite() {
+                return None;
+            }
+            let step = num("step").unwrap_or(span / 100.0).max(span / 1000.0).max(f64::EPSILON);
             Widget::Slider { id: s("id"), label: s("label"), min, max, step, value: num("value").unwrap_or(min).clamp(min, max) }
         }
         "tabs" => {
@@ -314,5 +318,7 @@ mod tests {
         assert_eq!(count(&many), MAX_WIDGETS);
         let points = page("let v = []; for i in 0..900 { v.push(i); } [#{type: \"sparkline\", values: v}]");
         assert!(matches!(&points[0], Widget::Sparkline(v) if v.len() == 500));
+        let bad_slider = page("[#{type: \"slider\", id: \"s\", min: -1e308, max: 1e308}]");
+        assert!(bad_slider.is_empty(), "non-finite slider span must be rejected");
     }
 }

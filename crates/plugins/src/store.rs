@@ -131,9 +131,10 @@ impl Host {
             }
             return;
         }
-        self.store_limit_logged = false;
-        self.store_asked.insert(key, now);
-        self.push_load(r);
+        if self.push_load(r) {
+            self.store_limit_logged = false;
+            self.store_asked.insert(key, now);
+        }
     }
 
     /// A store page: `Some(Ok)` once loaded, `Some(Err)` if it failed, `None`

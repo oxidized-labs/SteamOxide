@@ -21,7 +21,10 @@ impl Host {
 
     /// Save a value, within the limits.
     pub(crate) fn store(&mut self, key: &str, value: String) -> Result<(), Box<EvalAltResult>> {
-        let key: String = key.chars().take(100).collect();
+        if key.chars().count() > 100 {
+            return Err("storage key is too long (max 100 characters)".into());
+        }
+        let key = key.to_string();
         if self.storage.len() >= MAX_KEYS && !self.storage.contains_key(&key) {
             return Err(format!("storage is limited to {MAX_KEYS} keys").into());
         }
@@ -150,5 +153,9 @@ mod tests {
         let mut q = plugin("id = \"sto2\"\nname = \"S\"\n", "fn on_load() { storage_keys(); }");
         q.start(&BTreeSet::new(), BTreeMap::new());
         assert!(q.error.as_deref().is_some_and(|e| e.contains("'storage'")), "{:?}", q.error);
+
+        let long_key = "k".repeat(101);
+        let r = run(&format!("fn on_load() {{ storage_set_json(\"{long_key}\", 1); }}"), BTreeMap::new());
+        assert!(r.error.as_deref().is_some_and(|e| e.contains("too long")), "{:?}", r.error);
     }
 }

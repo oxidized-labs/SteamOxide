@@ -15,9 +15,27 @@ use ui::widgets::EditMenu;
 use ui::{Theme, icons, widgets as w};
 
 /// A web request's answer, waiting to go back to its plugin:
-/// (plugin id, request id, HTTP status or 0, body or error).
-/// (plugin id, request id, HTTP status or 0, body or error, headers).
-type HttpResult = (String, u64, u16, String, Vec<(String, String)>);
+/// (reload generation, plugin id, request id, HTTP status or 0, body or error, headers).
+type HttpResult = (u64, String, u64, u16, String, Vec<(String, String)>);
+
+/// Parse and validate a plugin HTTP URL after normalization so shorthand IP
+/// forms like `127.1` cannot bypass the DNS resolver into local networks.
+fn validate_fetch_url(raw: &str) -> Result<reqwest::Url, String> {
+    let url = reqwest::Url::parse(raw).map_err(|e| format!("invalid url: {e}"))?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err("only http and https URLs are allowed".into());
+    }
+    let Some(host) = url.host_str() else {
+        return Err("url has no host".into());
+    };
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    if let Ok(ip) = bare.parse::<std::net::IpAddr>()
+        && plugins::blocked_ip(ip)
+    {
+        return Err(format!("'{ip}' is on your own computer or network"));
+    }
+    Ok(url)
+}
 
 /// Looks names up like the system does, but refuses answers on your own
 /// computer or local network, so a plugin's host can't point there.
@@ -64,8 +82,8 @@ pub struct Plugins {
     snapshot: Option<(std::time::Instant, Snapshot)>,
     /// Text fields on plugin pages: (plugin, field) -> what's typed.
     inputs: HashMap<(String, String), String>,
-    /// Prices plugins asked for: already asked, and games searched in bulk.
-    prices: Mutex<(std::collections::HashSet<(AppId, String)>, std::collections::HashSet<AppId>)>,
+    /// Incremented on each reload so late HTTP replies from old instances are dropped.
+    generation: u64,
     /// Data loads asked for on plugins' behalf, and when (each at most every
     /// few minutes: pages ask on every frame while it loads).
     asked: Mutex<HashMap<String, std::time::Instant>>,
@@ -109,6 +127,8 @@ fn fresh(at: &std::time::Instant, ok: bool, ttl: u64) -> bool {
 /// Store pages and searches plugins asked for (public store data, no login).
 #[derive(Default)]
 struct StoreCache {
+    /// Active `(country, language)` that cached entries belong to.
+    locale: (String, String),
     details: HashMap<AppId, (std::time::Instant, Result<plugins::StoreApp, String>)>,
     searches: HashMap<String, (std::time::Instant, Result<Vec<plugins::StoreHit>, String>)>,
     /// Lookups on their way ("app:440", "search:portal").
@@ -247,7 +267,7 @@ impl Plugins {
             next_tick: HashMap::new(),
             snapshot: None,
             inputs: HashMap::new(),
-            prices: Default::default(),
+            generation: 0,
             asked: Default::default(),
             achievement_watch: Default::default(),
             download_watch: Default::default(),
@@ -261,7 +281,13 @@ impl Plugins {
 
     /// Wake up for the next `on_tick` or timer (the app doesn't redraw when idle).
     fn wake_for_timers(&self, now: u64) {
-        let next = self.next_tick.values().copied().chain(self.list.iter().filter_map(|p| p.next_timer())).min();
+        let next = self
+            .next_tick
+            .iter()
+            .filter(|(id, _)| self.list.iter().any(|p| p.manifest.id == **id && p.is_running()))
+            .map(|(_, &t)| t)
+            .chain(self.list.iter().filter_map(|p| p.next_timer()))
+            .min();
         if let Some(next) = next {
             self.egui.request_repaint_after(std::time::Duration::from_secs(next.saturating_sub(now).max(1)));
         }
@@ -269,6 +295,18 @@ impl Plugins {
 
     /// Stop a plugin: `on_unload` runs and what it saved is kept.
     fn stop_plugin(&mut self, idx: usize) {
+        let id = self.list[idx].manifest.id.clone();
+        self.next_tick.remove(&id);
+        let mut tasks = self.requests.lock().unwrap();
+        tasks.retain(|(pid, _), handle| {
+            if pid == &id {
+                handle.abort();
+                false
+            } else {
+                true
+            }
+        });
+        drop(tasks);
         let p = &mut self.list[idx];
         if p.is_running() {
             p.stop();
@@ -287,7 +325,11 @@ impl Plugins {
         let mut asked = self.asked.lock().unwrap();
         let now = std::time::Instant::now();
         asked.retain(|_, t| now.duration_since(*t) < std::time::Duration::from_secs(300));
-        asked.insert(key, now).is_none()
+        if asked.contains_key(&key) {
+            return false;
+        }
+        asked.insert(key, now);
+        true
     }
 
     fn ensure_loaded(&mut self) {
@@ -295,11 +337,13 @@ impl Plugins {
             return;
         }
         self.loaded = true;
+        self.generation = self.generation.wrapping_add(1);
         let _ = std::fs::create_dir_all(&self.dir);
         plugins::install_examples(&self.dir);
         for i in 0..self.list.len() {
             self.stop_plugin(i);
         }
+        self.next_tick.clear();
         self.list.clear();
         self.broken.clear();
         for r in plugins::discover(&self.dir) {
@@ -390,11 +434,10 @@ impl Plugins {
                     }
                 }
                 Request::Prices(app_id, names) => {
-                    let mut asked = self.prices.lock().unwrap();
                     let currency = super::inventory::wallet_currency(ctx);
                     let country = ctx.state.country.clone();
                     for hash_name in names {
-                        if asked.0.insert((app_id, hash_name.clone())) {
+                        if self.ask_once(format!("price:{app_id}:{hash_name}")) {
                             ctx.send(Command::MarketPrice { app_id, hash_name, currency, country: country.clone(), full: false });
                         }
                     }
@@ -451,8 +494,17 @@ impl Plugins {
     /// Load a store page or search in the background (once, while it's
     /// not cached); plugins get an event when it arrives.
     fn store_lookup(&self, ctx: &Ctx, key: String, what: StoreLookup) {
+        let country = ctx.state.country.to_lowercase();
+        let country = if country.is_empty() { "us".to_string() } else { country };
+        let language = i18n::language().steam_name().to_string();
+        let locale = (country.clone(), language.clone());
         {
             let mut c = self.store_cache.lock().unwrap();
+            if c.locale != locale {
+                c.locale = locale.clone();
+                c.details.clear();
+                c.searches.clear();
+            }
             let cached = match &what {
                 StoreLookup::Details(id) => c.details.get(id).is_some_and(|(at, r)| fresh(at, r.is_ok(), STORE_PAGE_TTL)),
                 StoreLookup::Search(t) => c.searches.get(t).is_some_and(|(at, r)| fresh(at, r.is_ok(), STORE_SEARCH_TTL)),
@@ -461,9 +513,6 @@ impl Plugins {
                 return;
             }
         }
-        let country = ctx.state.country.to_lowercase();
-        let country = if country.is_empty() { "us".to_string() } else { country };
-        let language = i18n::language().steam_name().to_string();
         let (cache, egui) = (self.store_cache.clone(), self.egui.clone());
         self.rt.spawn(async move {
             let api = store::StoreClient::new(&country, &language);
@@ -472,9 +521,11 @@ impl Plugins {
                 StoreLookup::Details(id) => {
                     let r = api.details(id).await.map(store_app).map_err(|e| e.to_string());
                     let mut c = cache.lock().unwrap();
-                    c.details.insert(id, (now, r));
-                    StoreCache::trim(&mut c.details, STORE_PAGES);
-                    c.arrived.push(HostEvent::AppDetailsLoaded { app_id: id });
+                    if c.locale == locale {
+                        c.details.insert(id, (now, r));
+                        StoreCache::trim(&mut c.details, STORE_PAGES);
+                        c.arrived.push(HostEvent::AppDetailsLoaded { app_id: id });
+                    }
                     c.loading.remove(&key);
                 }
                 StoreLookup::Search(term) => {
@@ -484,9 +535,11 @@ impl Plugins {
                         .map(|items| items.into_iter().take(50).map(|i| plugins::StoreHit { app_id: i.app_id, name: i.name, header: i.header, price: store_price(&i.price, None) }).collect())
                         .map_err(|e| e.to_string());
                     let mut c = cache.lock().unwrap();
-                    c.searches.insert(term.clone(), (now, r));
-                    StoreCache::trim(&mut c.searches, STORE_SEARCHES);
-                    c.arrived.push(HostEvent::StoreSearchLoaded { term });
+                    if c.locale == locale {
+                        c.searches.insert(term.clone(), (now, r));
+                        StoreCache::trim(&mut c.searches, STORE_SEARCHES);
+                        c.arrived.push(HostEvent::StoreSearchLoaded { term });
+                    }
                     c.loading.remove(&key);
                 }
             }
@@ -496,14 +549,24 @@ impl Plugins {
 
     /// Run a plugin's web request in the background; the answer is handed
     /// back on a later frame (`tick`).
+    // Matches the Request::Http payload fields directly without a single-use wrapper struct.
     #[allow(clippy::too_many_arguments)]
     fn fetch(&self, plugin: String, id: u64, method: String, url: String, body: String, headers: Vec<(String, String)>, timeout: u64) {
+        let generation = self.generation;
+        let parsed = match validate_fetch_url(&url) {
+            Ok(u) => u,
+            Err(e) => {
+                self.replies.lock().unwrap().push((generation, plugin, id, 0, e, Vec::new()));
+                self.egui.request_repaint();
+                return;
+            }
+        };
         let (http, replies, egui, requests) = (self.http.clone(), self.replies.clone(), self.egui.clone(), self.requests.clone());
         let key = (plugin.clone(), id);
         let mut tasks = self.requests.lock().unwrap();
         let task = self.rt.spawn(async move {
             let method = reqwest::Method::from_bytes(method.as_bytes()).unwrap_or(reqwest::Method::GET);
-            let mut req = http.request(method, &url).timeout(std::time::Duration::from_secs(timeout.clamp(1, plugins::MAX_TIMEOUT)));
+            let mut req = http.request(method, parsed).timeout(std::time::Duration::from_secs(timeout.clamp(1, plugins::MAX_TIMEOUT)));
             for (k, v) in headers {
                 req = req.header(k, v);
             }
@@ -521,19 +584,33 @@ impl Plugins {
                         .map(|(k, v)| (k.as_str().to_string(), String::from_utf8_lossy(v.as_bytes()).chars().take(1024).collect()))
                         .collect();
                     let mut buf = Vec::new();
-                    while let Ok(Some(chunk)) = resp.chunk().await {
-                        buf.extend_from_slice(&chunk);
-                        if buf.len() >= MAX_BODY {
-                            buf.truncate(MAX_BODY);
-                            break;
+                    let mut read_err = None;
+                    loop {
+                        match resp.chunk().await {
+                            Ok(Some(chunk)) => {
+                                buf.extend_from_slice(&chunk);
+                                if buf.len() >= MAX_BODY {
+                                    buf.truncate(MAX_BODY);
+                                    break;
+                                }
+                            }
+                            Ok(None) => break,
+                            Err(e) => {
+                                read_err = Some(e.to_string());
+                                break;
+                            }
                         }
                     }
-                    (status, String::from_utf8_lossy(&buf).into_owned(), headers)
+                    if let Some(e) = read_err {
+                        (0, e, Vec::new())
+                    } else {
+                        (status, String::from_utf8_lossy(&buf).into_owned(), headers)
+                    }
                 }
                 Err(e) => (0, e.to_string(), Vec::new()),
             };
             requests.lock().unwrap().remove(&(plugin.clone(), id));
-            replies.lock().unwrap().push((plugin, id, status, text, headers));
+            replies.lock().unwrap().push((generation, plugin, id, status, text, headers));
             egui.request_repaint();
         });
         tasks.insert(key, task.abort_handle());
@@ -788,6 +865,8 @@ impl Extension for Plugins {
         if host_events.is_empty() || !self.list.iter().any(|p| p.is_running()) {
             return;
         }
+        // State already changed before on_event ran; rebuild snapshot so callbacks see it.
+        self.snapshot = None;
         let snap = self.snapshot(ctx);
         for p in self.list.iter_mut().filter(|p| p.is_running()) {
             p.set_snapshot(snap.clone());
@@ -860,12 +939,22 @@ impl Extension for Plugins {
                 }
             }
         }
+        // Drain requests queued during on_load even when no reply or tick is due.
+        for i in 0..self.list.len() {
+            if self.list[i].is_running() {
+                self.handle(i, ctx);
+            }
+        }
         if replies.is_empty() && due.is_empty() {
             self.wake_for_timers(now);
             return;
         }
         let snap = self.snapshot(ctx);
-        for (plugin, id, status, body, headers) in replies {
+        let generation = self.generation;
+        for (reply_gen, plugin, id, status, body, headers) in replies {
+            if reply_gen != generation {
+                continue;
+            }
             if let Some(i) = self.list.iter().position(|p| p.manifest.id == plugin && p.is_running()) {
                 self.list[i].set_snapshot(snap.clone());
                 self.list[i].http_done(id, status, body, headers);
@@ -1195,7 +1284,7 @@ pub(crate) fn paint_chart(p: &egui::Painter, rect: egui::Rect, kind: plugins::Ch
         return;
     }
     let lo = values.iter().copied().fold(f64::INFINITY, f64::min).min(0.0);
-    let hi = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let hi = values.iter().copied().fold(f64::NEG_INFINITY, f64::max).max(0.0);
     let span = if hi - lo > 0.0 { hi - lo } else { 1.0 };
     let y = |v: f64| rect.bottom() - ((v - lo) / span) as f32 * rect.height();
     p.hline(rect.x_range(), y(0.0), egui::Stroke::new(1.0, guide));
@@ -1533,7 +1622,7 @@ fn render(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, widgets: &[Widget], r: &mut Ren
 #[cfg(test)]
 mod tests {
     /// The Wishlist Sales example against Steam's real store (needs the
-    /// internet): `cargo test -p steam-rs wishlist_sales_live -- --ignored`.
+    /// internet): `cargo test -p steamoxide wishlist_sales_live -- --ignored`.
     #[test]
     #[ignore]
     fn wishlist_sales_live() {
@@ -1560,7 +1649,7 @@ mod tests {
             })
             .expect("an answer");
         assert_eq!(reply.2, 200, "{}", reply.3);
-        p.http_done(reply.1, reply.2, reply.3, reply.4);
+        p.http_done(reply.2, reply.3, reply.4, reply.5);
         assert!(p.error.is_none(), "{:?}", p.error);
         let saved = p.take_storage().unwrap();
         assert!(saved.contains_key("checked") && saved.contains_key("sales"), "{saved:?}");
@@ -1668,5 +1757,19 @@ mod tests {
         assert!(!host.enabled.contains_key("escalate"));
         assert_eq!(host.consent.as_deref(), Some("escalate"));
         let _ = std::fs::remove_dir_all(host.dir.parent().unwrap());
+    }
+
+    #[test]
+    fn validate_fetch_url_blocks_shorthand_and_mapped_local_ips() {
+        for bad in [
+            "https://127.1/",
+            "https://0x7f000001/",
+            "https://2130706433/",
+            "https://[::ffff:127.0.0.1]/",
+            "file:///etc/passwd",
+        ] {
+            assert!(super::validate_fetch_url(bad).is_err(), "expected reject for {bad}");
+        }
+        assert!(super::validate_fetch_url("https://api.example.com/data").is_ok());
     }
 }

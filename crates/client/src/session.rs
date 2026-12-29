@@ -1979,9 +1979,12 @@ async fn online(
                 Some(Command::IdleStart { app_ids, duration, pause_on_launch }) => {
                     if st.link != Link::Online {
                         sink(Event::Error("Farming needs a connection to Steam".into()));
+                    } else if !st.official.is_empty() {
+                        sink(Event::Error("Can't idle while a game is running through Steam".into()));
                     } else if app_ids.is_empty() {
                         st.stop_idle(false, sink);
                     } else {
+                        // shortcut: duration timer is not wired in the session loop yet; plugins pass None.
                         let mut farm = IdleFarm { duration, pause_on_launch, ..Default::default() };
                         farm.start(app_ids);
                         st.idle = farm;
@@ -4195,18 +4198,15 @@ impl Online {
                 },
             )
             .await;
-        let result = match schema {
-            Err(e) => Err(e.to_string()),
-            Ok(schema) => {
+        let result = match (schema, mine) {
+            (Err(e), _) | (_, Err(e)) => Err(e.to_string()),
+            (Ok(schema), Ok(mine)) => {
                 let unlocked: HashMap<u32, u64> = mine
-                    .map(|m| {
-                        m.achievements
-                            .iter()
-                            .filter(|a| a.unlocked())
-                            .map(|a| (a.internal_key(), a.unlock_time() as u64))
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                    .achievements
+                    .iter()
+                    .filter(|a| a.unlocked())
+                    .map(|a| (a.internal_key(), a.unlock_time() as u64))
+                    .collect();
                 let image = |file: &str| {
                     if file.is_empty() {
                         String::new()
@@ -4275,6 +4275,13 @@ impl Online {
                     }
                 }
             };
+            if ach.bit >= 32 {
+                sink(Event::Error(format!(
+                    "Invalid achievement bit {} for '{name}' on app {app_id}",
+                    ach.bit
+                )));
+                return;
+            }
             if unlocked {
                 entry.1 |= 1u32 << ach.bit;
             } else {
@@ -4531,6 +4538,8 @@ impl Online {
         let stop_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         match mode {
             crate::LaunchMode::OfficialSteam { .. } => {
+                // Stop idling before handing play state to the official client.
+                self.stop_idle(false, sink);
                 // The official client runs it; we only follow along. No
                 // GamesPlayed from us (Steam sends its own) and no cloud sync.
                 self.running.insert(app_id, 0);
@@ -4553,6 +4562,9 @@ impl Online {
                 return Ok(());
             }
             crate::LaunchMode::HeadlessHost { steam_drm } => {
+                let app = app.clone();
+                // Stop idling before the headless host opens a second CM session.
+                self.stop_idle(false, sink);
                 // The user's own Steam engine, headless, signs in on a second
                 // CM session and reports ClientGamesPlayed itself once the game
                 // connects via Steamworks. Do NOT call games_played() on
@@ -4560,7 +4572,6 @@ impl Online {
                 // gaming and will kick SteamOxide with EResult::LoggedInElsewhere
                 // ("Logged in from another location") as soon as the game
                 // initializes Steamworks (#139). It needs the live refresh token.
-                let app = app.clone();
                 let (account, token, me, persona) = (
                     self.account.clone(),
                     self.refresh_token.clone(),
@@ -5704,6 +5715,10 @@ impl Online {
 
     /// Return the launched game plus idle-farmed games (unless paused).
     fn played_ids(&self) -> Vec<AppId> {
+        // Never send ClientGamesPlayed while OfficialSteam/HeadlessHost owns the session.
+        if !self.official.is_empty() {
+            return Vec::new();
+        }
         let mut ids = Vec::new();
         if let Some(app) = self.playing {
             ids.push(app);
@@ -5745,7 +5760,9 @@ impl Online {
             return;
         }
         self.idle = IdleFarm::default();
-        let _ = self.send_played();
+        if self.official.is_empty() {
+            let _ = self.send_played();
+        }
         sink(Event::Idle(crate::IdleStatus {
             timed_out,
             ..Default::default()

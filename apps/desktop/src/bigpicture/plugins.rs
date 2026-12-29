@@ -78,12 +78,26 @@ fn route(bp: &mut BigPicture, f: &mut Frame, from: usize) {
 }
 
 fn open_target(bp: &mut BigPicture, f: &Frame, page: &str, arg: Option<String>) {
-    let id: Option<AppId> = arg.as_deref().and_then(|a| a.parse().ok());
-    match (page, id) {
-        ("store", Some(id)) => bp.open(Page::StoreApp(id), f.now),
+    let parse_id = |s: &str| s.parse::<AppId>().ok();
+    match (page, arg.as_deref()) {
         ("store", None) => bp.switch_tab(Tab::Store, f.now, true),
-        ("library", Some(id)) => bp.open(Page::Game(id), f.now),
+        ("store", Some(a)) => {
+            if let Some(id) = a.strip_prefix("app:").and_then(parse_id).or_else(|| parse_id(a)) {
+                bp.open(Page::StoreApp(id), f.now);
+            } else {
+                bp.open(Page::Embedded(page.to_string(), arg), f.now);
+            }
+        }
         ("library", None) => bp.switch_tab(Tab::Library, f.now, true),
+        ("library", Some(a)) => {
+            if let Some(id) = a.strip_prefix("install:").and_then(parse_id) {
+                bp.open(Page::Install(id), f.now);
+            } else if let Some(id) = parse_id(a) {
+                bp.open(Page::Game(id), f.now);
+            } else {
+                bp.open(Page::Embedded(page.to_string(), arg), f.now);
+            }
+        }
         ("downloads", _) => bp.switch_tab(Tab::Downloads, f.now, true),
         ("settings", _) => bp.open(Page::Settings, f.now),
         (p, _) if p.starts_with("plugin:") => {
@@ -441,11 +455,17 @@ impl Draw<'_, '_> {
             }
             Widget::Tabs { id, items, value } => {
                 let mut cx = x;
+                let mut cy = y;
                 let h = 62.0 * s;
+                let right = x + width;
                 for (v, label) in items {
                     let fid = self.id("tab", &format!("{id}/{v}"));
-                    let wd = paint::text_width(&p, label, w::font_bold(22.0 * s)) + 48.0 * s;
-                    let r = Rect::from_min_size(pos2(cx, y), vec2(wd, h));
+                    let wd = (paint::text_width(&p, label, w::font_bold(22.0 * s)) + 48.0 * s).min(width);
+                    if cx > x && cx + wd > right {
+                        cx = x;
+                        cy += h + 12.0 * s;
+                    }
+                    let r = Rect::from_min_size(pos2(cx, cy), vec2(wd, h));
                     cx += wd + 12.0 * s;
                     let hit = self.bp.focus.item(self.ui, fid, r, self.ui.clip_rect(), Place::Page);
                     let on = v == value;
@@ -459,7 +479,7 @@ impl Draw<'_, '_> {
                         self.events.push(PageEvent::Select(id.clone(), v.clone()));
                     }
                 }
-                h
+                (cy - y) + h
             }
             Widget::Link { text, page, arg } => {
                 let fid = self.id("link", &format!("{page}/{}", arg.clone().unwrap_or_default()));
@@ -735,28 +755,31 @@ pub fn text_page(bp: &mut BigPicture, ui: &mut Ui, f: &mut Frame, top: f32, plug
 /// height (0 without any).
 pub fn game_buttons(bp: &mut BigPicture, ui: &Ui, f: &mut Frame, x: f32, y: f32, app_id: AppId) -> f32 {
     let items = with_plugins(f.app, f.actions, |p, cx| p.game_items(app_id, cx)).unwrap_or_default();
-    let clicked = item_row(bp, ui, f, x, y, &items, "game");
+    let (clicked, height) = item_row(bp, ui, f, x, y, &items, "game");
     if let Some(item) = clicked {
         let start = f.actions.len();
         with_plugins(f.app, f.actions, |p, cx| p.game_item_clicked(&item.plugin, &item.id, app_id, cx));
         route(bp, f, start);
     }
-    if items.is_empty() { 0.0 } else { 72.0 * f.s }
+    height
 }
 
 /// Plugin items for a friend (their right-click menu in the normal window).
 pub fn friend_buttons(bp: &mut BigPicture, ui: &Ui, f: &mut Frame, x: f32, y: f32, steam_id: SteamId) -> f32 {
     let items = with_plugins(f.app, f.actions, |p, cx| p.friend_items(steam_id, cx)).unwrap_or_default();
-    let clicked = item_row(bp, ui, f, x, y, &items, "friend");
+    let (clicked, height) = item_row(bp, ui, f, x, y, &items, "friend");
     if let Some(item) = clicked {
         let start = f.actions.len();
         with_plugins(f.app, f.actions, |p, cx| p.friend_item_clicked(&item.plugin, &item.id, steam_id, cx));
         route(bp, f, start);
     }
-    if items.is_empty() { 0.0 } else { 72.0 * f.s }
+    height
 }
 
-fn item_row<'a>(bp: &mut BigPicture, ui: &Ui, f: &Frame, x: f32, y: f32, items: &'a [PluginItem], salt: &str) -> Option<&'a PluginItem> {
+fn item_row<'a>(bp: &mut BigPicture, ui: &Ui, f: &Frame, x: f32, y: f32, items: &'a [PluginItem], salt: &str) -> (Option<&'a PluginItem>, f32) {
+    if items.is_empty() {
+        return (None, 0.0);
+    }
     let s = f.s;
     let mut cx = x;
     let mut out = None;
@@ -778,5 +801,5 @@ fn item_row<'a>(bp: &mut BigPicture, ui: &Ui, f: &Frame, x: f32, y: f32, items: 
             out = Some(item);
         }
     }
-    out
+    (out, (cy - y) + 72.0 * s)
 }
