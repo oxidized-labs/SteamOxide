@@ -28,6 +28,8 @@ use ui::{Theme, icons, widgets as w};
 struct GameSettings {
     /// Extra launch arguments.
     args: String,
+    /// Optional index into `OwnedApp::launch` selected by the player.
+    launch_index: Option<usize>,
     /// DLC the user turned off.
     disabled_dlc: BTreeSet<AppId>,
     /// DLC the user turned on after installing (added on the next update).
@@ -54,6 +56,7 @@ impl Default for GameSettings {
     fn default() -> Self {
         Self {
             args: String::new(),
+            launch_index: None,
             disabled_dlc: BTreeSet::new(),
             enabled_dlc: BTreeSet::new(),
             branch: String::new(),
@@ -2010,11 +2013,17 @@ impl Library {
     /// The filter popup, like Steam's library filters.
     fn adv_panel(&mut self, ui: &mut Ui, t: &Theme, ctx: &Ctx) {
         // Only offer what this library has.
+        let installed_ids: std::collections::HashSet<AppId> =
+            ctx.local.games.iter().map(|g| g.app_id).collect();
         let apps: Vec<&model::OwnedApp> = ctx
             .state
             .apps
             .as_ref()
-            .map(|a| a.values().filter(|a| !a.is_dlc()).collect())
+            .map(|a| {
+                a.values()
+                    .filter(|a| a.listed() || installed_ids.contains(&a.app_id))
+                    .collect()
+            })
             .unwrap_or_default();
         let has_genre = |g: u32| apps.iter().any(|a| a.genres.contains(&g));
         let has_feature = |c: u32| apps.iter().any(|a| a.categories.contains(&c));
@@ -4305,6 +4314,7 @@ impl Library {
             w::centered(ui, 1300.0, 24.0, |ui| {
                 egui::Frame::new().fill(t.chrome).corner_radius(t.corner()).inner_margin(Margin::symmetric(20, 14)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
+                let launch_idx = self.launch_index(id);
                 let draw_stats = |ui: &mut Ui| {
                     if let Some(g) = &installed {
                         w::stat(ui, t, t!("Last played"), &g.last_played.map(ui::ago).unwrap_or_else(|| t!("Never").to_string()));
@@ -4315,7 +4325,10 @@ impl Library {
                         // Where the game's Steam features come from (see docs/steam-compatibility.md).
                         // Worked out in the background: reading the install folder
                         // would hold up the frame (the stat appears a moment later).
-                        let (mode, refreshing) = owned.as_ref().map(|o| client::launch_mode_peek(o, &g.install_dir)).unwrap_or((None, false));
+                        let (mode, refreshing) = owned
+                            .as_ref()
+                            .map(|o| client::launch_mode_peek(o, &g.install_dir, launch_idx))
+                            .unwrap_or((None, false));
                         if owned.is_some() && (mode.is_none() || refreshing) {
                             ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
                         } else if matches!(mode, Some(client::LaunchMode::OfficialSteam { .. })) {
@@ -5880,10 +5893,38 @@ impl Library {
         *build != 0 && latest != 0 && latest != *build
     }
 
+    /// Launch options matching this OS (including Windows ones under Proton on Linux).
+    pub(crate) fn launch_options(owned: &model::OwnedApp) -> Vec<(usize, String)> {
+        owned
+            .launch
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| {
+                !l.executable.is_empty()
+                    && (l.runs_on_this_os()
+                        || (cfg!(target_os = "linux")
+                            && l.os_list.split(',').any(|o| o.trim() == "windows")))
+            })
+            .map(|(i, l)| {
+                let label = if !l.description.trim().is_empty() {
+                    l.description.trim().to_string()
+                } else {
+                    l.executable.clone()
+                };
+                (i, label)
+            })
+            .collect()
+    }
+
+    pub(crate) fn launch_index(&self, id: AppId) -> Option<usize> {
+        self.games.get(&id).and_then(|s| s.launch_index)
+    }
+
     fn launch_args_for(&self, id: AppId) -> client::LaunchArgs {
         let s = self.games.get(&id);
         client::LaunchArgs::user(s.map(|x| x.args.clone()).unwrap_or_default())
             .with_controller(s.map(|x| x.controller).unwrap_or(0))
+            .with_launch_index(s.and_then(|x| x.launch_index))
     }
 
     fn sync_controller_overrides(&self) {
@@ -5911,7 +5952,13 @@ impl Library {
             .apps
             .as_ref()
             .and_then(|a| a.get(&id))
-            .is_some_and(|o| is_steam_drm(&client::launch_mode_cached(o, &install_dir)));
+            .is_some_and(|o| {
+                is_steam_drm(&client::launch_mode_cached(
+                    o,
+                    &install_dir,
+                    self.launch_index(id),
+                ))
+            });
         let acked = self
             .flags
             .as_ref()
@@ -6067,7 +6114,17 @@ impl Library {
             ui.label(w::text_bold(t!("Before {name} starts", name = name), 20.0, t.text));
             ui.add_space(6.0);
             let headless = ctx.state.online()
-                && ctx.state.apps.as_ref().and_then(|a| a.get(&id)).is_some_and(|o| matches!(client::launch_mode_cached(o, &install_dir), client::LaunchMode::HeadlessHost { .. }));
+                && ctx
+                    .state
+                    .apps
+                    .as_ref()
+                    .and_then(|a| a.get(&id))
+                    .is_some_and(|o| {
+                        matches!(
+                            client::launch_mode_cached(o, &install_dir, self.launch_index(id)),
+                            client::LaunchMode::HeadlessHost { .. }
+                        )
+                    });
             if ctx.state.online() && !headless {
                 ui.ctx().request_repaint_after(std::time::Duration::from_secs(2));
             }

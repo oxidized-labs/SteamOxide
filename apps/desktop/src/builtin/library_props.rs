@@ -880,8 +880,37 @@ impl Library {
         owned: Option<&OwnedApp>,
     ) {
         let steam_opts = ctx.local.steam_launch_options.get(&app).cloned();
+        let choices = owned.map(Library::launch_options).unwrap_or_default();
         let mut imported = false;
         let s = self.settings_mut(app);
+        if choices.len() > 1 {
+            section(
+                ui,
+                t,
+                t!("Launch option"),
+                t!("Choose which version or mode of the game to start by default."),
+                |ui| {
+                    let current_label = s
+                        .launch_index
+                        .and_then(|idx| {
+                            choices
+                                .iter()
+                                .find(|(i, _)| *i == idx)
+                                .map(|(_, l)| l.clone())
+                        })
+                        .unwrap_or_else(|| t!("Default").to_string());
+                    egui::ComboBox::from_id_salt(("launch-option", app))
+                        .selected_text(current_label)
+                        .width(ui.available_width().min(360.0))
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut s.launch_index, None, t!("Default"));
+                            for (i, label) in &choices {
+                                ui.selectable_value(&mut s.launch_index, Some(*i), label);
+                            }
+                        });
+                },
+            );
+        }
         section(
             ui,
             t,

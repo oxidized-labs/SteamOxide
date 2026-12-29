@@ -408,7 +408,7 @@ fn interpolate_shell_text(app: &SteamApp, template: &str) -> String {
             .state
             .apps
             .as_ref()
-            .map(|a| a.values().filter(|o| !o.is_dlc()).count())
+            .map(|a| a.values().filter(|o| o.listed()).count())
             .unwrap_or(app.local.games.len());
         text = text.replace("{total_games}", &total.to_string());
     }

@@ -86,6 +86,8 @@ impl FpsCorner {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct AppFlags {
     pub close_to_tray: bool,
+    /// Close an official Steam client started for a game once it exits.
+    pub close_steam: bool,
     pub ask_account: bool,
     /// Master switch: keep games updated automatically (like Steam's).
     pub auto_updates: bool,
@@ -1769,6 +1771,12 @@ fn interface(
             t!("Close to tray"),
             t!("Keep SteamOxide running in the system tray when you close the window."),
             &mut f.close_to_tray,
+        );
+        row(
+            ui,
+            t!("Close Steam after the game"),
+            t!("Games with anti-cheat run through the official Steam client. If SteamOxide started it for the game, it closes again a few seconds after the game does."),
+            &mut f.close_steam,
         );
         row(
             ui,

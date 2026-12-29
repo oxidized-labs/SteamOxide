@@ -44,7 +44,7 @@ fn main() {
                         println!(
                             "{} ({app_id}) is in the library: {:?} categories {:?}",
                             a.name,
-                            client::launch_mode(a, &dir),
+                            client::launch_mode(a, &dir, None),
                             a.categories
                         );
                         for o in &a.launch {

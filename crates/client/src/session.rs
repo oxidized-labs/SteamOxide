@@ -971,7 +971,9 @@ async fn online(
             let (app_id, install_dir, args): (AppId, std::path::PathBuf, crate::LaunchArgs) =
                 ($app_id, $install_dir, $args);
             let app = st.apps.get(&app_id);
-            let mode = app.map(|app| st.game_launch_mode(app, &install_dir, args.controller));
+            let mode = app.map(|app| {
+                st.game_launch_mode(app, &install_dir, args.controller, args.launch_index)
+            });
             if let Err(e) = launch::safe_connect_args(&args.connect) {
                 sink(Event::Error(e));
             } else if !st.running.contains_key(&app_id)
@@ -1112,7 +1114,7 @@ async fn online(
             } else {
                 // Like Steam: bring down newer cloud saves first.
                 let sync = st.apps.get(&app_id).is_some_and(|app| {
-                    st.game_launch_mode(app, &install_dir, args.controller)
+                    st.game_launch_mode(app, &install_dir, args.controller, args.launch_index)
                         .uses_steamoxide_sync()
                 });
                 match st.cloud_target(app_id, &install_dir).filter(|_| sync) {
@@ -1273,7 +1275,12 @@ async fn online(
                         // Like Steam: subscribed Workshop items are downloaded
                         // (or updated) before the game starts, then cloud saves.
                         let sync = if let Some(app) = st.apps.get(&app_id) {
-                            let mode = st.game_launch_mode(app, &install_dir, args.controller);
+                            let mode = st.game_launch_mode(
+                                app,
+                                &install_dir,
+                                args.controller,
+                                args.launch_index,
+                            );
                             if !st.running.contains_key(&app_id) && launch::needs_anti_cheat_warning(app, &install_dir, &mode) {
                                 sink(Event::AntiCheatWarning { app_id, install_dir, args, skip_cloud: false });
                                 continue;
@@ -4161,12 +4168,13 @@ impl Online {
         app: &OwnedApp,
         dir: &std::path::Path,
         controller: u8,
+        launch_index: Option<usize>,
     ) -> crate::LaunchMode {
         if self.link == Link::Online {
-            launch::mode_for_launch(app, dir, controller)
+            launch::mode_for_launch(app, dir, controller, launch_index)
         } else {
             // The headless host must sign in to Steam before it can serve a game.
-            launch::mode_with_host(app, dir, controller, false)
+            launch::mode_with_host(app, dir, controller, launch_index, false)
         }
     }
 
@@ -4220,7 +4228,7 @@ impl Online {
             ));
             return Ok(());
         }
-        let mode = self.game_launch_mode(app, dir, args.controller);
+        let mode = self.game_launch_mode(app, dir, args.controller, args.launch_index);
         // The available Steam route can change during shader compilation.
         if launch::needs_anti_cheat_warning(app, dir, &mode) {
             sink(Event::AntiCheatWarning {
@@ -4366,7 +4374,7 @@ impl Online {
             }
             crate::LaunchMode::SteamOxide => {
                 let token = self.ipc.register(app_id);
-                let is64 = launch::exe_is_64bit(app, dir);
+                let is64 = launch::exe_is_64bit(app, dir, args.launch_index);
                 let dll64 = launch::steamclient_dll(true);
                 let dll32 = launch::steamclient_dll(false);
                 let primary_ok = match is64 {
@@ -4448,7 +4456,15 @@ impl Online {
                             self.friend_updates.remove(&app_id);
                         }
                         if input_decision.enabled {
-                            self.launch_layouts.insert(app_id, Default::default());
+                            self.launch_layouts.insert(
+                                app_id,
+                                std::sync::Arc::new(tokio::sync::Mutex::new(
+                                    crate::input_config::LaunchLayout {
+                                        controller_override: ctrl_override,
+                                        ..Default::default()
+                                    },
+                                )),
+                            );
                         }
                         sink(Event::ControllerLayoutRoute {
                             app_id,
@@ -4544,26 +4560,12 @@ impl Online {
             reply,
         } = call;
         let (conn, me) = (self.conn.clone(), self.me);
-        let mark_swap_loaded = |tok: String| {
-            #[cfg(windows)]
-            {
-                // Keep our steamclient registered briefly after the first Hello
-                // so a launcher that spawns the actual gameplay child process
-                // (possibly of a different bitness) still loads SteamOxide's DLL.
-                tokio::spawn(async move {
-                    tokio::time::sleep(Duration::from_secs(15)).await;
-                    launch::swap_loaded(&tok);
-                });
-            }
-            #[cfg(not(windows))]
-            launch::swap_loaded(&tok);
-        };
         match req {
             Request::Hello if self.link != Link::Online => {
                 tracing::info!(
                     "game {app_id} (pid {pid}) connected to SteamOxide's steamclient (offline)"
                 );
-                mark_swap_loaded(token);
+                dll_loaded(&token, pid);
                 let mut session = self.ipc_session(app_id);
                 session.stats = offline::offline_view(&offline::load_stats(me, app_id));
                 let _ = reply.send(Reply::Hello(Box::new(session)));
@@ -4588,7 +4590,7 @@ impl Online {
             }
             Request::Hello => {
                 tracing::info!("game {app_id} (pid {pid}) connected to SteamOxide's steamclient");
-                mark_swap_loaded(token);
+                dll_loaded(&token, pid);
                 let session = self.ipc_session(app_id);
                 let language = session.game_language.clone();
                 tokio::spawn(async move {
@@ -5009,6 +5011,10 @@ impl Online {
                             &dir,
                             &choice,
                             None,
+                            crate::pads::effective_controller_override(
+                                app_id,
+                                cache.controller_override,
+                            ),
                         )
                         .await;
                         let latest = crate::input_config::selection(app_id);
@@ -5968,6 +5974,19 @@ async fn sync_installed(
 }
 
 /// "+connect_lobby <id>" in a connect string or command line → the lobby.
+/// Keeps the DLL path registered until no process of this launch sends Hello
+/// for `launch::LOADED_GRACE`, or `launch::NEXT_GRACE` after a second process.
+fn dll_loaded(token: &str, pid: u32) {
+    launch::swap_hello(token, pid);
+    let token = token.to_string();
+    tokio::spawn(async move {
+        tokio::time::sleep(launch::NEXT_GRACE).await;
+        launch::swap_settle(&token);
+        tokio::time::sleep(launch::LOADED_GRACE - launch::NEXT_GRACE).await;
+        launch::swap_settle(&token);
+    });
+}
+
 fn lobby_of(connect: &str) -> u64 {
     let mut words = connect.split_whitespace();
     while let Some(w) = words.next() {
