@@ -2,7 +2,7 @@
 # push to main. If there is no tag vX.Y.Z for that version yet, this builds
 #   - Linux: SteamOxide-Linux-x86_64.tar.gz (+ .sha256), an AppImage (+ .zsync + .sha256), an Arch package, a .deb, an RPM and an experimental Flatpak
 # then tags the commit vX.Y.Z and publishes the complete set.
-# Pushes without a version bump only need the separate Build workflow.
+# Use the manual Build workflow for a preview tarball without publishing.
 #
 # Run it by hand (Actions → Release → Run workflow) to build the files; on
 # main it publishes only if the version isn't released yet. Run by hand on
