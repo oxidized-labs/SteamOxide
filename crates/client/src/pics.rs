@@ -180,9 +180,12 @@ async fn update(
     if !stale.is_empty() {
         let fresh = package_apps(conn, &stale).await?;
         for (p, _) in &stale {
-            cache
-                .packages
-                .insert(*p, fresh.get(p).cloned().unwrap_or_default());
+            if let Some(ids) = fresh.get(p) {
+                cache.packages.insert(*p, ids.clone());
+            } else {
+                // Keep unresolved packages absent so package-0 hiding stays off and retries next refresh.
+                cache.packages.remove(p);
+            }
         }
     }
     let changed_apps: HashSet<AppId> = ch.app_changes.iter().map(|a| a.appid()).collect();
@@ -273,7 +276,7 @@ async fn package_apps(
     let mut out: BTreeMap<u32, Vec<AppId>> = BTreeMap::new();
     let mut pending: Vec<(u32, u64)> = licenses.to_vec();
     let mut unread: Vec<u32> = Vec::new();
-    for _ in 0..2 {
+    'attempts: for attempt in 0..2 {
         unread.clear();
         for chunk in pending.chunks(500) {
             let req = CMsgClientPicsProductInfoRequest {
@@ -288,7 +291,15 @@ async fn package_apps(
                     .collect(),
                 ..Default::default()
             };
-            for resp in product_info(conn, &req).await? {
+            let responses = match product_info(conn, &req).await {
+                Ok(r) => r,
+                Err(e) if attempt > 0 => {
+                    tracing::warn!("package retry failed, keeping partial results: {e}");
+                    break 'attempts;
+                }
+                Err(e) => return Err(e),
+            };
+            for resp in responses {
                 unread.extend(
                     resp.unknown_packageids
                         .iter()

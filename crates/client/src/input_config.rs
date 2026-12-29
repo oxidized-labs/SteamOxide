@@ -214,6 +214,7 @@ pub(crate) fn selection(app_id: AppId) -> (u64, BindingChoice) {
 pub(crate) struct LaunchLayout {
     pub current: Option<(u64, ResolvedLayout)>,
     pub acknowledged: Option<u64>,
+    pub controller_override: u8,
 }
 
 fn is_mappings(text: &str) -> bool {
@@ -548,7 +549,10 @@ fn explicit_local(
 
 /// The canonical precedence for Settings, launch-time IPC and live updates.
 /// With no online connection, skip remote candidates and use the same local order.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "matches the layout resolution inputs passed from Settings, IPC, and tests"
+)]
 pub(crate) async fn resolve_layout(
     conn: Option<&Connection>,
     app_id: AppId,

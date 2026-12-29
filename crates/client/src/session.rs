@@ -4456,7 +4456,15 @@ impl Online {
                             self.friend_updates.remove(&app_id);
                         }
                         if input_decision.enabled {
-                            self.launch_layouts.insert(app_id, Default::default());
+                            self.launch_layouts.insert(
+                                app_id,
+                                std::sync::Arc::new(tokio::sync::Mutex::new(
+                                    crate::input_config::LaunchLayout {
+                                        controller_override: ctrl_override,
+                                        ..Default::default()
+                                    },
+                                )),
+                            );
                         }
                         sink(Event::ControllerLayoutRoute {
                             app_id,
@@ -5003,7 +5011,10 @@ impl Online {
                             &dir,
                             &choice,
                             None,
-                            crate::pads::effective_controller_override(app_id, 0),
+                            crate::pads::effective_controller_override(
+                                app_id,
+                                cache.controller_override,
+                            ),
                         )
                         .await;
                         let latest = crate::input_config::selection(app_id);

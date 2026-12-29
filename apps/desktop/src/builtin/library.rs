@@ -2013,11 +2013,17 @@ impl Library {
     /// The filter popup, like Steam's library filters.
     fn adv_panel(&mut self, ui: &mut Ui, t: &Theme, ctx: &Ctx) {
         // Only offer what this library has.
+        let installed_ids: std::collections::HashSet<AppId> =
+            ctx.local.games.iter().map(|g| g.app_id).collect();
         let apps: Vec<&model::OwnedApp> = ctx
             .state
             .apps
             .as_ref()
-            .map(|a| a.values().filter(|a| a.listed()).collect())
+            .map(|a| {
+                a.values()
+                    .filter(|a| a.listed() || installed_ids.contains(&a.app_id))
+                    .collect()
+            })
             .unwrap_or_default();
         let has_genre = |g: u32| apps.iter().any(|a| a.genres.contains(&g));
         let has_feature = |c: u32| apps.iter().any(|a| a.categories.contains(&c));

@@ -1521,12 +1521,21 @@ static HELLOS: Mutex<Vec<Hello>> = Mutex::new(Vec::new());
 
 /// Records that process `pid` of this launch loaded our DLL.
 pub fn swap_hello(token: &str, pid: u32) {
-    mark_hello(&mut HELLOS.lock().unwrap(), token, pid, Instant::now());
+    mark_hello(
+        &mut HELLOS.lock().unwrap_or_else(|e| e.into_inner()),
+        token,
+        pid,
+        Instant::now(),
+    );
 }
 
 /// Restores the DLL path if no newer process of the launch connected since.
 pub fn swap_settle(token: &str) {
-    if settle_due(&mut HELLOS.lock().unwrap(), token, Instant::now()) {
+    if settle_due(
+        &mut HELLOS.lock().unwrap_or_else(|e| e.into_inner()),
+        token,
+        Instant::now(),
+    ) {
         swap_loaded(token);
     }
 }
@@ -1565,7 +1574,10 @@ fn settle_due(hellos: &mut Vec<Hello>, token: &str, now: Instant) -> bool {
 
 /// One of our games closed.
 pub fn swap_exited(token: &str) {
-    HELLOS.lock().unwrap().retain(|h| h.token != token);
+    HELLOS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|h| h.token != token);
     let mut swap = SWAP.lock().unwrap();
     let Some(s) = swap.as_mut() else { return };
     s.pending.remove(token);
@@ -1781,9 +1793,12 @@ pub fn run_through_steam(
     }
     // Steam started here only for this game closes again with it.
     let ours = !steam_running();
-    if ours {
+    let mut our_pid = if ours {
         start_steam(&exe, steam_id, offline)?;
-    }
+        steam_pid()
+    } else {
+        None
+    };
     if !wait_until(Duration::from_secs(20), signed_in)
         && win::reg_dword(ACTIVE, "ActiveUser").unwrap_or(0) == 0
     {
@@ -1796,6 +1811,9 @@ pub fn run_through_steam(
                 .map_err(|e| format!("Couldn't restart Steam: {e}"))?;
             wait_until(Duration::from_secs(60), || !steam_running());
             start_steam(&exe, steam_id, offline)?;
+            if ours {
+                our_pid = steam_pid();
+            }
         }
     }
     if !wait_until(Duration::from_secs(60), signed_in) {
@@ -1823,8 +1841,8 @@ pub fn run_through_steam(
         return Err("Steam didn't start the game. Check the Steam window for a message.".into());
     }
     started();
-    if ours {
-        close_steam_when_idle(exe);
+    if let Some(pid) = our_pid {
+        close_steam_when_idle(exe, pid);
     }
     while app_running(app_id) {
         std::thread::sleep(Duration::from_millis(250));
@@ -1861,7 +1879,7 @@ struct SteamLaunch;
 impl SteamLaunch {
     fn begin() -> Self {
         loop {
-            let mut s = OUR_STEAM.lock().unwrap();
+            let mut s = OUR_STEAM.lock().unwrap_or_else(|e| e.into_inner());
             if !s.closing {
                 s.launches += 1;
                 return Self;
@@ -1874,7 +1892,7 @@ impl SteamLaunch {
 
 impl Drop for SteamLaunch {
     fn drop(&mut self) {
-        OUR_STEAM.lock().unwrap().launches -= 1;
+        OUR_STEAM.lock().unwrap_or_else(|e| e.into_inner()).launches -= 1;
     }
 }
 
@@ -1891,9 +1909,11 @@ impl Idle {
     }
 }
 
-fn close_steam_when_idle(exe: PathBuf) {
-    let Some(pid) = steam_pid() else { return };
-    if std::mem::replace(&mut OUR_STEAM.lock().unwrap().watched, true) {
+fn close_steam_when_idle(exe: PathBuf, pid: u32) {
+    if std::mem::replace(
+        &mut OUR_STEAM.lock().unwrap_or_else(|e| e.into_inner()).watched,
+        true,
+    ) {
         return;
     }
     std::thread::spawn(move || {
@@ -1902,7 +1922,7 @@ fn close_steam_when_idle(exe: PathBuf) {
         while steam_pid() == Some(pid) {
             let playing = win::reg_dword("Software\\Valve\\Steam", "RunningAppID").unwrap_or(0) != 0
                 || win::any_steam_launch_running();
-            let mut s = OUR_STEAM.lock().unwrap();
+            let mut s = OUR_STEAM.lock().unwrap_or_else(|e| e.into_inner());
             if idle.over(playing || s.launches > 0, Instant::now()) {
                 if CLOSE_STEAM.load(std::sync::atomic::Ordering::Relaxed) {
                     s.closing = true;
@@ -1918,7 +1938,7 @@ fn close_steam_when_idle(exe: PathBuf) {
             drop(s);
             std::thread::sleep(Duration::from_secs(1));
         }
-        let mut s = OUR_STEAM.lock().unwrap();
+        let mut s = OUR_STEAM.lock().unwrap_or_else(|e| e.into_inner());
         s.watched = false;
         s.closing = false;
     });
@@ -2473,7 +2493,10 @@ pub(crate) fn run_through_host_cancellable(
 /// The game launch for the headless-host path: the normal command (Proton on
 /// Linux, with lsteamclient left enabled) plus the `Steam*` environment a
 /// game expects.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "mirrors the host launch environment inputs without adding a one-off wrapper struct"
+)]
 fn spawn_for_host(
     app: &OwnedApp,
     install_dir: &Path,
@@ -5437,11 +5460,16 @@ mod tests {
         pe[64..68].copy_from_slice(b"PE\0\0");
         pe[68..70].copy_from_slice(&0x8664u16.to_le_bytes());
         std::fs::write(&exe, &pe).unwrap();
+        let opt = |name: &str| model::LaunchOption {
+            executable: name.into(),
+            ..Default::default()
+        };
         let mut g = app(vec![], "dev.exe");
-        g.launch.extend(app(vec![], "game.exe").launch);
-        assert_eq!(exe_is_64bit(&g, &dir, Some(0)), None);
+        g.launch = vec![opt("dev.exe"), opt("game.exe")];
+        let bitness = |index| pe_is_64bit(&executable(&g, &dir, index)?);
+        assert_eq!(bitness(Some(0)), None);
         for index in [None, Some(1)] {
-            assert_eq!(exe_is_64bit(&g, &dir, index), Some(true));
+            assert_eq!(bitness(index), Some(true));
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
