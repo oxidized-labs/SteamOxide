@@ -1,9 +1,4 @@
-# Releases happen when the version goes up: bump `version` in Cargo.toml and
-# push to main. If there is no tag vX.Y.Z for that version yet, this builds
-#   - Linux: SteamOxide-Linux-x86_64.tar.gz (+ .sha256), an AppImage (+ .zsync + .sha256), an Arch package, a .deb, an RPM and an experimental Flatpak
-# then tags the commit vX.Y.Z and publishes the complete set.
-# Use the manual Build workflow for a preview tarball without publishing.
-#
+# Only a manual run can publish. Use Build for an unpublished preview.
 # Run it by hand (Actions → Release → Run workflow) to build the files; on
 # main it publishes only if the version isn't released yet. Run by hand on
 # any other branch (or with "Test build" ticked) it publishes a prerelease
@@ -12,8 +7,6 @@
 name: Release
 
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
     inputs:
       test:
@@ -24,7 +17,7 @@ on:
 permissions:
   contents: read
 
-# Two quick pushes never race to publish the same version.
+# Two manual runs never race to publish the same version.
 concurrency:
   group: release
   cancel-in-progress: false
@@ -42,7 +35,7 @@ jobs:
       - name: Is this version released yet?
         id: v
         env:
-          TEST: ${{ github.event_name == 'workflow_dispatch' && (inputs.test || github.ref != 'refs/heads/main') }}
+          TEST: ${{ inputs.test || github.ref != 'refs/heads/main' }}
         run: |
           v=$(sed -n 's/^version = "\(.*\)".*/\1/p' Cargo.toml | head -n1)
           echo "version=$v" >> "$GITHUB_OUTPUT"
@@ -66,7 +59,6 @@ jobs:
 
   linux:
     needs: version
-    if: needs.version.outputs.release == 'true' || github.event_name == 'workflow_dispatch'
     # The oldest supported runner: binaries need the glibc they're built on.
     runs-on: ubuntu-22.04
     steps:
@@ -152,7 +144,6 @@ jobs:
   # Ubuntu 22.04 has; no Windows runner or Windows app build is involved.
   steamclient:
     needs: version
-    if: needs.version.outputs.release == 'true' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4

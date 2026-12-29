@@ -1,10 +1,4 @@
-# How releases happen:
-# 1. Contributors' PRs are merged into main (PR titles like "feat: …", "fix: …").
-# 2. release-please keeps one open "chore(main): release X.Y.Z" PR that bumps
-#    the version in Cargo.toml and writes CHANGELOG.md from those titles.
-# 3. Merging that release PR pushes the bumped Cargo.toml to main; `release.yml`
-#    owns tagging vX.Y.Z and publishing the Linux assets (including
-#    libSDL3.so.0) so the two workflows never race or clobber each other.
+# Prepare the version and changelog only. Maintainers publish via Release.
 name: Release Please
 
 on:

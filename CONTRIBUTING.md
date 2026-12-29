@@ -19,10 +19,22 @@ Thanks for helping! A few things keep the project easy to work on.
 
 ## Releases (maintainers)
 
-Merging PRs doesn't publish anything by itself. A bot keeps an open
-"chore(main): release X.Y.Z" PR with the version bump and changelog.
-Merge it when you want to ship: the release is built and published, and
-installed copies of the app update themselves from it.
+SteamOxide starts at `0.1.0`. The manifest uses `0.0.0` until the first release
+PR merges. Release Please collects changes after the inherited
+Aurora tag `v1.0.0-rc7` until the first SteamOxide release. It prepares a PR
+with the changelog, workspace version, lockfile and release manifest.
+Merging that PR alone does not publish anything.
+
+1. To request an exact version such as `1.0.0`, include `Release-As: 1.0.0`
+   on its own line after a blank line in the commit body that lands on
+   `main`. Keep the footer when squash merging.
+2. Review the version and changes in the bot's PR. Merge it once checks pass.
+3. To publish the version in `Cargo.toml`, run **Actions → Release → Run
+   workflow** on `main` with **Test build** unchecked. This publishes the
+   selected commit, including any changes merged since the version bump.
+
+**Test build** and runs outside `main` publish a public prerelease.
+Use **Build** for an unpublished preview.
 
 ## Code
 

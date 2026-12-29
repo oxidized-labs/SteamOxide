@@ -478,7 +478,8 @@ fn parse(v: &str) -> (u32, u32, u32, u8, String, u32) {
 }
 
 pub fn is_newer(candidate: &str, current: &str) -> bool {
-    parse(candidate) > parse(current)
+    // The inherited Aurora release predates SteamOxide's 0.1.0 version reset.
+    candidate.trim_start_matches('v') != "1.0.0-rc7" && parse(candidate) > parse(current)
 }
 
 /// On start: an update downloaded earlier gets installed now, before the app
@@ -1450,6 +1451,9 @@ mod tests {
 
     #[test]
     fn compares_versions() {
+        assert!(!super::is_newer("v1.0.0-rc7", "0.1.0"));
+        assert!(!super::is_newer("1.0.0-rc7", "0.1.0"));
+        assert!(super::is_newer("1.0.0", "0.1.0"));
         assert!(super::is_newer("v0.2.0", "0.1.9"));
         assert!(super::is_newer("1.0.0", "0.9.12"));
         assert!(!super::is_newer("v0.1.0", "0.1.0"));
