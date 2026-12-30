@@ -84,7 +84,25 @@ pub fn show(app: &mut SteamApp, ctx: &egui::Context) {
                             match &app.launch_popup.as_ref().map(|p| &p.stage) {
                                 Some(Stage::Launching) => {
                                     ui.horizontal(|ui| {
-                                        ui.add(egui::Spinner::new().color(t.accent));
+                                        let (r, _) = ui.allocate_exact_size(
+                                            vec2(18.0, 18.0),
+                                            Sense::hover(),
+                                        );
+                                        let t_sec = ui.input(|i| i.time) as f32;
+                                        let start = t_sec * 4.0;
+                                        let pts: Vec<_> = (0..=16)
+                                            .map(|k| {
+                                                let a = start + k as f32 * 0.28;
+                                                r.center() + vec2(a.cos(), a.sin()) * 7.0
+                                            })
+                                            .collect();
+                                        ui.painter().add(egui::Shape::line(
+                                            pts,
+                                            egui::Stroke::new(2.2, t.accent),
+                                        ));
+                                        ui.ctx().request_repaint_after(
+                                            std::time::Duration::from_millis(50),
+                                        );
                                         ui.label(w::text(
                                             t!("Preparing to launch…"),
                                             13.5,

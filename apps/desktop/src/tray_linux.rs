@@ -22,6 +22,7 @@ pub struct MenuInfo {
     pub online: usize,
     pub download: Option<String>,
     pub language: String,
+    pub recent: Vec<(model::AppId, String)>,
 }
 
 pub struct LinuxTray {
@@ -173,11 +174,18 @@ impl ksni::Tray for Sni {
 
     fn menu(&self) -> Vec<MenuItem<Self>> {
         let d = &self.info;
-        let mut menu = vec![item(
+        let mut menu = Vec::new();
+        if !d.recent.is_empty() {
+            for (id, name) in &d.recent {
+                menu.push(item(name, TrayCmd::Play(*id), false));
+            }
+            menu.push(MenuItem::Separator);
+        }
+        menu.push(item(
             t!("Open {brand}", brand = i18n::BRAND),
             TrayCmd::Show,
             true,
-        )];
+        ));
         if d.signed_in {
             let options = STATES
                 .iter()

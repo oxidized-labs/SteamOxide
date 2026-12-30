@@ -906,7 +906,7 @@ fn performance_rows(
     step: Step,
 ) -> bool {
     let shared = f.app.shared_flags();
-    let flags = *shared.lock().unwrap();
+    let flags = shared.lock().unwrap().clone();
     rows.caption(t!("In-game overlay"));
     if rows.button(
         qa_id("overlay-enabled"),
@@ -1017,7 +1017,7 @@ fn notification_rows(rows: &mut DrawerRows<'_>, bp: &mut BigPicture, f: &mut Fra
             .send(Command::MarkNotificationsRead { ids: vec![] });
     }
     let shared = f.app.shared_flags();
-    let flags = *shared.lock().unwrap();
+    let flags = shared.lock().unwrap().clone();
     if rows.button(
         qa_id("notification-toasts"),
         icons::BELL,

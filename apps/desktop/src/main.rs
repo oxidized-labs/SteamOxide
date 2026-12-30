@@ -19,6 +19,8 @@ mod links;
 mod login;
 mod offline_ui;
 mod overlay;
+mod pad_focus;
+mod power;
 mod shell;
 mod sized_images;
 mod taskbar;

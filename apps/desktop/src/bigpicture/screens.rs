@@ -514,7 +514,7 @@ fn main_button(a: MainAction) -> (String, &'static str, Kind, Option<f32>) {
 }
 
 /// Recently played games merged across account history and local installs, newest first.
-fn recent_games(app: &SteamApp) -> Vec<(AppId, String, u64)> {
+pub(crate) fn recent_games(app: &SteamApp) -> Vec<(AppId, String, u64)> {
     let mut by_id: std::collections::HashMap<AppId, (String, u64)> =
         std::collections::HashMap::new();
     if let Some(Ok(list)) = app.state.player_games.get(&app.state.steam_id) {

@@ -148,9 +148,49 @@ pub struct Prefs {
     /// Which button glyphs Big Picture shows in its hint bar (Auto / Controller / Keyboard).
     #[serde(default)]
     pub bigpicture_hints: crate::bigpicture::ButtonHintMode,
+    /// Big Picture screensaver mode (0 off, 1 bouncing logo, 2 slideshow).
+    #[serde(default = "default_saver_mode")]
+    pub bigpicture_saver: u8,
+    /// Minutes without input before the Big Picture screensaver starts.
+    #[serde(default = "default_saver_minutes")]
+    pub bigpicture_saver_minutes: u8,
+    /// Bounce user-chosen pictures instead of the app logo.
+    #[serde(default)]
+    pub bigpicture_saver_own: bool,
+    /// Also show the screensaver over an idle foreground game.
+    #[serde(default = "yes")]
+    pub bigpicture_saver_games: bool,
+    /// Mute the foreground game while the screensaver covers it.
+    #[serde(default = "yes")]
+    pub bigpicture_saver_mute: bool,
+    /// User-chosen pictures for the bouncing screensaver.
+    #[serde(default)]
+    pub bigpicture_saver_pictures: Vec<PathBuf>,
+    /// Shortcut that opens the in-game overlay (e.g. `"shift+Tab"`).
+    #[serde(default = "default_overlay_hotkey")]
+    pub overlay_hotkey: String,
+    /// Shortcut that captures an in-game screenshot (e.g. `"F12"`).
+    #[serde(default = "default_screenshot_hotkey")]
+    pub screenshot_hotkey: String,
     /// Subtle haptic ticks on Steam Deck touchpads when crossing OSK keys (click feedback is always on).
     #[serde(default = "yes")]
     pub osk_touchpad_haptics: bool,
+}
+
+fn default_saver_mode() -> u8 {
+    1
+}
+
+fn default_saver_minutes() -> u8 {
+    5
+}
+
+fn default_overlay_hotkey() -> String {
+    crate::overlay::DEFAULT_HOTKEY.into()
+}
+
+fn default_screenshot_hotkey() -> String {
+    crate::overlay::DEFAULT_SCREENSHOT_KEY.into()
 }
 
 fn yes() -> bool {
@@ -217,6 +257,14 @@ impl Default for Prefs {
             bigpicture_repeat: 1,
             bigpicture_stick: 1,
             bigpicture_hints: crate::bigpicture::ButtonHintMode::Auto,
+            bigpicture_saver: default_saver_mode(),
+            bigpicture_saver_minutes: default_saver_minutes(),
+            bigpicture_saver_own: false,
+            bigpicture_saver_games: true,
+            bigpicture_saver_mute: true,
+            bigpicture_saver_pictures: Vec::new(),
+            overlay_hotkey: default_overlay_hotkey(),
+            screenshot_hotkey: default_screenshot_hotkey(),
             osk_touchpad_haptics: true,
         }
     }
@@ -478,6 +526,8 @@ impl SteamApp {
                 cap_fps: prefs.cap_fps,
                 drm_host_ack: prefs.drm_host_ack,
                 overlay_enabled: prefs.overlay_enabled,
+                overlay_hotkey: prefs.overlay_hotkey.clone(),
+                screenshot_hotkey: prefs.screenshot_hotkey.clone(),
                 fps_counter: prefs.fps_counter,
                 fps_high_contrast: prefs.fps_high_contrast,
                 show_whats_new: prefs.show_whats_new,
@@ -1666,6 +1716,37 @@ impl SteamApp {
                 }
                 TrayCmd::Friends => self.friends_window.open = true,
                 TrayCmd::Status(s) => self.set_persona_state(s),
+                TrayCmd::Play(id) => {
+                    use crate::builtin::library::MainAction;
+                    let ready =
+                        crate::bigpicture::screens::with_library(self, actions, |lib, cx| {
+                            let ready = lib.main_action(cx, id) == MainAction::Play;
+                            if ready {
+                                lib.run_main_action(cx, id);
+                            }
+                            ready
+                        });
+                    if ready == Some(true) {
+                        let name = self
+                            .local
+                            .games
+                            .iter()
+                            .find(|g| g.app_id == id)
+                            .map(|g| g.name.clone())
+                            .unwrap_or_default();
+                        self.launch_popup = Some(crate::launch_popup::LaunchPopup::new(
+                            id,
+                            name,
+                            ctx.input(|i| i.time),
+                        ));
+                    } else {
+                        self.show_window(ctx, frame, event.activation_token);
+                        actions.push(Action::Navigate {
+                            page: "library".into(),
+                            arg: Some(id.to_string()),
+                        });
+                    }
+                }
                 TrayCmd::Exit => {
                     if self.downloading() {
                         self.show_window(ctx, frame, event.activation_token);
@@ -1678,6 +1759,16 @@ impl SteamApp {
 }
 
 impl SteamApp {
+    /// Last up to 5 installed, non-hidden games played on this account.
+    pub(crate) fn recent_tray_games(&mut self) -> Vec<(model::AppId, String)> {
+        let mut actions = Vec::new();
+        let out = crate::bigpicture::screens::with_library(self, &mut actions, |lib, cx| {
+            lib.recent_installed_games(cx, 5)
+        })
+        .unwrap_or_default();
+        out
+    }
+
     /// A download is running, paused or queued.
     pub(crate) fn shared_flags(&self) -> crate::builtin::settings::SharedFlags {
         self.flags.clone()
@@ -1707,6 +1798,28 @@ impl SteamApp {
         } else {
             self.exiting = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+
+    /// Stop the running game (if any) and exit SteamOxide.
+    pub fn exit_with_game(&mut self, ctx: &egui::Context) {
+        if let Some(app_id) = self.state.playing {
+            self.client.send(Command::StopGame { app_id });
+        }
+        self.request_exit(ctx);
+    }
+
+    /// Apply configured overlay and screenshot hotkeys to the desktop grabber,
+    /// future game launches, and any live in-game overlay session.
+    pub fn apply_hotkeys(&mut self) {
+        self.overlay.set_hotkey(&self.prefs.overlay_hotkey);
+        let (ov_mods, ov_vk) = crate::overlay::parse_hotkey_vk(&self.prefs.overlay_hotkey)
+            .unwrap_or((client::ingame::wire::MOD_SHIFT, 0x09));
+        let (sh_mods, sh_vk) = crate::overlay::parse_hotkey_vk(&self.prefs.screenshot_hotkey)
+            .unwrap_or((0, 0x7B));
+        client::set_overlay_hotkeys(ov_mods, ov_vk, sh_mods, sh_vk);
+        if let Some(s) = &self.overlay.ingame {
+            s.send_config(ov_mods, ov_vk, sh_mods, sh_vk);
         }
     }
 
@@ -1937,7 +2050,14 @@ impl eframe::App for SteamApp {
 
         let mut actions = Vec::new();
         {
-            let f = *self.flags.lock().unwrap();
+            let f = self.flags.lock().unwrap().clone();
+            if self.prefs.overlay_hotkey != f.overlay_hotkey
+                || self.prefs.screenshot_hotkey != f.screenshot_hotkey
+            {
+                self.prefs.overlay_hotkey = f.overlay_hotkey.clone();
+                self.prefs.screenshot_hotkey = f.screenshot_hotkey.clone();
+                self.apply_hotkeys();
+            }
             self.prefs.close_to_tray = f.close_to_tray;
             if self.prefs.close_steam != f.close_steam {
                 self.prefs.close_steam = f.close_steam;

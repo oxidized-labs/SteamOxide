@@ -216,16 +216,36 @@ impl HeldDirections {
         self.stick[3] = sample.lx > if self.stick[3] { off } else { on };
         self.stick[2] = -sample.lx > if self.stick[2] { off } else { on };
 
-        // Right stick vertical scroll (+Y is up, negative scrolls down).
-        let prev = self.scroll_dir;
-        let (son, soff) = (0.45, 0.25);
-        self.scroll_dir = if sample.ry < -if prev == 1 { soff } else { son } {
-            1
-        } else if sample.ry > if prev == -1 { soff } else { son } {
-            -1
+        // Guide + Right Stick moves the OS mouse cursor instead of scrolling.
+        if self.guide_down {
+            self.scroll_dir = 0;
+            let dead = 0.25;
+            let dx = if sample.rx.abs() > dead {
+                (sample.rx * 18.0).round() as i32
+            } else {
+                0
+            };
+            let dy = if sample.ry.abs() > dead {
+                (-sample.ry * 18.0).round() as i32
+            } else {
+                0
+            };
+            if dx != 0 || dy != 0 {
+                self.guide_chorded = true;
+                super::mouse::move_by(dx, dy);
+            }
         } else {
-            0
-        };
+            // Right stick vertical scroll (+Y is up, negative scrolls down).
+            let prev = self.scroll_dir;
+            let (son, soff) = (0.45, 0.25);
+            self.scroll_dir = if sample.ry < -if prev == 1 { soff } else { son } {
+                1
+            } else if sample.ry > if prev == -1 { soff } else { son } {
+                -1
+            } else {
+                0
+            };
+        }
 
         // Analog triggers.
         let was_lt = self.lt_down;
@@ -273,6 +293,20 @@ impl HeldDirections {
                     } else {
                         Press::ToggleOsk
                     });
+                }
+                return None;
+            }
+            if bit == BTN_RB {
+                if pressed {
+                    self.guide_chorded = true;
+                    super::mouse::right_click();
+                }
+                return None;
+            }
+            if bit == BTN_START {
+                if pressed {
+                    self.guide_chorded = true;
+                    super::mouse::alt_tab();
                 }
                 return None;
             }

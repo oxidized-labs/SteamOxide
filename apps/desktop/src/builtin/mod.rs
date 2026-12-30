@@ -14,6 +14,8 @@ pub mod group_settings;
 pub mod hub;
 pub mod inventory;
 pub mod library;
+pub(crate) mod library_dynamic;
+pub(crate) mod library_shortcuts;
 pub(crate) mod plugins;
 pub(crate) mod profile;
 mod reviews;

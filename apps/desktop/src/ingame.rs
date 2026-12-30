@@ -41,6 +41,7 @@ pub struct Session {
     theme: Option<ui::Theme>,
     fps: Option<u32>,
     shot_buf: Option<(u32, u32, Vec<u8>)>,
+    focus: crate::pad_focus::PadFocus,
     pub soft_cursor: bool,
 }
 
@@ -85,6 +86,7 @@ impl Session {
             theme: Some(theme.clone()),
             fps: None,
             shot_buf: None,
+            focus: Default::default(),
             soft_cursor: false,
         }
     }
@@ -100,6 +102,25 @@ impl Session {
 
     pub fn take_screenshot(&self) {
         self.conn.send(&ToGame::TakeScreenshot);
+    }
+
+    fn point(&mut self, to: Option<Pos2>) {
+        if let Some(pos) = to {
+            let ppp = self.native();
+            self.events.push(Event::PointerMoved(pos));
+            self.conn.send(&ToGame::Point {
+                x: pos.x * ppp,
+                y: pos.y * ppp,
+            });
+        }
+    }
+
+    /// Feed a host controller D-pad step into the in-game overlay focus navigator.
+    pub fn pad_step(&mut self, way: u8) {
+        let way = [Vec2::UP, Vec2::RIGHT, Vec2::DOWN, Vec2::LEFT][way as usize % 4];
+        let to = self.focus.step(&self.ctx, way, &mut self.events);
+        self.point(to);
+        self.wake_now();
     }
 
     /// Read what the game sent. Returns events and whether the game is still alive.
@@ -224,7 +245,15 @@ impl Session {
         let pos = |x: f32, y: f32| Pos2::new(x / ppp, y / ppp);
         for e in events {
             match e {
-                Input::Move { x, y } => self.events.push(Event::PointerMoved(pos(x, y))),
+                Input::Move { x, y } => {
+                    self.focus.pointer_at(pos(x, y));
+                    self.events.push(Event::PointerMoved(pos(x, y)));
+                }
+                Input::Step(way) => {
+                    let way = [Vec2::UP, Vec2::RIGHT, Vec2::DOWN, Vec2::LEFT][way as usize % 4];
+                    let to = self.focus.step(&self.ctx, way, &mut self.events);
+                    self.point(to);
+                }
                 Input::Button { button, down, x, y } => {
                     let button = match button {
                         0 => PointerButton::Primary,
@@ -294,7 +323,7 @@ impl Session {
 
     /// Run the overlay UI with the game's input and send the frame. `draw`
     /// is false when nothing should show (closed, nothing pinned).
-    pub fn run(&mut self, main: &egui::Context, draw: bool, ui: impl FnMut(&mut egui::Ui)) {
+    pub fn run(&mut self, main: &egui::Context, draw: bool, mut ui: impl FnMut(&mut egui::Ui)) {
         if !draw {
             if !self.sent_empty {
                 self.conn.send(&ToGame::Frame {
@@ -335,7 +364,32 @@ impl Session {
         vp.focused = Some(true);
         vp.monitor_size = Some(Vec2::new(w, h) / native);
         crate::texture_cache::tick(&self.ctx);
-        let mut out = self.ctx.run_ui(raw, ui);
+        let focus_ring = self.focus.ring(&self.ctx);
+        let accent = self
+            .theme
+            .as_ref()
+            .map(|t| t.accent)
+            .unwrap_or(egui::Color32::from_rgb(0x66, 0xC0, 0xF4));
+        let mut out = self.ctx.run_ui(raw, |ui_ctx| {
+            ui(ui_ctx);
+            if let Some(ring) = focus_ring {
+                let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("pad-ring"));
+                ui_ctx.ctx().layer_painter(layer).rect_stroke(
+                    ring.expand(2.0),
+                    egui::CornerRadius::same(6),
+                    egui::Stroke::new(2.0, accent),
+                    egui::StrokeKind::Outside,
+                );
+            }
+        });
+        let cursor = if focus_ring.is_some() {
+            wire::cursor::NONE
+        } else {
+            cursor(out.platform_output.cursor_icon)
+        };
+        if let Some(to) = self.focus.scrolled(&self.ctx) {
+            self.point(Some(to));
+        }
         self.pixels_per_point = out.pixels_per_point;
         for c in &out.platform_output.commands {
             match c {
@@ -358,7 +412,6 @@ impl Session {
                 wake(main, info.repaint_delay.max(MIN_FRAME_INTERVAL));
             }
         }
-        let cursor = cursor(out.platform_output.cursor_icon);
         let mut textures = std::mem::take(&mut out.textures_delta);
         let set = textures
             .set

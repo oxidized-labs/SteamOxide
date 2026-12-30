@@ -337,6 +337,14 @@ fn level_name(level: u8) -> &'static str {
     }
 }
 
+fn saver_mode_name(mode: u8) -> &'static str {
+    match mode {
+        super::screensaver::LOGO => t!("Bouncing logo"),
+        super::screensaver::SLIDESHOW => t!("Slideshow"),
+        _ => t!("Off"),
+    }
+}
+
 fn speed_name(level: u8) -> &'static str {
     match level {
         0 => t!("Slow"),
@@ -398,7 +406,7 @@ fn start_storage_probe(
 
 fn rows(bp: &mut BigPicture, f: &mut Frame, ctx: &egui::Context) -> Vec<Row> {
     let screen = ctx.content_rect().size();
-    let flags = *f.app.shared_flags().lock().unwrap();
+    let flags = f.app.shared_flags().lock().unwrap().clone();
     match bp.settings.section {
         DOWNLOADS => {
             let (s, regions) =
@@ -1563,6 +1571,67 @@ fn rows(bp: &mut BigPicture, f: &mut Frame, ctx: &egui::Context) -> Vec<Row> {
                     f.app.prefs.auto_offline,
                     act(|_, f, _| f.app.prefs.auto_offline = !f.app.prefs.auto_offline),
                 ),
+                choice(
+                    "gen-saver-mode",
+                    t!("Screensaver"),
+                    t!("Starts after inactivity in Big Picture."),
+                    saver_mode_name(f.app.prefs.bigpicture_saver).to_string(),
+                    f.app.prefs.bigpicture_saver == super::screensaver::OFF,
+                    f.app.prefs.bigpicture_saver == super::screensaver::SLIDESHOW,
+                    step_act(|_, f, _, delta| {
+                        let cur = f.app.prefs.bigpicture_saver.min(2) as usize;
+                        f.app.prefs.bigpicture_saver = step_index(3, cur, delta, delta > 1) as u8;
+                    }),
+                ),
+                choice(
+                    "gen-saver-minutes",
+                    t!("Start after"),
+                    "",
+                    t!("{n} min", n = f.app.prefs.bigpicture_saver_minutes).to_string(),
+                    f.app.prefs.bigpicture_saver_minutes == super::screensaver::MINUTES[0],
+                    f.app.prefs.bigpicture_saver_minutes
+                        == *super::screensaver::MINUTES.last().unwrap_or(&30),
+                    step_act(|_, f, _, delta| {
+                        let mins = super::screensaver::MINUTES;
+                        let cur = mins
+                            .iter()
+                            .position(|m| *m == f.app.prefs.bigpicture_saver_minutes)
+                            .unwrap_or(2);
+                        f.app.prefs.bigpicture_saver_minutes =
+                            mins[step_index(mins.len(), cur, delta, delta > 1)];
+                    }),
+                ),
+                toggle(
+                    "gen-saver-games",
+                    t!("Over games too"),
+                    t!("When the game in front gets no keyboard, mouse or controller input."),
+                    f.app.prefs.bigpicture_saver_games,
+                    act(|_, f, _| {
+                        f.app.prefs.bigpicture_saver_games = !f.app.prefs.bigpicture_saver_games;
+                    }),
+                ),
+                toggle(
+                    "gen-saver-mute",
+                    t!("Mute the game"),
+                    t!("While the screensaver shows over it."),
+                    f.app.prefs.bigpicture_saver_mute,
+                    act(|_, f, _| {
+                        f.app.prefs.bigpicture_saver_mute = !f.app.prefs.bigpicture_saver_mute;
+                    }),
+                ),
+                Row::Button {
+                    key: "gen-saver-now".into(),
+                    icon: icons::SUN_HORIZON,
+                    label: t!("Show screensaver now").to_string(),
+                    danger: false,
+                    checked: false,
+                    act: act(|bp, f, _| {
+                        let mode = f.app.prefs.bigpicture_saver;
+                        if mode != super::screensaver::OFF {
+                            bp.saver.show_now(mode);
+                        }
+                    }),
+                },
                 Row::Button {
                     key: "gen-desktop".into(),
                     icon: icons::GEAR,

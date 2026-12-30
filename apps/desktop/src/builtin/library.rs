@@ -168,6 +168,9 @@ struct Collection {
     /// Set when it came from Steam (its id there), so it stays in step.
     #[serde(default)]
     steam_id: Option<String>,
+    /// Present for dynamic collections backed by Steam `filterSpec`.
+    #[serde(default)]
+    filter: Option<client::collections::DynamicFilter>,
 }
 
 /// A launch held back because saves changed both here and in Steam Cloud.
@@ -918,7 +921,7 @@ impl Extension for Library {
         );
         self.installed_mixed = !first;
         if let Some(flags) = &self.flags {
-            let mut f = *flags.lock().unwrap();
+            let mut f = flags.lock().unwrap().clone();
             super::settings::switch(
                 ui,
                 &t,
@@ -1102,6 +1105,28 @@ impl Library {
 
     /// Favorites, Hidden and the collections as Steam ids → contents. Gives
     /// collections made here a Steam id first.
+    /// Whether the user hid this game from the library.
+    pub(crate) fn is_hidden(&self, id: AppId) -> bool {
+        self.hidden.contains(&id)
+    }
+
+    /// Up to `limit` installed, non-hidden games sorted by last played descending.
+    pub(crate) fn recent_installed_games(&self, ctx: &Ctx, limit: usize) -> Vec<(AppId, String)> {
+        let mut rows: Vec<(u64, AppId, String)> = ctx
+            .local
+            .games
+            .iter()
+            .filter(|g| !self.hidden.contains(&g.app_id) && g.install_dir.is_dir())
+            .filter_map(|g| {
+                let played = g.last_played.unwrap_or(0);
+                (played > 0).then(|| (played, g.app_id, g.name.clone()))
+            })
+            .collect();
+        rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        rows.truncate(limit);
+        rows.into_iter().map(|(_, id, name)| (id, name)).collect()
+    }
+
     fn collections_local(&mut self) -> client::collections::Collections {
         use client::collections::{Entry, new_id};
         let mut m = client::collections::Collections::new();
@@ -1110,6 +1135,7 @@ impl Library {
             Entry {
                 name: String::new(),
                 games: self.favorites.clone(),
+                filter: None,
             },
         );
         m.insert(
@@ -1117,6 +1143,7 @@ impl Library {
             Entry {
                 name: String::new(),
                 games: self.hidden.clone(),
+                filter: None,
             },
         );
         for c in &mut self.collections {
@@ -1126,6 +1153,7 @@ impl Library {
                 Entry {
                     name: c.name.clone(),
                     games: c.games.clone(),
+                    filter: c.filter.clone(),
                 },
             );
         }
@@ -1153,6 +1181,7 @@ impl Library {
                     Entry {
                         name,
                         games: c.games.iter().copied().collect(),
+                        filter: None,
                     },
                 )
             })
@@ -1191,6 +1220,7 @@ impl Library {
                     name: e.name.clone(),
                     games: e.games.clone(),
                     steam_id: Some(id),
+                    filter: e.filter.clone(),
                 });
             }
         }
@@ -1206,6 +1236,7 @@ impl Library {
                 name: e.name.clone(),
                 games: e.games.clone(),
                 steam_id: Some(id.clone()),
+                filter: e.filter.clone(),
             })
             .collect();
         new.sort_by_key(|c| c.name.to_lowercase());
@@ -1318,6 +1349,7 @@ impl Library {
                             name,
                             games: game.into_iter().collect(),
                             steam_id: Some(client::collections::new_id()),
+                            filter: None,
                         };
                         self.collapsed_groups.remove(&collection_key(&col));
                         self.collections.push(col);
@@ -4678,6 +4710,7 @@ impl Library {
                         ui.vertical(|ui| {
                             ui.set_width(total - side - 24.0);
                             self.dlc_strip(ui, t, ctx, id);
+                            self.screenshots_strip(ui, t, ctx, id);
                             self.updates_feed(ui, t, id);
                         });
                         ui.vertical(|ui| {
@@ -4689,6 +4722,7 @@ impl Library {
                     self.side_panels(ui, t, ctx, id, installed.as_ref(), owned.as_ref());
                     ui.add_space(16.0);
                     self.dlc_strip(ui, t, ctx, id);
+                    self.screenshots_strip(ui, t, ctx, id);
                     self.updates_feed(ui, t, id);
                 }
                 ui.add_space(40.0);
@@ -4845,6 +4879,51 @@ impl Library {
                 self.dialog = Some(Dialog::Uninstall);
             }
         }
+    }
+
+    /// Recent local screenshots for this game, as a horizontal strip.
+    fn screenshots_strip(&self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, id: AppId) {
+        let account = model::account_id(ctx.state.steam_id);
+        let shots = client::ingame::list_screenshots(&ctx.local.steam_root, account, id);
+        if shots.is_empty() {
+            return;
+        }
+        ui.add_space(16.0);
+        ui.horizontal(|ui| {
+            ui.label(w::text_semibold(t!("Screenshots"), 16.0, t.text));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if w::button(
+                    ui,
+                    t,
+                    None,
+                    t!("Manage screenshots"),
+                    w::Kind::Ghost,
+                    w::Size::Sm,
+                )
+                .clicked()
+                {
+                    ctx.navigate("screenshots", Some(id.to_string()));
+                }
+            });
+        });
+        ui.add_space(8.0);
+        egui::ScrollArea::horizontal()
+            .id_salt(("lib-shots-strip", id))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    for s in shots.iter().take(12) {
+                        let path = s.thumb.as_deref().unwrap_or(&s.path);
+                        let uri = format!("file://{}", path.to_string_lossy().replace('\\', "/"));
+                        let (r, resp) =
+                            ui.allocate_exact_size(vec2(176.0, 99.0), egui::Sense::click());
+                        w::paint_cover(ui, r, &uri, t.corner_small());
+                        if resp.clicked() {
+                            ctx.navigate("screenshots", Some(id.to_string()));
+                        }
+                        ui.add_space(6.0);
+                    }
+                });
+            });
     }
 
     /// DLC owned for this game, as a horizontal strip.
@@ -9298,6 +9377,7 @@ mod themed_library_tests {
             name: "My collection".into(),
             games: BTreeSet::new(),
             steam_id: None,
+            filter: None,
         });
 
         // Clicking the Collections button opens the Your Collections view and clears game selection.
@@ -9542,16 +9622,19 @@ mod themed_library_tests {
                 name: "Valve".into(),
                 games: [10, 20].into_iter().collect(),
                 steam_id: Some("uc-valve".into()),
+                filter: None,
             },
             Collection {
                 name: "Capcom".into(),
                 games: [30].into_iter().collect(),
                 steam_id: Some("uc-capcom".into()),
+                filter: None,
             },
             Collection {
                 name: "Empty".into(),
                 games: BTreeSet::new(),
                 steam_id: Some("uc-empty".into()),
+                filter: None,
             },
         ];
         let items = vec![
@@ -9642,11 +9725,13 @@ mod themed_library_tests {
                 name: "Capcom".into(),
                 games: [1].into_iter().collect(),
                 steam_id: Some("uc-1".into()),
+                filter: None,
             },
             Collection {
                 name: "Valve".into(),
                 games: [2].into_iter().collect(),
                 steam_id: Some("uc-2".into()),
+                filter: None,
             },
         ];
         let key = collection_key(&lib.collections[0]);
@@ -10012,6 +10097,7 @@ mod themed_library_tests {
             name: "Co-op".into(),
             games: BTreeSet::new(),
             steam_id: None,
+            filter: None,
         });
         library.custom.push(CustomGame {
             name: "Test".into(),
