@@ -68,6 +68,8 @@ fn custom_art_kind_id(kind: &str) -> Option<u8> {
         "capsule" => Some(0),
         "hero" => Some(1),
         "logo" => Some(2),
+        "header" => Some(3),
+        "icon" => Some(4),
         _ => None,
     }
 }
@@ -125,6 +127,26 @@ pub fn capsule(app: AppId) -> String {
 pub fn hero(app: AppId) -> String {
     custom_art(app, "hero").unwrap_or_else(|| art::hero(app))
 }
+pub fn header(app: AppId) -> String {
+    custom_art(app, "header").unwrap_or_else(|| art::header(app))
+}
+pub fn icon(app: AppId, hash: &str) -> String {
+    custom_art(app, "icon").unwrap_or_else(|| art::icon(app, hash))
+}
+
+/// Custom art with read-only fallback to Steam's `userdata/<account>/config/grid/`.
+pub fn custom_art_or_grid(
+    steam_root: &std::path::Path,
+    account_id: u32,
+    app: AppId,
+    kind: &str,
+) -> Option<String> {
+    custom_art(app, kind).or_else(|| {
+        crate::builtin::library_shortcuts::steam_grid_art(steam_root, account_id, app, kind)
+            .map(|p| crate::builtin::library_shortcuts::file_uri(&p))
+    })
+}
+
 pub fn logo(app: AppId) -> String {
     custom_art(app, "logo").unwrap_or_else(|| art::logo(app))
 }
@@ -2182,6 +2204,18 @@ impl Library {
                 t!("Shown over the background. Transparent PNG works best."),
                 vec2(220.0, 80.0),
             ),
+            (
+                "header",
+                t!("Header"),
+                t!("Shown in horizontal cards and recent shelves. Best at 460 × 215."),
+                vec2(180.0, 84.0),
+            ),
+            (
+                "icon",
+                t!("Icon"),
+                t!("Shown beside the game name in lists and menus. Square PNG works best."),
+                vec2(64.0, 64.0),
+            ),
         ] {
             w::panel(t).show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -2189,6 +2223,8 @@ impl Library {
                     let url = match kind {
                         "capsule" => capsule(app),
                         "hero" => hero(app),
+                        "header" => header(app),
+                        "icon" => custom_art(app, "icon").unwrap_or_default(),
                         _ => logo(app),
                     };
                     let (r, _) = ui.allocate_exact_size(size, Sense::hover());
@@ -2295,7 +2331,7 @@ fn ensure_real_custom_art_dir(app: AppId) -> Result<std::path::PathBuf, String> 
 }
 
 fn reset_custom_art(app: AppId, kind: &str) {
-    if !matches!(kind, "capsule" | "hero" | "logo") {
+    if !matches!(kind, "capsule" | "hero" | "logo" | "header" | "icon") {
         return;
     }
     let _guard = CUSTOM_ART_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -2322,7 +2358,7 @@ fn install_custom_art(src: &std::path::Path, app: AppId, kind: &str) -> Result<(
     use std::sync::atomic::{AtomicU64, Ordering};
     static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
-    if !matches!(kind, "capsule" | "hero" | "logo") {
+    if !matches!(kind, "capsule" | "hero" | "logo" | "header" | "icon") {
         return Err("invalid custom art kind".into());
     }
     let ext = src

@@ -59,6 +59,7 @@ pub struct Shared {
     overlay_vk: AtomicU32,
     shot_mods: AtomicU8,
     shot_vk: AtomicU32,
+    pending_point: Mutex<Option<(f32, f32)>>,
     out_tx: Mutex<Option<mpsc::Sender<FromGame>>>,
     started: AtomicBool,
     shutdown: AtomicBool,
@@ -89,6 +90,7 @@ impl Shared {
             overlay_vk: AtomicU32::new(ov.1),
             shot_mods: AtomicU8::new(sh.0),
             shot_vk: AtomicU32::new(sh.1),
+            pending_point: Mutex::new(None),
             out_tx: Mutex::new(None),
             started: AtomicBool::new(false),
             shutdown: AtomicBool::new(false),
@@ -151,6 +153,21 @@ impl Shared {
 
     pub fn take_screenshot_request(&self) -> bool {
         self.shot_requested.swap(false, Ordering::AcqRel)
+    }
+
+    pub fn set_pending_point(&self, x: f32, y: f32) {
+        *self.pending_point.lock().unwrap_or_else(|e| e.into_inner()) = Some((x, y));
+    }
+
+    pub fn take_pending_point(&self) -> Option<(f32, f32)> {
+        self.pending_point
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+    }
+
+    pub fn backbuffer_size(&self) -> (u32, u32) {
+        *self.size.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub fn send(&self, msg: FromGame) {
@@ -479,6 +496,9 @@ fn start_client() {
                         }
                         ToGame::TakeScreenshot => {
                             shared().request_screenshot();
+                        }
+                        ToGame::Point { x, y } => {
+                            shared().set_pending_point(x, y);
                         }
                         ToGame::Frame {
                             pixels_per_point,

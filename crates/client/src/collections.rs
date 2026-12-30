@@ -21,11 +21,146 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The Steam namespace that holds library collections.
 const NAMESPACE: u32 = 1;
 
+/// Steam filter group indices inside `filterSpec.filterGroups`.
+pub const GROUP_COUNT: usize = 9;
+pub const PLAY_STATE: usize = 1;
+pub const FEATURES: usize = 2;
+pub const TAGS: usize = 4;
+pub const SUBSCRIPTIONS: usize = 5;
+pub const FRIENDS: usize = 6;
+pub const LANGUAGES: usize = 7;
+pub const CATEGORIES: usize = 8;
+
+/// One Steam dynamic collection filter group (`rgOptions` + `bAcceptUnion`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FilterGroup {
+    pub options: Vec<u64>,
+    pub accept_union: bool,
+}
+
+/// Steam-compatible dynamic collection filter (`filterSpec`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DynamicFilter {
+    pub groups: Vec<FilterGroup>,
+    #[serde(default)]
+    pub search_text: String,
+}
+
+/// Game metadata evaluated against a [`DynamicFilter`].
+#[derive(Debug, Clone, Default)]
+pub struct GameFacts<'a> {
+    pub installed: bool,
+    pub played: bool,
+    pub runs_on_os: bool,
+    pub features: &'a [u64],
+    pub tags: &'a [u64],
+    pub languages: &'a [u64],
+    pub categories: &'a [u64],
+}
+
+impl DynamicFilter {
+    /// Parse a Steam `filterSpec` JSON object into a [`DynamicFilter`].
+    pub fn from_json(v: &Value) -> Option<Self> {
+        let arr = v.get("filterGroups")?.as_array()?;
+        let mut groups = Vec::with_capacity(arr.len());
+        for g in arr {
+            let options = g
+                .get("rgOptions")
+                .and_then(Value::as_array)
+                .map(|opts| opts.iter().filter_map(Value::as_u64).collect())
+                .unwrap_or_default();
+            let accept_union = g
+                .get("bAcceptUnion")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            groups.push(FilterGroup {
+                options,
+                accept_union,
+            });
+        }
+        let search_text = v
+            .get("strSearchText")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        Some(Self {
+            groups,
+            search_text,
+        })
+    }
+
+    /// Encode this filter as a Steam `filterSpec` JSON object.
+    pub fn to_json(&self) -> Value {
+        let mut groups = Vec::with_capacity(GROUP_COUNT.max(self.groups.len()));
+        for i in 0..GROUP_COUNT.max(self.groups.len()) {
+            let g = self.groups.get(i);
+            let opts: Vec<Value> = g
+                .map(|g| g.options.iter().copied().map(Value::from).collect())
+                .unwrap_or_default();
+            let union = g.is_some_and(|g| g.accept_union);
+            let mut obj = Map::new();
+            obj.insert("rgOptions".into(), Value::Array(opts));
+            obj.insert("bAcceptUnion".into(), Value::Bool(union));
+            groups.push(Value::Object(obj));
+        }
+        let mut root = Map::new();
+        root.insert("nFormatVersion".into(), Value::from(2));
+        root.insert(
+            "strSearchText".into(),
+            Value::String(self.search_text.clone()),
+        );
+        root.insert("filterGroups".into(), Value::Array(groups));
+        root.insert("setSuggestions".into(), Value::Array(Vec::new()));
+        Value::Object(root)
+    }
+
+    /// Returns true if `facts` satisfies all non-empty groups in this filter.
+    pub fn matches(&self, facts: &GameFacts<'_>) -> bool {
+        let group_match = |g: &FilterGroup, check: &dyn Fn(u64) -> bool| -> bool {
+            if g.options.is_empty() {
+                return true;
+            }
+            if g.accept_union {
+                g.options.iter().copied().any(check)
+            } else {
+                g.options.iter().copied().all(check)
+            }
+        };
+        for (idx, g) in self.groups.iter().enumerate() {
+            if g.options.is_empty() {
+                continue;
+            }
+            let ok = match idx {
+                PLAY_STATE => group_match(g, &|opt| match opt {
+                    1 => facts.installed,
+                    2 => facts.installed || facts.runs_on_os,
+                    3 => facts.played,
+                    4 => !facts.played,
+                    5 => facts.runs_on_os,
+                    _ => true,
+                }),
+                FEATURES => group_match(g, &|opt| facts.features.contains(&opt)),
+                TAGS => group_match(g, &|opt| facts.tags.contains(&opt)),
+                LANGUAGES => group_match(g, &|opt| facts.languages.contains(&opt)),
+                CATEGORIES => group_match(g, &|opt| facts.categories.contains(&opt)),
+                _ => true,
+            };
+            if !ok {
+                return false;
+            }
+        }
+        true
+    }
+}
+
 /// One collection's contents.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Entry {
     pub name: String,
     pub games: BTreeSet<AppId>,
+    /// Present for dynamic collections stored with a Steam `filterSpec`.
+    #[serde(default)]
+    pub filter: Option<DynamicFilter>,
 }
 
 /// Collections by Steam id ("favorite", "hidden", "uc-…").
@@ -85,6 +220,7 @@ pub fn merge(base: &Collections, local: &Collections, remote: &Collections) -> C
                     l.name.clone()
                 },
                 games: l.games.union(&r.games).copied().collect(),
+                filter: l.filter.clone().or_else(|| r.filter.clone()),
             }),
             (Some(b), Some(l), Some(r)) => {
                 let mut games: BTreeSet<AppId> = b.games.clone();
@@ -101,7 +237,16 @@ pub fn merge(base: &Collections, local: &Collections, remote: &Collections) -> C
                 } else {
                     r.name.clone()
                 };
-                Some(Entry { name, games })
+                let filter = if l.filter != b.filter {
+                    l.filter.clone()
+                } else {
+                    r.filter.clone()
+                };
+                Some(Entry {
+                    name,
+                    games,
+                    filter,
+                })
             }
         };
         if let Some(m) = merged {
@@ -144,7 +289,11 @@ pub fn value(old: Option<&str>, id: &str, e: &Entry) -> String {
         Value::from(e.games.iter().copied().collect::<Vec<AppId>>()),
     );
     map.insert("removed".into(), Value::Array(Vec::new()));
-    map.remove("filterSpec");
+    if let Some(filter) = &e.filter {
+        map.insert("filterSpec".into(), filter.to_json());
+    } else {
+        map.remove("filterSpec");
+    }
     Value::Object(map).to_string()
 }
 
@@ -231,6 +380,7 @@ mod tests {
         Entry {
             name: name.into(),
             games: games.iter().copied().collect(),
+            filter: None,
         }
     }
     fn map(items: &[(&str, Entry)]) -> Collections {
@@ -314,5 +464,48 @@ mod tests {
         let (a, b) = (new_id(), new_id());
         assert!(a.starts_with("uc-") && a.len() == 15);
         assert_ne!(a, b);
+    }
+
+    #[test]
+    fn dynamic_filter_round_trips_and_matches_facts() {
+        let mut groups = vec![FilterGroup::default(); GROUP_COUNT];
+        groups[PLAY_STATE] = FilterGroup {
+            options: vec![1, 3],
+            accept_union: false,
+        };
+        groups[FEATURES] = FilterGroup {
+            options: vec![1, 8],
+            accept_union: true,
+        };
+        let filter = DynamicFilter {
+            groups,
+            search_text: "Portal".into(),
+        };
+        let parsed = DynamicFilter::from_json(&filter.to_json()).unwrap();
+        assert_eq!(parsed, filter);
+        assert_eq!(parsed.search_text, "Portal");
+
+        let match_facts = GameFacts {
+            installed: true,
+            played: true,
+            features: &[8],
+            ..Default::default()
+        };
+        let miss_facts = GameFacts {
+            installed: true,
+            played: false,
+            features: &[8],
+            ..Default::default()
+        };
+        assert!(parsed.matches(&match_facts));
+        assert!(!parsed.matches(&miss_facts));
+
+        let entry = Entry {
+            name: "Played Coop".into(),
+            games: BTreeSet::new(),
+            filter: Some(filter),
+        };
+        let json: Value = serde_json::from_str(&value(None, "uc-dyn", &entry)).unwrap();
+        assert!(json.get("filterSpec").is_some());
     }
 }

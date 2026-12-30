@@ -8,16 +8,20 @@
 //! menu, Guide opens the menu and, pressed again there, leaves Big Picture.
 
 mod focus;
+pub(crate) mod idle;
 mod input;
 pub mod login;
 mod manage;
 mod menu;
+pub(crate) mod mouse;
 mod osk;
+pub(crate) mod over_game;
 mod paint;
 mod plugins;
 mod profile;
 pub(crate) mod quick_access;
-mod screens;
+pub(crate) mod screens;
+pub(crate) mod screensaver;
 mod settings;
 pub(crate) mod system;
 
@@ -219,6 +223,8 @@ pub struct BigPicture {
     quick_access: Option<quick_access::QuickAccess>,
     pub(crate) system: system::SystemMonitor,
     pub(crate) sys_status: system::SystemStatus,
+    pub(crate) saver: screensaver::Screensaver,
+    pub(crate) over_game: over_game::OverGame,
     pad: Option<mpsc::Receiver<PadEvent>>,
     last_tuned: Option<(bool, u8, u8)>,
     /// Controller presses waiting for the next frame.
@@ -766,6 +772,65 @@ pub fn poll(app: &mut SteamApp, ctx: &egui::Context, visible: bool) -> bool {
                 bp.osk.set_confirm_down(down);
             }
             PadEvent::Press(press) if signed_in || bp.active => {
+                if playing && app.overlay.is_enabled() && (!focused || app.overlay.open) {
+                    if press == Press::Guide {
+                        app.overlay.pad_mode = true;
+                        app.overlay.toggle();
+                        if let Some(s) = &app.overlay.ingame {
+                            s.wake_now();
+                        }
+                        crate::ingame::wake(ctx, std::time::Duration::ZERO);
+                        ctx.request_repaint();
+                        continue;
+                    }
+                    if app.overlay.open {
+                        match press {
+                            Press::B => app.overlay.open = false,
+                            Press::A if app.overlay.pad_mode => {
+                                app.overlay.pad_activate = true;
+                            }
+                            Press::Lb => {
+                                app.overlay.pad_tab = app.overlay.pad_tab.saturating_sub(1);
+                                app.overlay.pad_focus = 0;
+                            }
+                            Press::Rb => {
+                                app.overlay.pad_tab = (app.overlay.pad_tab + 1).min(3);
+                                app.overlay.pad_focus = 0;
+                            }
+                            Press::Move(Dir::Up) => {
+                                if let Some(s) = &mut app.overlay.ingame && !app.overlay.pad_mode {
+                                    s.pad_step(0);
+                                } else {
+                                    app.overlay.pad_focus = app.overlay.pad_focus.saturating_sub(1);
+                                }
+                            }
+                            Press::Move(Dir::Right) => {
+                                if let Some(s) = &mut app.overlay.ingame && !app.overlay.pad_mode {
+                                    s.pad_step(1);
+                                }
+                            }
+                            Press::Move(Dir::Down) => {
+                                if let Some(s) = &mut app.overlay.ingame && !app.overlay.pad_mode {
+                                    s.pad_step(2);
+                                } else {
+                                    app.overlay.pad_focus = app.overlay.pad_focus.saturating_add(1);
+                                }
+                            }
+                            Press::Move(Dir::Left) => {
+                                if let Some(s) = &mut app.overlay.ingame && !app.overlay.pad_mode {
+                                    s.pad_step(3);
+                                }
+                            }
+                            _ => {}
+                        }
+                        if let Some(s) = &app.overlay.ingame {
+                            s.wake_now();
+                        }
+                        crate::ingame::wake(ctx, std::time::Duration::ZERO);
+                        ctx.request_repaint();
+                        continue;
+                    }
+                }
                 show_window |= bp.handle_pad_press(ctx, press, focused, playing);
             }
             PadEvent::Press(_) => {}
@@ -1009,6 +1074,17 @@ impl BigPicture {
         let osk_active = self.osk_open() && !drawer_open && !self.launch_dialog;
         let mut submit = false;
 
+        // Check the screensaver before physical text editing so a wake key never modifies a hidden field.
+        let saver_busy = self.video_on || self.launch_dialog;
+        let saver_active = self.saver.is_active();
+        if saver_active {
+            let wake_presses = self.drain_pad_and_keys(&ctx, false);
+            let mut saver = std::mem::take(&mut self.saver);
+            let _ = saver.frame(app, ui, actions, !wake_presses.is_empty(), saver_busy);
+            self.saver = saver;
+            return;
+        }
+
         let field_focused = match page {
             Page::Search => self.focus.current == Some(screens::search_input_id()),
             Page::Chat(_) => self.focus.current == Some(screens::chat_input_id()),
@@ -1044,6 +1120,13 @@ impl BigPicture {
         } else {
             self.drain_pad_and_keys(&ctx, typing)
         };
+        let mut saver = std::mem::take(&mut self.saver);
+        let saver_busy = self.video_on || self.launch_dialog;
+        let saver_on = saver.frame(app, ui, actions, !presses.is_empty(), saver_busy);
+        self.saver = saver;
+        if saver_on {
+            return;
+        }
 
         if self.launch_dialog {
             for (press, _) in presses.drain(..) {
@@ -1328,12 +1411,27 @@ impl BigPicture {
         // Scroll the page: follow the focus, right-stick, or mouse wheel (only while no drawer/OSK blocks background).
         if !drawer_open {
             let page_has_own_scroll = matches!(self.page(), Page::Settings | Page::ProfileEdit);
+            let in_view = ui.rect_contains_pointer(view);
             let wheel = ui.input(|i| i.smooth_scroll_delta.y);
+            let drag = if in_view {
+                ui.input(|i| {
+                    if i.pointer.primary_down() {
+                        i.pointer.delta().y
+                    } else {
+                        0.0
+                    }
+                })
+            } else {
+                0.0
+            };
             let moved = self.focus.moved;
             let focused = self.focus.focused();
             let sc = self.scroll.entry(key).or_default();
-            if wheel != 0.0 && ui.rect_contains_pointer(view) && !page_has_own_scroll {
+            if wheel != 0.0 && in_view && !page_has_own_scroll {
                 sc.target -= wheel;
+            }
+            if drag != 0.0 && !page_has_own_scroll {
+                sc.target -= drag;
             }
             if f.stick_scroll != 0.0 && !page_has_own_scroll {
                 sc.target += f.stick_scroll;
@@ -1653,6 +1751,38 @@ impl BigPicture {
             self.open_quick_access(&ui.ctx().clone(), quick_access::Section::System, f.now);
         }
         rx = qa_r.left() - cluster_gap;
+
+        // Screensaver trigger button (`SUN_HORIZON`).
+        if f.app.prefs.bigpicture_saver != screensaver::OFF {
+            let sv_r = Rect::from_center_size(
+                pos2(rx - 22.0 * s, bar.center().y),
+                vec2(44.0 * s, 44.0 * s),
+            );
+            let sv_hit = self.focus.item(ui, top_saver_id(), sv_r, screen, Place::Bar);
+            p.circle_filled(
+                sv_r.center(),
+                22.0 * s,
+                w::mix(
+                    Color32::from_white_alpha(18),
+                    Color32::from_white_alpha(44),
+                    sv_hit.glow,
+                ),
+            );
+            p.text(
+                sv_r.center(),
+                Align2::CENTER_CENTER,
+                icons::SUN_HORIZON,
+                w::font(22.0 * s),
+                t.text,
+            );
+            if sv_hit.focused {
+                self.focus.ring_around(sv_r, 22.0 * s);
+            }
+            if sv_hit.activated {
+                self.saver.show_now(f.app.prefs.bigpicture_saver);
+            }
+            rx = sv_r.left() - cluster_gap;
+        }
 
         // Wall clock (`HH:MM`).
         if !self.sys_status.clock.is_empty() {
@@ -2409,6 +2539,10 @@ fn top_qa_id() -> Id {
     Id::unique("bp-top-qa")
 }
 
+fn top_saver_id() -> Id {
+    Id::unique("bp-top-saver")
+}
+
 fn top_avatar_id() -> Id {
     Id::unique("bp-top-avatar")
 }
@@ -2419,6 +2553,7 @@ fn is_bar_id(id: Id) -> bool {
         || id == top_playing_id()
         || id == top_bell_id()
         || id == top_qa_id()
+        || id == top_saver_id()
         || id == top_exit_id()
         || id == top_avatar_id()
 }

@@ -83,7 +83,7 @@ impl FpsCorner {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct AppFlags {
     pub close_to_tray: bool,
     /// Close an official Steam client started for a game once it exits.
@@ -103,6 +103,10 @@ pub struct AppFlags {
     pub smooth_scroll: bool,
     /// Draw the main window at most 60 times a second.
     pub cap_fps: bool,
+    /// Shortcut that opens the in-game overlay.
+    pub overlay_hotkey: String,
+    /// Shortcut that captures an in-game screenshot.
+    pub screenshot_hotkey: String,
     /// The one-time Steam-DRM launch notice has been shown and accepted.
     pub drm_host_ack: bool,
     /// Enable the in-game overlay.
@@ -777,7 +781,7 @@ pub(crate) fn switch(ui: &mut Ui, t: &Theme, title: &str, body: &str, value: &mu
 
 fn notifications(ui: &mut Ui, t: &Theme, flags: &SharedFlags) {
     w::page_title(ui, t, t!("Notifications"), None);
-    let mut f = *flags.lock().unwrap();
+    let mut f = flags.lock().unwrap().clone();
     boxed_group(ui, t, |ui| {
         switch(
             ui,
@@ -881,7 +885,7 @@ fn proton_version(ui: &mut Ui, t: &Theme) {
 
 fn downloads(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, flags: &SharedFlags) {
     w::page_title(ui, t, t!("Downloads"), None);
-    let mut f = *flags.lock().unwrap();
+    let mut f = flags.lock().unwrap().clone();
     boxed_group(ui, t, |ui| {
         switch(
             ui,
@@ -996,7 +1000,7 @@ fn cloud(ui: &mut Ui, t: &Theme, flags: &SharedFlags) {
         t!("Cloud"),
         Some(t!("Steam Cloud keeps your game data the same on every PC.")),
     );
-    let mut f = *flags.lock().unwrap();
+    let mut f = flags.lock().unwrap().clone();
     boxed_group(ui, t, |ui| {
         switch(
             ui,
@@ -1024,7 +1028,7 @@ fn accessibility(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, flags: &SharedFlags) {
             });
         });
     };
-    let mut f = *flags.lock().unwrap();
+    let mut f = flags.lock().unwrap().clone();
     boxed_group(ui, t, |ui| {
         row(
             ui,
@@ -1751,7 +1755,7 @@ fn interface(
     handler: &mut Option<bool>,
 ) {
     w::page_title(ui, t, t!("Interface"), None);
-    let mut f = *flags.lock().unwrap();
+    let mut f = flags.lock().unwrap().clone();
     w::card(t).show(ui, |ui| {
         ui.set_width(ui.available_width());
         let row = |ui: &mut Ui, title: &str, body: &str, value: &mut bool| {
@@ -1822,6 +1826,221 @@ fn interface(
     });
 }
 
+fn hotkey_row(ui: &mut Ui, t: &Theme, label: &str, id_salt: &'static str, current: &mut String) {
+    let active_id = egui::Id::unique("hk-cap-active");
+    let active_slot = ui
+        .ctx()
+        .data(|d| d.get_temp::<Option<&'static str>>(active_id).flatten());
+    let mut capturing = active_slot == Some(id_salt);
+    let held = if capturing {
+        ui.ctx().input(|i| i.modifiers)
+    } else {
+        egui::Modifiers::NONE
+    };
+    if capturing {
+        let mut captured: Option<Option<String>> = None;
+        ui.ctx().input_mut(|i| {
+            let frame_mods = i.modifiers;
+            let mut keep = Vec::with_capacity(i.events.len());
+            for ev in std::mem::take(&mut i.events) {
+                if captured.is_some() {
+                    keep.push(ev);
+                    continue;
+                }
+                match &ev {
+                    egui::Event::Key {
+                        key,
+                        physical_key,
+                        pressed: true,
+                        repeat,
+                        modifiers,
+                    } => {
+                        if *repeat {
+                            continue;
+                        }
+                        let mods = *modifiers;
+                        if *key == egui::Key::Escape
+                            && !mods.ctrl
+                            && !mods.command
+                            && !mods.alt
+                            && !mods.shift
+                        {
+                            captured = Some(None);
+                            continue;
+                        }
+                        // Prefer logical key (AZERTY etc.) with physical fallback (Cyrillic etc.).
+                        if let Some(key_name) =
+                            hotkey_key_name(*key).or_else(|| physical_key.and_then(hotkey_key_name))
+                        {
+                            let mut parts = Vec::new();
+                            if mods.ctrl || mods.command {
+                                parts.push("ctrl".to_string());
+                            }
+                            if mods.alt {
+                                parts.push("alt".to_string());
+                            }
+                            if mods.shift {
+                                parts.push("shift".to_string());
+                            }
+                            parts.push(key_name.to_string());
+                            captured = Some(Some(parts.join("+")));
+                            continue;
+                        }
+                        keep.push(ev);
+                    }
+                    egui::Event::Copy if frame_mods.ctrl || frame_mods.command => {
+                        captured = Some(Some(format_mods_and_key(frame_mods, "C")));
+                    }
+                    egui::Event::Cut if frame_mods.ctrl || frame_mods.command => {
+                        captured = Some(Some(format_mods_and_key(frame_mods, "X")));
+                    }
+                    egui::Event::Paste(_) if frame_mods.ctrl || frame_mods.command => {
+                        captured = Some(Some(format_mods_and_key(frame_mods, "V")));
+                    }
+                    _ => keep.push(ev),
+                }
+            }
+            i.events = keep;
+        });
+        if let Some(result) = captured {
+            capturing = false;
+            if let Some(spec) = result {
+                *current = spec;
+            }
+            ui.ctx()
+                .data_mut(|d| d.insert_temp::<Option<&'static str>>(active_id, None));
+        } else {
+            ui.ctx().request_repaint();
+        }
+    }
+    let preview = if capturing {
+        let mut parts = Vec::new();
+        if held.ctrl || held.command {
+            parts.push("Ctrl");
+        }
+        if held.alt {
+            parts.push("Alt");
+        }
+        if held.shift {
+            parts.push("Shift");
+        }
+        if parts.is_empty() {
+            t!("Press a key...").to_string()
+        } else {
+            format!("{}+...", parts.join("+"))
+        }
+    } else {
+        current.clone()
+    };
+    ui.horizontal(|ui| {
+        ui.label(w::text_medium(label, 14.0, t.text));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if w::button(
+                ui,
+                t,
+                None,
+                &preview,
+                if capturing {
+                    w::Kind::Primary
+                } else {
+                    w::Kind::Secondary
+                },
+                w::Size::Sm,
+            )
+            .clicked()
+            {
+                let next = if capturing { None } else { Some(id_salt) };
+                ui.ctx()
+                    .data_mut(|d| d.insert_temp::<Option<&'static str>>(active_id, next));
+            }
+        });
+    });
+}
+
+fn format_mods_and_key(mods: egui::Modifiers, key: &str) -> String {
+    let mut parts = Vec::new();
+    if mods.ctrl || mods.command {
+        parts.push("ctrl".to_string());
+    }
+    if mods.alt {
+        parts.push("alt".to_string());
+    }
+    if mods.shift {
+        parts.push("shift".to_string());
+    }
+    parts.push(key.to_string());
+    parts.join("+")
+}
+
+fn hotkey_key_name(key: egui::Key) -> Option<&'static str> {
+    use egui::Key;
+    Some(match key {
+        Key::A => "A",
+        Key::B => "B",
+        Key::C => "C",
+        Key::D => "D",
+        Key::E => "E",
+        Key::F => "F",
+        Key::G => "G",
+        Key::H => "H",
+        Key::I => "I",
+        Key::J => "J",
+        Key::K => "K",
+        Key::L => "L",
+        Key::M => "M",
+        Key::N => "N",
+        Key::O => "O",
+        Key::P => "P",
+        Key::Q => "Q",
+        Key::R => "R",
+        Key::S => "S",
+        Key::T => "T",
+        Key::U => "U",
+        Key::V => "V",
+        Key::W => "W",
+        Key::X => "X",
+        Key::Y => "Y",
+        Key::Z => "Z",
+        Key::Num0 => "0",
+        Key::Num1 => "1",
+        Key::Num2 => "2",
+        Key::Num3 => "3",
+        Key::Num4 => "4",
+        Key::Num5 => "5",
+        Key::Num6 => "6",
+        Key::Num7 => "7",
+        Key::Num8 => "8",
+        Key::Num9 => "9",
+        Key::F1 => "F1",
+        Key::F2 => "F2",
+        Key::F3 => "F3",
+        Key::F4 => "F4",
+        Key::F5 => "F5",
+        Key::F6 => "F6",
+        Key::F7 => "F7",
+        Key::F8 => "F8",
+        Key::F9 => "F9",
+        Key::F10 => "F10",
+        Key::F11 => "F11",
+        Key::F12 => "F12",
+        Key::Tab => "Tab",
+        Key::Space => "Space",
+        Key::Enter => "Enter",
+        Key::Backspace => "Backspace",
+        Key::Insert => "Insert",
+        Key::Delete => "Delete",
+        Key::Home => "Home",
+        Key::End => "End",
+        Key::PageUp => "PageUp",
+        Key::PageDown => "PageDown",
+        Key::ArrowUp => "ArrowUp",
+        Key::ArrowDown => "ArrowDown",
+        Key::ArrowLeft => "ArrowLeft",
+        Key::ArrowRight => "ArrowRight",
+        _ => return None,
+    })
+}
+
 fn overlay(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, flags: &SharedFlags) {
     w::page_title(ui, t, t!("In-game overlay"), None);
     let mut f = flags.lock().unwrap();
@@ -1840,6 +2059,22 @@ fn overlay(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, flags: &SharedFlags) {
                 ui.add(toggle(&mut f.overlay_enabled));
             });
         });
+        ui.add_space(10.0);
+        let prev_ov = f.overlay_hotkey.clone();
+        let prev_sh = f.screenshot_hotkey.clone();
+        hotkey_row(ui, t, t!("Overlay shortcut"), "overlay-hk", &mut f.overlay_hotkey);
+        ui.add_space(6.0);
+        hotkey_row(ui, t, t!("Screenshot shortcut"), "shot-hk", &mut f.screenshot_hotkey);
+        let ov_vk = crate::overlay::parse_hotkey_vk(&f.overlay_hotkey);
+        let sh_vk = crate::overlay::parse_hotkey_vk(&f.screenshot_hotkey);
+        if ov_vk.is_some() && ov_vk == sh_vk {
+            if f.overlay_hotkey != prev_ov {
+                f.overlay_hotkey = prev_ov;
+            }
+            if f.screenshot_hotkey != prev_sh {
+                f.screenshot_hotkey = prev_sh;
+            }
+        }
         ui.add_space(10.0);
         if w::button(ui, t, Some(icons::EYE), t!("Preview overlay"), w::Kind::Secondary, w::Size::Md).clicked() {
             ctx.act(Action::ToggleOverlay);

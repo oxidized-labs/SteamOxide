@@ -2047,6 +2047,13 @@ fn input_loop() {
 
         while shared().is_open() && !shared().is_shutdown() {
             refresh_keys(&mut cur_ov, &mut cur_sh);
+            if let Some((px, py)) = shared().take_pending_point() {
+                let (bw, bh) = shared().backbuffer_size();
+                if bw > 0 && bh > 0 && win_w > 0 && win_h > 0 {
+                    virt_cursor.x = (px * win_w as f32 / bw as f32).clamp(0.0, (win_w - 1) as f32);
+                    virt_cursor.y = (py * win_h as f32 / bh as f32).clamp(0.0, (win_h - 1) as f32);
+                }
+            }
             ticks = ticks.wrapping_add(1);
 
             // Transition cleanly if the game switched to a native Wayland surface.
