@@ -10,10 +10,16 @@ pub use ::voice::ptt;
 use crate::{Event, Sink};
 use machine::{Action, Input, Machine, Notice, Reply, Session};
 use model::SteamId;
-use model::voice::{AudioDevice, Call, CallEnd, CallPhase, CallTarget, Participant, VoiceEvent, VoiceOp, VoiceSettings, VoiceState};
+use model::voice::{
+    AudioDevice, Call, CallEnd, CallPhase, CallTarget, Participant, VoiceEvent, VoiceOp,
+    VoiceSettings, VoiceState,
+};
 use net::{Connection, Packet};
 use proto::webui::*;
-use proto::{CChatRoomJoinVoiceChatRequest, CChatRoomJoinVoiceChatResponse, CChatRoomLeaveVoiceChatRequest, CChatRoomLeaveVoiceChatResponse, CChatRoomNotifyShouldRejoinChatRoomVoiceChatNotification};
+use proto::{
+    CChatRoomJoinVoiceChatRequest, CChatRoomJoinVoiceChatResponse, CChatRoomLeaveVoiceChatRequest,
+    CChatRoomLeaveVoiceChatResponse, CChatRoomNotifyShouldRejoinChatRoomVoiceChatNotification,
+};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
@@ -68,7 +74,10 @@ impl Voice {
     pub fn spawn(sink: Sink) -> Self {
         let (tx, rx) = mpsc::unbounded_channel();
         tokio::spawn(run(rx, tx.clone(), sink));
-        Self { tx, test: Default::default() }
+        Self {
+            tx,
+            test: Default::default(),
+        }
     }
 
     pub fn set_connection(&self, conn: Connection, me: SteamId) {
@@ -87,7 +96,9 @@ impl Voice {
     /// whether this person's calls should reach you.
     pub fn route(&self, name: &str, p: &Packet, may_ring: impl Fn(SteamId) -> bool) -> bool {
         let method = name.split('#').next().unwrap_or(name);
-        let Some(parsed) = parse(method, p) else { return false };
+        let Some(parsed) = parse(method, p) else {
+            return false;
+        };
         match parsed {
             Ok(notices) => {
                 for n in notices {
@@ -98,7 +109,9 @@ impl Voice {
                             }
                         }
                         Notice::CallRequested { from, .. } if !may_ring(*from) => {
-                            tracing::debug!("voice: ignoring a call (not a friend, blocked, invisible or busy)");
+                            tracing::debug!(
+                                "voice: ignoring a call (not a friend, blocked, invisible or busy)"
+                            );
                             continue;
                         }
                         _ => {}
@@ -146,21 +159,88 @@ fn parse(method: &str, p: &Packet) -> Option<Result<Vec<Notice>, net::Error>> {
         no_mic: s.user_has_no_mic_for_session(),
     };
     Some(match method {
-        "WebRTCClientNotifications.NotifyWebRTCSessionConnected" => p.body::<CWebRtcWebRtcSessionConnectedNotification>().map(|n| {
-            vec![Notice::SessionConnected(Session { ssrc: n.ssrc(), client_ip: n.client_ip(), client_port: n.client_port(), server_ip: n.server_ip(), server_port: n.server_port() })]
-        }),
-        "WebRTCClientNotifications.NotifyWebRTCUpdateRemoteDescription" => p.body::<CWebRtcWebRtcUpdateRemoteDescriptionNotification>().map(|n| {
-            let kind = serde_json::from_str::<serde_json::Value>(n.remote_description()).ok().and_then(|v| v["type"].as_str().map(str::to_string)).unwrap_or_default();
-            vec![Notice::Remote { kind, version: n.remote_description_version(), streams: n.ssrcs_to_accountids.iter().map(|m| (m.ssrc(), m.accountid())).collect() }]
-        }),
-        "VoiceChatClient.NotifyOneOnOneChatRequested" => p.body::<CVoiceChatOneOnOneChatRequestedNotification>().map(|n| vec![Notice::CallRequested { voice_chat: n.voice_chatid(), from: n.steamid_partner() }]),
-        "VoiceChatClient.NotifyOneOnOneChatResponse" => p.body::<CVoiceChatOneOnOneChatRequestResponseNotification>().map(|n| vec![Notice::CallResponse { voice_chat: n.voicechat_id(), from: n.steamid_partner(), accepted: n.accepted_request() }]),
-        "VoiceChatClient.NotifyUserJoinedVoiceChat" => p.body::<CVoiceChatUserJoinedVoiceChatNotification>().map(|n| vec![Notice::UserJoined { voice_chat: n.voice_chatid(), user: n.user_steamid() }]),
-        "VoiceChatClient.NotifyUserLeftVoiceChat" => p.body::<CVoiceChatUserLeftVoiceChatNotification>().map(|n| vec![Notice::UserLeft { voice_chat: n.voice_chatid(), user: n.user_steamid() }]),
-        "VoiceChatClient.NotifyUserVoiceStatus" => p.body::<CVoiceChatUserVoiceStatusNotification>().map(|n| vec![status(&n)]),
-        "VoiceChatClient.NotifyAllUsersVoiceStatus" => p.body::<CVoiceChatAllMembersStatusNotification>().map(|n| n.users.iter().map(status).collect()),
-        "VoiceChatClient.NotifyVoiceChatEnded" => p.body::<CVoiceChatVoiceChatEndedNotification>().map(|n| vec![Notice::Ended { voice_chat: n.voice_chatid() }]),
-        "ChatRoomClient.NotifyShouldRejoinChatRoomVoiceChat" => p.body::<CChatRoomNotifyShouldRejoinChatRoomVoiceChatNotification>().map(|n| vec![Notice::Rejoin { group: n.chat_group_id(), room: n.chat_id() }]),
+        "WebRTCClientNotifications.NotifyWebRTCSessionConnected" => p
+            .body::<CWebRtcWebRtcSessionConnectedNotification>()
+            .map(|n| {
+                vec![Notice::SessionConnected(Session {
+                    ssrc: n.ssrc(),
+                    client_ip: n.client_ip(),
+                    client_port: n.client_port(),
+                    server_ip: n.server_ip(),
+                    server_port: n.server_port(),
+                })]
+            }),
+        "WebRTCClientNotifications.NotifyWebRTCUpdateRemoteDescription" => p
+            .body::<CWebRtcWebRtcUpdateRemoteDescriptionNotification>()
+            .map(|n| {
+                let kind = serde_json::from_str::<serde_json::Value>(n.remote_description())
+                    .ok()
+                    .and_then(|v| v["type"].as_str().map(str::to_string))
+                    .unwrap_or_default();
+                vec![Notice::Remote {
+                    kind,
+                    version: n.remote_description_version(),
+                    streams: n
+                        .ssrcs_to_accountids
+                        .iter()
+                        .map(|m| (m.ssrc(), m.accountid()))
+                        .collect(),
+                }]
+            }),
+        "VoiceChatClient.NotifyOneOnOneChatRequested" => p
+            .body::<CVoiceChatOneOnOneChatRequestedNotification>()
+            .map(|n| {
+                vec![Notice::CallRequested {
+                    voice_chat: n.voice_chatid(),
+                    from: n.steamid_partner(),
+                }]
+            }),
+        "VoiceChatClient.NotifyOneOnOneChatResponse" => p
+            .body::<CVoiceChatOneOnOneChatRequestResponseNotification>()
+            .map(|n| {
+                vec![Notice::CallResponse {
+                    voice_chat: n.voicechat_id(),
+                    from: n.steamid_partner(),
+                    accepted: n.accepted_request(),
+                }]
+            }),
+        "VoiceChatClient.NotifyUserJoinedVoiceChat" => p
+            .body::<CVoiceChatUserJoinedVoiceChatNotification>()
+            .map(|n| {
+                vec![Notice::UserJoined {
+                    voice_chat: n.voice_chatid(),
+                    user: n.user_steamid(),
+                }]
+            }),
+        "VoiceChatClient.NotifyUserLeftVoiceChat" => p
+            .body::<CVoiceChatUserLeftVoiceChatNotification>()
+            .map(|n| {
+                vec![Notice::UserLeft {
+                    voice_chat: n.voice_chatid(),
+                    user: n.user_steamid(),
+                }]
+            }),
+        "VoiceChatClient.NotifyUserVoiceStatus" => p
+            .body::<CVoiceChatUserVoiceStatusNotification>()
+            .map(|n| vec![status(&n)]),
+        "VoiceChatClient.NotifyAllUsersVoiceStatus" => p
+            .body::<CVoiceChatAllMembersStatusNotification>()
+            .map(|n| n.users.iter().map(status).collect()),
+        "VoiceChatClient.NotifyVoiceChatEnded" => {
+            p.body::<CVoiceChatVoiceChatEndedNotification>().map(|n| {
+                vec![Notice::Ended {
+                    voice_chat: n.voice_chatid(),
+                }]
+            })
+        }
+        "ChatRoomClient.NotifyShouldRejoinChatRoomVoiceChat" => p
+            .body::<CChatRoomNotifyShouldRejoinChatRoomVoiceChatNotification>()
+            .map(|n| {
+                vec![Notice::Rejoin {
+                    group: n.chat_group_id(),
+                    room: n.chat_id(),
+                }]
+            }),
         _ => return None,
     })
 }
@@ -170,7 +250,10 @@ fn settings_path() -> std::path::PathBuf {
 }
 
 fn load_settings() -> VoiceSettings {
-    std::fs::read(settings_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    std::fs::read(settings_path())
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
 }
 
 fn save_settings(s: &VoiceSettings) {
@@ -186,8 +269,18 @@ fn save_settings(s: &VoiceSettings) {
 
 fn list_devices() -> VoiceEvent {
     let d = voice::audio::devices();
-    let convert = |l: Vec<voice::Device>| l.into_iter().map(|d| AudioDevice { id: d.id, name: d.name }).collect();
-    VoiceEvent::Devices { inputs: convert(d.inputs), outputs: convert(d.outputs) }
+    let convert = |l: Vec<voice::Device>| {
+        l.into_iter()
+            .map(|d| AudioDevice {
+                id: d.id,
+                name: d.name,
+            })
+            .collect()
+    };
+    VoiceEvent::Devices {
+        inputs: convert(d.inputs),
+        outputs: convert(d.outputs),
+    }
 }
 
 /// Carries out what the [`Machine`] says.
@@ -204,18 +297,29 @@ struct Runner {
 
 impl Runner {
     /// Ask Steam something, and hand the answer to the call that asked.
-    fn ask<Req, Resp>(&self, generation: u64, method: &'static str, req: Req, done: impl FnOnce(Result<Resp, String>) -> Reply + Send + 'static)
-    where
+    fn ask<Req, Resp>(
+        &self,
+        generation: u64,
+        method: &'static str,
+        req: Req,
+        done: impl FnOnce(Result<Resp, String>) -> Reply + Send + 'static,
+    ) where
         Req: prost::Message + Send + 'static,
         Resp: prost::Message + Default + Send + 'static,
     {
         let tx = self.tx.clone();
         let Some(conn) = self.conn.clone() else {
-            let _ = tx.send(Msg::ForCall(generation, Input::Reply(done(Err("Not connected to Steam".to_string())))));
+            let _ = tx.send(Msg::ForCall(
+                generation,
+                Input::Reply(done(Err("Not connected to Steam".to_string()))),
+            ));
             return;
         };
         tokio::spawn(async move {
-            let r = conn.call::<_, Resp>(method, &req).await.map_err(|e| e.to_string());
+            let r = conn
+                .call::<_, Resp>(method, &req)
+                .await
+                .map_err(|e| e.to_string());
             let _ = tx.send(Msg::ForCall(generation, Input::Reply(done(r))));
         });
     }
@@ -226,7 +330,9 @@ impl Runner {
         Req: prost::Message + Send + 'static,
         Resp: prost::Message + Default + Send + 'static,
     {
-        let Some(conn) = self.conn.clone() else { return };
+        let Some(conn) = self.conn.clone() else {
+            return;
+        };
         tokio::spawn(async move {
             if let Err(e) = conn.call::<_, Resp>(method, &req).await {
                 tracing::debug!("voice: {method} failed: {e}");
@@ -242,7 +348,8 @@ impl Runner {
 
     fn start_engine(&mut self, answer: &str, generation: u64, m: &Machine) -> Result<(), String> {
         let mut link = self.link.take().ok_or("no connection to answer")?;
-        let answer = Description::from_json(answer).map_err(|e| format!("Couldn't read Steam's answer: {e}"))?;
+        let answer = Description::from_json(answer)
+            .map_err(|e| format!("Couldn't read Steam's answer: {e}"))?;
         link.apply_answer(&answer)?;
         let config = EngineConfig {
             input: m.settings.input.clone(),
@@ -280,38 +387,103 @@ impl Runner {
                     let mut link = Link::new();
                     let offer = link.offer();
                     self.link = Some(link);
-                    let req = CWebRtcClientInitiateWebRtcConnectionRequest { sdp: Some(offer), browser_name: Some("SteamOxide".to_string()), browser_version: Some(env!("CARGO_PKG_VERSION").to_string()) };
-                    self.ask(g, "WebRTCClient.InitiateWebRTCConnection#1", req, |r: Result<CWebRtcClientInitiateWebRtcConnectionResponse, String>| Reply::Offer(r.map(|a| a.remote_description().to_string())));
+                    let req = CWebRtcClientInitiateWebRtcConnectionRequest {
+                        sdp: Some(offer),
+                        browser_name: Some("SteamOxide".to_string()),
+                        browser_version: Some(env!("CARGO_PKG_VERSION").to_string()),
+                    };
+                    self.ask(
+                        g,
+                        "WebRTCClient.InitiateWebRTCConnection#1",
+                        req,
+                        |r: Result<CWebRtcClientInitiateWebRtcConnectionResponse, String>| {
+                            Reply::Offer(r.map(|a| a.remote_description().to_string()))
+                        },
+                    );
                 }
                 Action::StartEngine { answer } => {
                     if let Err(e) = self.start_engine(&answer, g, m) {
-                        let _ = self.tx.send(Msg::ForCall(g, Input::Engine(voice::EngineEvent::Failed(e))));
+                        let _ = self.tx.send(Msg::ForCall(
+                            g,
+                            Input::Engine(voice::EngineEvent::Failed(e)),
+                        ));
                     }
                 }
                 Action::StopEngine => self.stop_engine(),
                 Action::JoinRoom { group, room } => {
-                    let req = CChatRoomJoinVoiceChatRequest { chat_group_id: Some(group), chat_id: Some(room) };
-                    self.ask(g, "ChatRoom.JoinVoiceChat#1", req, |r: Result<CChatRoomJoinVoiceChatResponse, String>| Reply::Joined(r.map(|a| a.voice_chatid())));
+                    let req = CChatRoomJoinVoiceChatRequest {
+                        chat_group_id: Some(group),
+                        chat_id: Some(room),
+                    };
+                    self.ask(
+                        g,
+                        "ChatRoom.JoinVoiceChat#1",
+                        req,
+                        |r: Result<CChatRoomJoinVoiceChatResponse, String>| {
+                            Reply::Joined(r.map(|a| a.voice_chatid()))
+                        },
+                    );
                 }
                 Action::LeaveRoom { group, room } => {
-                    self.tell::<_, CChatRoomLeaveVoiceChatResponse>("ChatRoom.LeaveVoiceChat#1", CChatRoomLeaveVoiceChatRequest { chat_group_id: Some(group), chat_id: Some(room) });
+                    self.tell::<_, CChatRoomLeaveVoiceChatResponse>(
+                        "ChatRoom.LeaveVoiceChat#1",
+                        CChatRoomLeaveVoiceChatRequest {
+                            chat_group_id: Some(group),
+                            chat_id: Some(room),
+                        },
+                    );
                 }
                 Action::RequestCall(friend) => {
-                    let req = CVoiceChatRequestOneOnOneChatRequest { steamid_partner: Some(friend) };
-                    self.ask(g, "VoiceChat.RequestOneOnOneChat#1", req, |r: Result<CVoiceChatRequestOneOnOneChatResponse, String>| Reply::Requested(r.map(|a| a.voice_chatid())));
+                    let req = CVoiceChatRequestOneOnOneChatRequest {
+                        steamid_partner: Some(friend),
+                    };
+                    self.ask(
+                        g,
+                        "VoiceChat.RequestOneOnOneChat#1",
+                        req,
+                        |r: Result<CVoiceChatRequestOneOnOneChatResponse, String>| {
+                            Reply::Requested(r.map(|a| a.voice_chatid()))
+                        },
+                    );
                 }
-                Action::AnswerCall { friend, voice_chat, accept } => {
-                    let req = CVoiceChatAnswerOneOnOneChatRequest { voice_chatid: Some(voice_chat), steamid_partner: Some(friend), accepted_request: Some(accept) };
+                Action::AnswerCall {
+                    friend,
+                    voice_chat,
+                    accept,
+                } => {
+                    let req = CVoiceChatAnswerOneOnOneChatRequest {
+                        voice_chatid: Some(voice_chat),
+                        steamid_partner: Some(friend),
+                        accepted_request: Some(accept),
+                    };
                     if accept {
-                        self.ask(g, "VoiceChat.AnswerOneOnOneChat#1", req, |r: Result<CVoiceChatAnswerOneOnOneChatResponse, String>| Reply::Answered(r.map(|_| ())));
+                        self.ask(
+                            g,
+                            "VoiceChat.AnswerOneOnOneChat#1",
+                            req,
+                            |r: Result<CVoiceChatAnswerOneOnOneChatResponse, String>| {
+                                Reply::Answered(r.map(|_| ()))
+                            },
+                        );
                     } else {
-                        self.tell::<_, CVoiceChatAnswerOneOnOneChatResponse>("VoiceChat.AnswerOneOnOneChat#1", req);
+                        self.tell::<_, CVoiceChatAnswerOneOnOneChatResponse>(
+                            "VoiceChat.AnswerOneOnOneChat#1",
+                            req,
+                        );
                     }
                 }
                 Action::EndCall(friend) => {
-                    self.tell::<_, CVoiceChatEndOneOnOneChatResponse>("VoiceChat.EndOneOnOneChat#1", CVoiceChatEndOneOnOneChatRequest { steamid_partner: Some(friend) });
+                    self.tell::<_, CVoiceChatEndOneOnOneChatResponse>(
+                        "VoiceChat.EndOneOnOneChat#1",
+                        CVoiceChatEndOneOnOneChatRequest {
+                            steamid_partner: Some(friend),
+                        },
+                    );
                 }
-                Action::Report { voice_chat, session: s } => {
+                Action::Report {
+                    voice_chat,
+                    session: s,
+                } => {
                     let req = CVoiceChatUpdateVoiceChatWebRtcDataRequest {
                         voice_chatid: Some(voice_chat),
                         ip_webrtc_server: Some(s.server_ip),
@@ -319,15 +491,29 @@ impl Runner {
                         ip_webrtc_client: Some(s.client_ip),
                         port_webrtc_client: Some(s.client_port),
                         ssrc_my_sending_stream: Some(s.ssrc),
-                        user_agent: Some(concat!("SteamOxide/", env!("CARGO_PKG_VERSION")).to_string()),
+                        user_agent: Some(
+                            concat!("SteamOxide/", env!("CARGO_PKG_VERSION")).to_string(),
+                        ),
                         has_audio_worklets_support: Some(false),
                         has_webrtc_data_channel: Some(false),
                         accepts_webrtc_video: Some(false),
                         sends_webrtc_video: Some(false),
                     };
-                    self.ask(g, "VoiceChat.UpdateVoiceChatWebRTCData#1", req, |r: Result<CVoiceChatUpdateVoiceChatWebRtcDataResponse, String>| Reply::Reported(r.map(|_| ())));
+                    self.ask(
+                        g,
+                        "VoiceChat.UpdateVoiceChatWebRTCData#1",
+                        req,
+                        |r: Result<CVoiceChatUpdateVoiceChatWebRtcDataResponse, String>| {
+                            Reply::Reported(r.map(|_| ()))
+                        },
+                    );
                 }
-                Action::SendStatus { voice_chat, muted, deaf, no_mic } => {
+                Action::SendStatus {
+                    voice_chat,
+                    muted,
+                    deaf,
+                    no_mic,
+                } => {
                     if let Some(conn) = &self.conn {
                         let req = CVoiceChatUserVoiceStatusNotification {
                             voice_chatid: Some(voice_chat),
@@ -338,12 +524,17 @@ impl Runner {
                             user_webaudio_sample_rate: Some(voice::codec::SAMPLE_RATE as i32),
                             user_sends_video: Some(false),
                         };
-                        if let Err(e) = conn.notify_service("VoiceChat.NotifyUserVoiceStatus#1", &req) {
+                        if let Err(e) =
+                            conn.notify_service("VoiceChat.NotifyUserVoiceStatus#1", &req)
+                        {
                             tracing::debug!("voice: status not sent: {e}");
                         }
                     }
                 }
-                Action::Acknowledge { version, session: s } => {
+                Action::Acknowledge {
+                    version,
+                    session: s,
+                } => {
                     let req = CWebRtcClientAcknowledgeUpdatedRemoteDescriptionRequest {
                         ip_webrtc_server: Some(s.server_ip),
                         port_webrtc_server: Some(s.server_port),
@@ -351,7 +542,10 @@ impl Runner {
                         port_webrtc_session_client: Some(s.client_port),
                         remote_description_version: Some(version),
                     };
-                    self.tell::<_, CWebRtcClientAcknowledgeUpdatedRemoteDescriptionResponse>("WebRTCClient.AcknowledgeUpdatedRemoteDescription#1", req);
+                    self.tell::<_, CWebRtcClientAcknowledgeUpdatedRemoteDescriptionResponse>(
+                        "WebRTCClient.AcknowledgeUpdatedRemoteDescription#1",
+                        req,
+                    );
                 }
                 Action::Transmit(on) => self.engine(|e| e.set_transmit(on)),
                 Action::Mute(on) => self.engine(|e| e.set_muted(on)),
@@ -363,7 +557,9 @@ impl Runner {
                 Action::PushToTalk(key) => self.engine(|e| e.set_push_to_talk(key)),
                 Action::InputDevice(d) => self.engine(|e| e.set_input_device(d)),
                 Action::OutputDevice(d) => self.engine(|e| e.set_output_device(d)),
-                Action::Ring(on) => self.ring = on.then(|| Ringer::start(m.settings.output.clone())),
+                Action::Ring(on) => {
+                    self.ring = on.then(|| Ringer::start(m.settings.output.clone()))
+                }
                 Action::RingTimer => {
                     let tx = self.tx.clone();
                     tokio::spawn(async move {
@@ -391,7 +587,15 @@ async fn run(mut rx: mpsc::UnboundedReceiver<Msg>, tx: mpsc::UnboundedSender<Msg
     let settings = load_settings();
     sink(Event::Voice(VoiceEvent::Settings(settings.clone())));
     let mut machine = Machine::new(0, settings);
-    let mut runner = Runner { conn: None, tx, sink: sink.clone(), link: None, engine: None, ring: None, save_pending: false };
+    let mut runner = Runner {
+        conn: None,
+        tx,
+        sink: sink.clone(),
+        link: None,
+        engine: None,
+        ring: None,
+        save_pending: false,
+    };
     let mut shown = VoiceState::default();
     while let Some(msg) = rx.recv().await {
         let input = match msg {
@@ -443,7 +647,10 @@ async fn run(mut rx: mpsc::UnboundedReceiver<Msg>, tx: mpsc::UnboundedSender<Msg
     }
 }
 
-async fn run_test(conn: &Connection, mut notices: mpsc::UnboundedReceiver<Session>) -> Result<ConnectionTest, String> {
+async fn run_test(
+    conn: &Connection,
+    mut notices: mpsc::UnboundedReceiver<Session>,
+) -> Result<ConnectionTest, String> {
     let mut link = Link::new();
     let request = CWebRtcClientInitiateWebRtcConnectionRequest {
         sdp: Some(link.offer()),
@@ -451,9 +658,13 @@ async fn run_test(conn: &Connection, mut notices: mpsc::UnboundedReceiver<Sessio
         browser_version: Some(env!("CARGO_PKG_VERSION").to_string()),
     };
     let asked = Instant::now();
-    let reply: CWebRtcClientInitiateWebRtcConnectionResponse = conn.call("WebRTCClient.InitiateWebRTCConnection#1", &request).await.map_err(|e| format!("Steam refused the voice connection: {e}"))?;
+    let reply: CWebRtcClientInitiateWebRtcConnectionResponse = conn
+        .call("WebRTCClient.InitiateWebRTCConnection#1", &request)
+        .await
+        .map_err(|e| format!("Steam refused the voice connection: {e}"))?;
     let answer_ms = asked.elapsed().as_millis() as u64;
-    let answer = Description::from_json(reply.remote_description()).map_err(|e| format!("Couldn't read Steam's answer: {e}"))?;
+    let answer = Description::from_json(reply.remote_description())
+        .map_err(|e| format!("Couldn't read Steam's answer: {e}"))?;
     let server_ice_lite = answer.ice_lite;
     link.apply_answer(&answer)?;
 
@@ -466,9 +677,17 @@ async fn run_test(conn: &Connection, mut notices: mpsc::UnboundedReceiver<Sessio
     let up = up?;
 
     // Keep the connection open while Steam confirms it.
-    let steam_confirmed = matches!(tokio::time::timeout(CONFIRM_TIMEOUT, notices.recv()).await, Ok(Some(_)));
+    let steam_confirmed = matches!(
+        tokio::time::timeout(CONFIRM_TIMEOUT, notices.recv()).await,
+        Ok(Some(_))
+    );
     drop(link);
-    Ok(ConnectionTest { answer_ms, connect_ms: up.took.as_millis() as u64, server_ice_lite, steam_confirmed })
+    Ok(ConnectionTest {
+        answer_ms,
+        connect_ms: up.took.as_millis() as u64,
+        server_ice_lite,
+        steam_confirmed,
+    })
 }
 
 /// The demo's made-up call: no network and no audio.
@@ -484,7 +703,11 @@ static DEMO: Mutex<Option<Demo>> = Mutex::new(None);
 
 /// Who's in the demo's calls.
 pub fn demo_people(me: SteamId, others: Vec<SteamId>) {
-    *DEMO.lock().unwrap() = Some(Demo { me, others, ..Default::default() });
+    *DEMO.lock().unwrap() = Some(Demo {
+        me,
+        others,
+        ..Default::default()
+    });
 }
 
 /// Seed an incoming call in the demo backend and return its state event.
@@ -502,16 +725,29 @@ pub fn offline(op: VoiceOp, sink: &Sink) {
     let mut guard = DEMO.lock().unwrap();
     let Some(demo) = guard.as_mut() else {
         if op == VoiceOp::ListDevices {
-            sink(Event::Voice(VoiceEvent::Devices { inputs: Vec::new(), outputs: Vec::new() }));
+            sink(Event::Voice(VoiceEvent::Devices {
+                inputs: Vec::new(),
+                outputs: Vec::new(),
+            }));
         }
         return;
     };
     let settings = demo.settings.get_or_insert_with(VoiceSettings::default);
-    let person_row = |id: SteamId, i: usize| Participant { steam_id: id, talking: i == 1, muted: i == 2, deaf: false, no_mic: false };
+    let person_row = |id: SteamId, i: usize| Participant {
+        steam_id: id,
+        talking: i == 1,
+        muted: i == 2,
+        deaf: false,
+        no_mic: false,
+    };
     let call = |target: CallTarget, ids: Vec<SteamId>, state: &VoiceState| Call {
         target,
         phase: CallPhase::InCall,
-        people: ids.into_iter().enumerate().map(|(i, id)| person_row(id, i)).collect(),
+        people: ids
+            .into_iter()
+            .enumerate()
+            .map(|(i, id)| person_row(id, i))
+            .collect(),
         muted: state.call.as_ref().is_some_and(|c| c.muted),
         deaf: state.call.as_ref().is_some_and(|c| c.deaf),
         mic_problem: None,
@@ -551,8 +787,17 @@ pub fn offline(op: VoiceOp, sink: &Sink) {
             sink(Event::Voice(VoiceEvent::Settings(settings.clone())));
         }
         VoiceOp::ListDevices => {
-            let d = |id: &str, name: &str| AudioDevice { id: id.into(), name: name.into() };
-            sink(Event::Voice(VoiceEvent::Devices { inputs: vec![d("mic1", "Headset Microphone"), d("mic2", "Webcam Microphone")], outputs: vec![d("out1", "Headphones"), d("out2", "Speakers")] }));
+            let d = |id: &str, name: &str| AudioDevice {
+                id: id.into(),
+                name: name.into(),
+            };
+            sink(Event::Voice(VoiceEvent::Devices {
+                inputs: vec![
+                    d("mic1", "Headset Microphone"),
+                    d("mic2", "Webcam Microphone"),
+                ],
+                outputs: vec![d("out1", "Headphones"), d("out2", "Speakers")],
+            }));
             return;
         }
     }

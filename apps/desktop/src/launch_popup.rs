@@ -84,10 +84,8 @@ pub fn show(app: &mut SteamApp, ctx: &egui::Context) {
                             match &app.launch_popup.as_ref().map(|p| &p.stage) {
                                 Some(Stage::Launching) => {
                                     ui.horizontal(|ui| {
-                                        let (r, _) = ui.allocate_exact_size(
-                                            vec2(18.0, 18.0),
-                                            Sense::hover(),
-                                        );
+                                        let (r, _) = ui
+                                            .allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
                                         let t_sec = ui.input(|i| i.time) as f32;
                                         let start = t_sec * 4.0;
                                         let pts: Vec<_> = (0..=16)
@@ -145,8 +143,7 @@ pub fn show(app: &mut SteamApp, ctx: &egui::Context) {
                             }
                             if let Some(Stage::Failed(err)) =
                                 app.launch_popup.as_ref().map(|p| &p.stage)
-                            {
-                                if w::button(
+                                && w::button(
                                     ui,
                                     &t,
                                     Some(icons::WARNING),
@@ -155,9 +152,8 @@ pub fn show(app: &mut SteamApp, ctx: &egui::Context) {
                                     w::Size::Sm,
                                 )
                                 .clicked()
-                                {
-                                    report = Some(err.clone());
-                                }
+                            {
+                                report = Some(err.clone());
                             }
                             let launching = matches!(
                                 app.launch_popup.as_ref().map(|p| &p.stage),

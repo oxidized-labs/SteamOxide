@@ -46,7 +46,11 @@ pub trait Stream: Send {}
 
 /// Where audio comes from and goes to (tests use a stand-in).
 pub trait Backend: Send {
-    fn open_input(&self, device: Option<&str>, on_frame: OnFrame) -> Result<Box<dyn Stream>, String>;
+    fn open_input(
+        &self,
+        device: Option<&str>,
+        on_frame: OnFrame,
+    ) -> Result<Box<dyn Stream>, String>;
     fn open_output(&self, device: Option<&str>, pull: Pull) -> Result<Box<dyn Stream>, String>;
 }
 
@@ -54,7 +58,11 @@ pub trait Backend: Send {
 pub struct System;
 
 impl Backend for System {
-    fn open_input(&self, device: Option<&str>, on_frame: OnFrame) -> Result<Box<dyn Stream>, String> {
+    fn open_input(
+        &self,
+        device: Option<&str>,
+        on_frame: OnFrame,
+    ) -> Result<Box<dyn Stream>, String> {
         platform::open_input(device, on_frame)
     }
 

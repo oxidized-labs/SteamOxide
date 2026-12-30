@@ -158,7 +158,7 @@ pub(super) fn show(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, form: 
                 ui,
                 t,
                 &mut preview,
-                &[(false, &t!("Write")), (true, &t!("Preview"))],
+                &[(false, t!("Write")), (true, t!("Preview"))],
             );
             c.preview = preview;
             if !c.preview {
@@ -178,9 +178,10 @@ pub(super) fn show(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, form: 
                         let (from, to) = apply_format(&mut c.body, a, b, f);
                         let mut state =
                             egui::TextEdit::load_state(ui.ctx(), body_id).unwrap_or_default();
-                        state
-                            .cursor
-                            .set_char_range(Some(CCursorRange::two(CCursor::new(from), CCursor::new(to))));
+                        state.cursor.set_char_range(Some(CCursorRange::two(
+                            CCursor::new(from),
+                            CCursor::new(to),
+                        )));
                         state.store(ui.ctx(), body_id);
                         ui.memory_mut(|m| m.request_focus(body_id));
                     }
@@ -192,15 +193,11 @@ pub(super) fn show(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, form: 
                 ui.set_width(ui.available_width());
                 ui.set_min_height(150.0);
                 if !c.subject.trim().is_empty() {
-                    ui.add(
-                        egui::Label::new(w::text_bold(c.subject.trim(), 16.0, t.text)).wrap(),
-                    );
+                    ui.add(egui::Label::new(w::text_bold(c.subject.trim(), 16.0, t.text)).wrap());
                 }
                 if c.body.trim().is_empty() {
                     ui.label(w::text(t!("Nothing to preview yet."), 13.0, t.text_dim));
-                } else if let Some(click) =
-                    rich::show(ui, t, &rich::parse(c.body.trim()), 14.0)
-                {
+                } else if let Some(click) = rich::show(ui, t, &rich::parse(c.body.trim()), 14.0) {
                     hv.follow(io, click);
                 }
             });
@@ -256,8 +253,7 @@ pub(super) fn show(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, form: 
                 t.text_faint,
             ));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let ready =
-                    !sending && !c.subject.trim().is_empty() && !c.body.trim().is_empty();
+                let ready = !sending && !c.subject.trim().is_empty() && !c.body.trim().is_empty();
                 let label = if sending {
                     t!("Posting…")
                 } else {
@@ -265,8 +261,15 @@ pub(super) fn show(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, form: 
                 };
                 submit = ui
                     .add_enabled_ui(ready, |ui| {
-                        w::button(ui, t, Some(icons::SEND), label, w::Kind::Primary, w::Size::Md)
-                            .clicked()
+                        w::button(
+                            ui,
+                            t,
+                            Some(icons::SEND),
+                            label,
+                            w::Kind::Primary,
+                            w::Size::Md,
+                        )
+                        .clicked()
                     })
                     .inner;
                 if !sending
@@ -332,7 +335,13 @@ fn send(_hv: &mut HubView, io: &mut Io, c: &mut Compose, form: &NewTopicForm) {
         return;
     }
     c.error = None;
-    c.sent = Some(io.state.hub.topic_created.get(&c.key).map_or(0, |(n, _)| *n));
+    c.sent = Some(
+        io.state
+            .hub
+            .topic_created
+            .get(&c.key)
+            .map_or(0, |(n, _)| *n),
+    );
     io.send(client::Command::Hub(Request::NewTopic {
         key: c.key.clone(),
         form: form.clone(),
@@ -361,8 +370,9 @@ fn answered(hv: &mut HubView, io: &mut Io) {
             let owner = format!("{}/", c.key.split('/').next().unwrap_or(&c.key));
             hv.asked.retain(|k, _| !k.starts_with(&owner));
             hv.compose = None;
-            io.actions
-                .push(extensions::Action::Toast(t!("Discussion posted").to_string()));
+            io.actions.push(extensions::Action::Toast(
+                t!("Discussion posted").to_string(),
+            ));
             if let Some(v @ View::Thread(_)) = super::route(url) {
                 io.go(v);
             }

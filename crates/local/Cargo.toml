@@ -4,6 +4,7 @@ description = "Reads the local Steam installation: libraries, games, accounts, p
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 
 [dependencies]
 vdf.workspace = true
@@ -19,3 +20,6 @@ fs4 = "1"
 serde.workspace = true
 serde_json.workspace = true
 directories.workspace = true
+
+[lints]
+workspace = true

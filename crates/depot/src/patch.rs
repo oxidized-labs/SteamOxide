@@ -631,7 +631,11 @@ mod tests {
                 assert_files(&dir, new);
                 assert_eq!((r.patched, r.skipped, r.removed), (1, 1, 2), "{new:?}");
                 let fresh: Vec<usize> = new[0].1.iter().copied().filter(|&id| id >= 20).collect();
-                assert_eq!(written(&p), content(&fresh).len() + data(23).len(), "{new:?}");
+                assert_eq!(
+                    written(&p),
+                    content(&fresh).len() + data(23).len(),
+                    "{new:?}"
+                );
                 let _ = fs::remove_dir_all(&dir);
             }
         }
@@ -686,10 +690,9 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
     async fn any_update_can_be_interrupted_continued_and_taken_back() {
-        let all = futures_util::future::join_all(
-            (1..=6).map(|seed| tokio::spawn(random_updates(seed))),
-        )
-        .await;
+        let all =
+            futures_util::future::join_all((1..=6).map(|seed| tokio::spawn(random_updates(seed))))
+                .await;
         let sum = all
             .into_iter()
             .map(|r| r.unwrap())
@@ -732,7 +735,12 @@ mod tests {
                 .map(|f| fs::metadata(dir.join(f.0)).unwrap().modified().unwrap())
                 .collect();
 
-            let new: Vec<usize> = a2.iter().chain(&b2).copied().filter(|&id| id >= 100).collect();
+            let new: Vec<usize> = a2
+                .iter()
+                .chain(&b2)
+                .copied()
+                .filter(|&id| id >= 100)
+                .collect();
             if !new.is_empty() {
                 let missing = new[rng.below(new.len())];
                 let some: Vec<usize> = server.iter().copied().filter(|&id| id != missing).collect();
@@ -920,7 +928,12 @@ mod tests {
             ];
             write(&dir, old);
             fs::create_dir(dir.join("z.bin")).unwrap();
-            assert!(run(&dir, old, new, &[20, 21, 22], how(journal)).await.0.is_err());
+            assert!(
+                run(&dir, old, new, &[20, 21, 22], how(journal))
+                    .await
+                    .0
+                    .is_err()
+            );
             assert_eq!(fs::read(dir.join("small.bin")).unwrap(), data(21));
             assert!(!undo(&dir).unwrap() && begun(&dir));
             fs::remove_dir(dir.join("z.bin")).unwrap();

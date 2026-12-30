@@ -223,6 +223,10 @@ mod tests {
             recent: vec![play(9, 5, 5)],
             ..Default::default()
         };
-        assert!(groups(620, vec![friend(1, None)], Some(&p)).recent.is_empty());
+        assert!(
+            groups(620, vec![friend(1, None)], Some(&p))
+                .recent
+                .is_empty()
+        );
     }
 }

@@ -4,6 +4,7 @@ description = "Extension API: add pages, react to Steam events, add buttons to g
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 
 [dependencies]
 client.workspace = true
@@ -11,3 +12,6 @@ local.workspace = true
 model.workspace = true
 ui.workspace = true
 egui.workspace = true
+
+[lints]
+workspace = true

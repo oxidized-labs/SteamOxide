@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+publish = false
 description = "On-demand interactive webview helper for ISteamHTMLSurface::LoadURL (WebKitGTK via dlopen on Linux, WebView2 on Windows)"
 
 [[bin]]
@@ -15,3 +16,6 @@ path = "src/main.rs"
 [target.'cfg(windows)'.dependencies]
 tao = "0.33"
 wry = "0.51"
+
+[lints]
+workspace = true

@@ -47,8 +47,8 @@ impl Default for DownloadSettings {
     }
 }
 
+#[derive(Default)]
 pub struct Downloads {
-    flags: super::settings::SharedFlags,
     /// Regions measured from this PC, fastest first.
     regions: Option<Vec<model::DownloadRegion>>,
     probing: bool,
@@ -85,22 +85,8 @@ fn running(state: &client::State) -> impl Iterator<Item = &model::DownloadStatus
 }
 
 impl Downloads {
-    pub fn new(flags: super::settings::SharedFlags) -> Self {
-        Self {
-            flags,
-            regions: None,
-            probing: false,
-            region_sent: false,
-            settings: Default::default(),
-            sent: None,
-            sent_in_place: None,
-            sent_hours: None,
-            auto_paused: Vec::new(),
-            history: Default::default(),
-            last_sample: None,
-            dragging: None,
-            pending_order: None,
-        }
+    pub fn new() -> Self {
+        Self::default()
     }
 
     /// Record the current speeds once a second while anything runs; the
@@ -390,7 +376,10 @@ impl Downloads {
             });
             self.sent = Some(want);
         }
-        let in_place = (self.settings.in_place_patching, self.settings.update_journal);
+        let in_place = (
+            self.settings.in_place_patching,
+            self.settings.update_journal,
+        );
         if self.sent_in_place != Some(in_place) {
             ctx.send(client::Command::UpdateInPlace {
                 on: in_place.0,
@@ -1150,8 +1139,8 @@ fn row(
         ));
     });
     c.with_layout(Layout::right_to_left(Align::Center), |ui| {
-        if pending {
-            if w::button(
+        if pending
+            && w::button(
                 ui,
                 t,
                 Some(icons::DOWNLOAD),
@@ -1160,11 +1149,10 @@ fn row(
                 w::Size::Sm,
             )
             .clicked()
-                && !ctx.request(&format!("update:{app_id}"))
-            {
-                // No library to ask (turned off): its page does it.
-                ctx.navigate("library", Some(format!("update:{app_id}")));
-            }
+            && !ctx.request(&format!("update:{app_id}"))
+        {
+            // No library to ask (turned off): its page does it.
+            ctx.navigate("library", Some(format!("update:{app_id}")));
         }
     });
     ui.add_space(8.0);

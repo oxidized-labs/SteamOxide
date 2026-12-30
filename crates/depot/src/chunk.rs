@@ -174,7 +174,8 @@ mod tests {
         // Python lzma FORMAT_ALONE wrapped as VZip, and zstd stdin
         // output (no frame content size) wrapped as VZstd.
         let vzip = b"VZa\xb6\x06\x90\xa1]\x00\x80\x00\x00\x00)\x9d\x08\xa6$\xba\xef\x8e\xda\xbe\xa0\xe3\xcfz\xfd\xde\xb9\x222\xa1>\xce\xdf\xb7M'\x08\xdf\xff\x99k\x80\x00\x014/\xd1\x17\x00\x00\x00zv";
-        let vzstd = b"VSZa\xb6\x06\x90\xa1(\xb5/\xfd\x00X\xb9\x00\x00SteamOxide depot chunk\x0a\x014/\xd1";
+        let vzstd =
+            b"VSZa\xb6\x06\x90\xa1(\xb5/\xfd\x00X\xb9\x00\x00SteamOxide depot chunk\x0a\x014/\xd1";
         for raw in [vzip.as_slice(), vzstd.as_slice()] {
             assert_eq!(decompress(raw).unwrap(), b"SteamOxide depot chunk\n");
         }

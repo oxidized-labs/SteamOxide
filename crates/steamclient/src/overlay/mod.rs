@@ -41,6 +41,8 @@ mod input;
 #[cfg(windows)]
 mod opengl;
 #[cfg(windows)]
+// Retained from upstream XInput overlay detouring for future Windows/Proton pad integration.
+#[allow(dead_code)]
 mod pad;
 #[cfg(windows)]
 pub(crate) use input::patch_module;

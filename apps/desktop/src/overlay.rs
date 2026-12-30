@@ -474,7 +474,8 @@ impl Overlay {
     ) {
         let fallback =
             self.ingame.is_none() && self.game.is_some() && (self.enabled || self.any_pinned());
-        let probe_front = self.game.is_some() && (self.enabled || self.any_pinned() || self.ingame.is_some());
+        let probe_front =
+            self.game.is_some() && (self.enabled || self.any_pinned() || self.ingame.is_some());
         if probe_front {
             if let Some(rx) = self.foreground_check.as_mut() {
                 match rx.try_recv() {
@@ -482,7 +483,7 @@ impl Overlay {
                         self.game_front = probe.in_game
                             && probe
                                 .game_window
-                                .map_or(true, |window| window == foreground_window());
+                                .is_none_or(|window| window == foreground_window());
                         if let Some((addr, ws_id, ws_name)) = probe.hypr_window {
                             self.game_hypr_addr = Some(addr);
                             self.game_hypr_ws = Some((ws_id, ws_name));
@@ -602,14 +603,14 @@ impl Overlay {
     }
 
     fn flush_notes(&mut self) {
-        if let Some(app_id) = self.notes_app {
-            if self.notes_dirty.take().is_some() {
-                let path = notes_path(app_id);
-                if let Some(parent) = path.parent() {
-                    let _ = std::fs::create_dir_all(parent);
-                }
-                let _ = std::fs::write(path, &self.notes);
+        if let Some(app_id) = self.notes_app
+            && self.notes_dirty.take().is_some()
+        {
+            let path = notes_path(app_id);
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::create_dir_all(parent);
             }
+            let _ = std::fs::write(path, &self.notes);
         }
     }
 
@@ -624,13 +625,12 @@ impl Overlay {
             self.hypr_placed = false;
             self.game_window = foreground_window();
             #[cfg(target_os = "linux")]
-            if crate::hyprland::is_available() {
-                if let Some(aw) = crate::hyprland::active_window() {
-                    if aw.pid != std::process::id() {
-                        self.game_hypr_addr = Some(aw.address);
-                        self.game_hypr_ws = Some((aw.workspace_id, aw.workspace_name));
-                    }
-                }
+            if crate::hyprland::is_available()
+                && let Some(aw) = crate::hyprland::active_window()
+                && aw.pid != std::process::id()
+            {
+                self.game_hypr_addr = Some(aw.address);
+                self.game_hypr_ws = Some((aw.workspace_id, aw.workspace_name));
             }
         }
     }
@@ -651,15 +651,14 @@ impl Overlay {
             };
             st.cancel_placement();
             drop(st);
-            if !suspended && crate::hyprland::is_available() {
-                if let Some(addr) = self.game_hypr_addr.as_deref() {
-                    match crate::hyprland::focus_game_keeping_overlay_top(
-                        addr,
-                        overlay_addr.as_deref(),
-                    ) {
-                        Ok(()) => return,
-                        Err(err) => tracing::warn!("Hyprland focus restore failed: {err}"),
-                    }
+            if !suspended
+                && crate::hyprland::is_available()
+                && let Some(addr) = self.game_hypr_addr.as_deref()
+            {
+                match crate::hyprland::focus_game_keeping_overlay_top(addr, overlay_addr.as_deref())
+                {
+                    Ok(()) => return,
+                    Err(err) => tracing::warn!("Hyprland focus restore failed: {err}"),
                 }
             }
         }
@@ -842,21 +841,21 @@ fn foreground_is_in(dir: &std::path::Path) -> bool {
 #[cfg(target_os = "linux")]
 fn foreground_probe(dir: &std::path::Path) -> ForegroundProbe {
     let our_pid = std::process::id();
-    if crate::hyprland::is_available() {
-        if let Some(aw) = crate::hyprland::active_window() {
-            if aw.pid != our_pid && process_in(aw.pid, dir) {
-                return ForegroundProbe {
-                    in_game: true,
-                    game_window: None,
-                    hypr_window: Some((aw.address, aw.workspace_id, aw.workspace_name)),
-                };
-            }
+    if crate::hyprland::is_available()
+        && let Some(aw) = crate::hyprland::active_window()
+    {
+        if aw.pid != our_pid && process_in(aw.pid, dir) {
             return ForegroundProbe {
-                in_game: false,
+                in_game: true,
                 game_window: None,
-                hypr_window: None,
+                hypr_window: Some((aw.address, aw.workspace_id, aw.workspace_name)),
             };
         }
+        return ForegroundProbe {
+            in_game: false,
+            game_window: None,
+            hypr_window: None,
+        };
     }
     ForegroundProbe {
         in_game: foreground_is_in(dir),
@@ -1089,10 +1088,9 @@ fn poll_ingame(app: &mut SteamApp, ctx: &egui::Context) {
                 .and_then(|theme| theme.custom_fonts.as_ref());
             crate::ingame::Session::new(conn, ctx, &app._rt, &app.prefs.theme, fonts)
         };
-        let (ov_mods, ov_vk) =
-            parse_hotkey_vk(&app.prefs.overlay_hotkey).unwrap_or((client::ingame::wire::MOD_SHIFT, 0x09));
-        let (sh_mods, sh_vk) =
-            parse_hotkey_vk(&app.prefs.screenshot_hotkey).unwrap_or((0, 0x7B));
+        let (ov_mods, ov_vk) = parse_hotkey_vk(&app.prefs.overlay_hotkey)
+            .unwrap_or((client::ingame::wire::MOD_SHIFT, 0x09));
+        let (sh_mods, sh_vk) = parse_hotkey_vk(&app.prefs.screenshot_hotkey).unwrap_or((0, 0x7B));
         session.send_config(ov_mods, ov_vk, sh_mods, sh_vk);
         app.overlay.ingame = Some(session);
         // Let go of Shift+Tab now: the game handles it.
@@ -1317,7 +1315,10 @@ pub fn logic(app: &mut SteamApp, ctx: &egui::Context) {
     poll_ingame(app, ctx);
     if std::mem::take(&mut app.overlay.pending_exit) {
         if app.downloading() {
-            ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd_to(
+                egui::ViewportId::ROOT,
+                egui::ViewportCommand::Minimized(false),
+            );
             ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
         }
         app.exit_with_game(ctx);
@@ -2342,7 +2343,7 @@ fn overview_window(app: &mut SteamApp, ctx: &egui::Context, t: &Theme) {
         ctx,
         t,
         Win::Overview,
-        &t!("Game overview"),
+        t!("Game overview"),
         pos,
         vec2(460.0, 600.0),
         |app, ui| {
@@ -2370,14 +2371,14 @@ fn overview_window(app: &mut SteamApp, ctx: &egui::Context, t: &Theme) {
                         .num_columns(2)
                         .spacing(vec2(16.0, 4.0))
                         .show(ui, |ui| {
-                            ui.label(w::caption_text(&t, t!("THIS SESSION")));
+                            ui.label(w::caption_text(t, t!("THIS SESSION")));
                             ui.label(w::text(session_text(since), 13.0, t.text));
                             ui.end_row();
                             if let Some((all, recent)) = total {
-                                ui.label(w::caption_text(&t, t!("PLAYED IN TOTAL")));
+                                ui.label(w::caption_text(t, t!("PLAYED IN TOTAL")));
                                 ui.label(w::text(hours(all), 13.0, t.text));
                                 ui.end_row();
-                                ui.label(w::caption_text(&t, t!("LAST TWO WEEKS")));
+                                ui.label(w::caption_text(t, t!("LAST TWO WEEKS")));
                                 ui.label(w::text(hours(recent), 13.0, t.text));
                                 ui.end_row();
                             }
@@ -2387,7 +2388,7 @@ fn overview_window(app: &mut SteamApp, ctx: &egui::Context, t: &Theme) {
                     match app.state.achievements.get(&id).copied() {
                         Some((done, all)) if all > 0 => {
                             ui.horizontal(|ui| {
-                                ui.label(w::caption_text(&t, t!("ACHIEVEMENTS")));
+                                ui.label(w::caption_text(t, t!("ACHIEVEMENTS")));
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     ui.label(w::text(
                                         t!("{done} of {all}", done = done, all = all),
@@ -2498,7 +2499,7 @@ fn achievements_window(app: &mut SteamApp, ctx: &egui::Context, t: &Theme) {
         ctx,
         t,
         Win::Achievements,
-        &t!("Achievements"),
+        t!("Achievements"),
         pos,
         vec2(600.0, 620.0),
         |app, ui| {
@@ -2594,7 +2595,7 @@ fn friends_window(app: &mut SteamApp, ctx: &egui::Context, t: &Theme, actions: &
         ctx,
         t,
         Win::Friends,
-        &t!("Friends"),
+        t!("Friends"),
         pos,
         vec2(330.0, 600.0),
         |app, ui| {
@@ -2602,7 +2603,7 @@ fn friends_window(app: &mut SteamApp, ctx: &egui::Context, t: &Theme, actions: &
                 ui,
                 t,
                 &mut app.overlay.search,
-                &t!("Search friends & groups"),
+                t!("Search friends & groups"),
                 ui.available_width(),
             );
             ui.add_space(8.0);
@@ -2795,10 +2796,10 @@ fn friend_row(
             );
             b.on_hover_text(tip).clicked()
         };
-        if let Some((best, label)) = options.first() {
-            if button(ui, icons::USER_PLUS, label) {
-                invite = Some(best.clone());
-            }
+        if let Some((best, label)) = options.first()
+            && button(ui, icons::USER_PLUS, label)
+        {
+            invite = Some(best.clone());
         }
         if button(ui, icons::CHAT, t!("Send a message")) {
             open_chat(app, p.steam_id, actions);
@@ -2818,18 +2819,16 @@ fn friend_row(
         if let (Some(game), Some(args)) = (
             app.state.playing.filter(|g| p.game_app_id == Some(*g)),
             p.join_args(),
-        ) {
-            if w::menu_item(ui, t, icons::PLAY, t!("Join game"))
-                .on_hover_text(&args)
-                .clicked()
-            {
-                app.client.send(Command::JoinRunningGame {
-                    app_id: game,
-                    friend: p.steam_id,
-                    connect: args,
-                });
-                ui.close();
-            }
+        ) && w::menu_item(ui, t, icons::PLAY, t!("Join game"))
+            .on_hover_text(&args)
+            .clicked()
+        {
+            app.client.send(Command::JoinRunningGame {
+                app_id: game,
+                friend: p.steam_id,
+                connect: args,
+            });
+            ui.close();
         }
         for (option, label) in &options {
             if w::menu_item(ui, t, icons::USER_PLUS, label).clicked() {
@@ -3022,7 +3021,7 @@ fn notes_window(app: &mut SteamApp, ctx: &egui::Context, t: &Theme) {
         ctx,
         t,
         Win::Notes,
-        &t!("Notes"),
+        t!("Notes"),
         pos,
         vec2(360.0, 420.0),
         |app, ui| {
@@ -3065,7 +3064,7 @@ fn screenshots_window(app: &mut SteamApp, ctx: &egui::Context, t: &Theme) {
         ctx,
         t,
         Win::Screenshots,
-        &t!("Screenshots"),
+        t!("Screenshots"),
         pos,
         vec2(520.0, (screen.height() - STRIP - 140.0).clamp(320.0, 620.0)),
         |app, ui| {
@@ -3182,10 +3181,10 @@ fn screenshots_window(app: &mut SteamApp, ctx: &egui::Context, t: &Theme) {
                 });
         },
     );
-    if let Some(path) = delete_path {
-        if client::ingame::delete_screenshot(&path).is_ok() {
-            app.overlay.screenshots_dirty = true;
-        }
+    if let Some(path) = delete_path
+        && client::ingame::delete_screenshot(&path).is_ok()
+    {
+        app.overlay.screenshots_dirty = true;
     }
 }
 
@@ -3208,7 +3207,7 @@ fn controller_window(
         ctx,
         t,
         Win::Controller,
-        &t!("Controller"),
+        t!("Controller"),
         pos,
         vec2(460.0, (screen.height() - STRIP - 140.0).clamp(320.0, 560.0)),
         |app, ui| {
@@ -3419,50 +3418,59 @@ fn power_window(app: &mut SteamApp, ctx: &egui::Context, t: &Theme) {
     }
     let size = vec2(300.0, 100.0 + 44.0 * choices.len() as f32);
     let pos = pos2(ctx.content_rect().right() - size.x - 60.0, STRIP + 16.0);
-    ov_window(app, ctx, t, Win::Power, t!("Power"), pos, size, |app, ui| {
-        ui.label(w::text(
-            t!("Save your game first: all of these close it, except Sleep."),
-            12.0,
-            t.text_dim,
-        ));
-        ui.add_space(6.0);
-        let asked = app
-            .overlay
-            .power_asked
-            .filter(|(_, at)| at.elapsed() < CONFIRM_LEAVE)
-            .map(|(what, _)| what);
-        for (what, icon, label) in choices {
-            let sure = asked == Some(what);
-            let (label, kind) = if sure {
-                (t!("Press again to confirm"), w::Kind::Primary)
-            } else {
-                (label, w::Kind::Secondary)
-            };
-            if !w::button(ui, t, Some(icon), label, kind, w::Size::Lg).clicked() {
-                continue;
-            }
-            if what != Leave::Pc(crate::power::Power::Sleep) && !sure {
-                app.overlay.power_asked = Some((what, Instant::now()));
-                continue;
-            }
-            app.overlay.close();
-            if crate::app::demo() {
-                continue;
-            }
-            match what {
-                Leave::Game => {
-                    if let Some(app_id) = app.state.playing {
-                        app.client.send(Command::StopGame { app_id });
+    ov_window(
+        app,
+        ctx,
+        t,
+        Win::Power,
+        t!("Power"),
+        pos,
+        size,
+        |app, ui| {
+            ui.label(w::text(
+                t!("Save your game first: all of these close it, except Sleep."),
+                12.0,
+                t.text_dim,
+            ));
+            ui.add_space(6.0);
+            let asked = app
+                .overlay
+                .power_asked
+                .filter(|(_, at)| at.elapsed() < CONFIRM_LEAVE)
+                .map(|(what, _)| what);
+            for (what, icon, label) in choices {
+                let sure = asked == Some(what);
+                let (label, kind) = if sure {
+                    (t!("Press again to confirm"), w::Kind::Primary)
+                } else {
+                    (label, w::Kind::Secondary)
+                };
+                if !w::button(ui, t, Some(icon), label, kind, w::Size::Lg).clicked() {
+                    continue;
+                }
+                if what != Leave::Pc(crate::power::Power::Sleep) && !sure {
+                    app.overlay.power_asked = Some((what, Instant::now()));
+                    continue;
+                }
+                app.overlay.close();
+                if crate::app::demo() {
+                    continue;
+                }
+                match what {
+                    Leave::Game => {
+                        if let Some(app_id) = app.state.playing {
+                            app.client.send(Command::StopGame { app_id });
+                        }
                     }
+                    Leave::App => {
+                        app.overlay.pending_exit = true;
+                        ctx.request_repaint_of(egui::ViewportId::ROOT);
+                    }
+                    Leave::Pc(what) => crate::power::run(what),
                 }
-                Leave::App => {
-                    app.overlay.pending_exit = true;
-                    ctx.request_repaint_of(egui::ViewportId::ROOT);
-                }
-                Leave::Pc(what) => crate::power::run(what),
             }
-        }
-    });
+        },
+    );
 }
 
 fn bp_overlay_content(
@@ -3688,8 +3696,9 @@ fn bp_overlay_content(
                                 t.text,
                             );
                             if resp.clicked() || (pad_activate && focused) {
-                                app.overlay.chat_with =
-                                    Some(crate::builtin::group_chat::ChatTarget::Friend(p.steam_id));
+                                app.overlay.chat_with = Some(
+                                    crate::builtin::group_chat::ChatTarget::Friend(p.steam_id),
+                                );
                                 app.overlay.pad_mode = false;
                                 app.overlay.show_panel(Win::Chat);
                             }
@@ -3799,50 +3808,6 @@ fn fps_hud_text(fps: u32) -> String {
     format!("{fps:>3} FPS")
 }
 
-#[cfg(test)]
-mod win_path_tests {
-    use super::win_exe_in_dir;
-
-    #[test]
-    fn respects_path_component_boundaries() {
-        assert!(win_exe_in_dir(r"C:\Games\App\game.exe", r"C:\Games\App"));
-        assert!(win_exe_in_dir(
-            r"c:/games/app/sub/game.exe",
-            r"C:\Games\App\"
-        ));
-        assert!(!win_exe_in_dir(r"C:\Games\App2\game.exe", r"C:\Games\App"));
-        assert!(!win_exe_in_dir(r"C:\Games\App", r"C:\Games\App"));
-        assert!(!win_exe_in_dir(r"C:\Games\App\game.exe", ""));
-    }
-
-    #[test]
-    fn fps_hud_keeps_constant_width_between_two_and_three_digits() {
-        let a = super::fps_hud_text(60);
-        let b = super::fps_hud_text(144);
-        assert_eq!(a.chars().count(), b.chars().count());
-        let ctx = egui::Context::default();
-        ui::install_fonts(&ctx);
-        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-            let font = egui::FontId::monospace(13.0);
-            let wa = ui
-                .painter()
-                .layout_no_wrap(a.clone(), font.clone(), egui::Color32::WHITE)
-                .size()
-                .x;
-            let wb = ui
-                .painter()
-                .layout_no_wrap(b.clone(), font, egui::Color32::WHITE)
-                .size()
-                .x;
-            assert!(
-                (wa - wb).abs() < 0.01,
-                "expected equal widths, got {wa} vs {wb}"
-            );
-        });
-        out.textures_delta.clear();
-    }
-}
-
 fn toasts_hud(app: &SteamApp, ctx: &egui::Context, t: &Theme) {
     if app.toasts.is_empty() || app.overlay.ingame.is_none() {
         return;
@@ -3898,6 +3863,50 @@ fn toasts_hud(app: &SteamApp, ctx: &egui::Context, t: &Theme) {
 }
 
 #[cfg(test)]
+mod win_path_tests {
+    use super::win_exe_in_dir;
+
+    #[test]
+    fn respects_path_component_boundaries() {
+        assert!(win_exe_in_dir(r"C:\Games\App\game.exe", r"C:\Games\App"));
+        assert!(win_exe_in_dir(
+            r"c:/games/app/sub/game.exe",
+            r"C:\Games\App\"
+        ));
+        assert!(!win_exe_in_dir(r"C:\Games\App2\game.exe", r"C:\Games\App"));
+        assert!(!win_exe_in_dir(r"C:\Games\App", r"C:\Games\App"));
+        assert!(!win_exe_in_dir(r"C:\Games\App\game.exe", ""));
+    }
+
+    #[test]
+    fn fps_hud_keeps_constant_width_between_two_and_three_digits() {
+        let a = super::fps_hud_text(60);
+        let b = super::fps_hud_text(144);
+        assert_eq!(a.chars().count(), b.chars().count());
+        let ctx = egui::Context::default();
+        ui::install_fonts(&ctx);
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let font = egui::FontId::monospace(13.0);
+            let wa = ui
+                .painter()
+                .layout_no_wrap(a.clone(), font.clone(), egui::Color32::WHITE)
+                .size()
+                .x;
+            let wb = ui
+                .painter()
+                .layout_no_wrap(b.clone(), font, egui::Color32::WHITE)
+                .size()
+                .x;
+            assert!(
+                (wa - wb).abs() < 0.01,
+                "expected equal widths, got {wa} vs {wb}"
+            );
+        });
+        out.textures_delta.clear();
+    }
+}
+
+#[cfg(test)]
 mod hotkey_tests {
     use super::*;
     use client::ingame::wire::{MOD_ALT, MOD_CTRL, MOD_SHIFT};
@@ -3906,7 +3915,11 @@ mod hotkey_tests {
     fn parses_and_normalizes_hotkey_combos() {
         let cases = [
             ("shift+Tab", (MOD_SHIFT, 0x09), "shift+Tab"),
-            ("ctrl+shift+O", (MOD_CTRL | MOD_SHIFT, b'O' as u32), "control+shift+KeyO"),
+            (
+                "ctrl+shift+O",
+                (MOD_CTRL | MOD_SHIFT, b'O' as u32),
+                "control+shift+KeyO",
+            ),
             ("alt+1", (MOD_ALT, b'1' as u32), "alt+Digit1"),
             ("F12", (0, 0x7B), "F12"),
         ];
@@ -3914,7 +3927,10 @@ mod hotkey_tests {
             assert_eq!(parse_hotkey_vk(input), Some(expected_vk), "{input}");
             let norm = to_global_hotkey_spec(input);
             assert_eq!(norm, expected_gh, "{input}");
-            assert!(norm.parse::<HotKey>().is_ok(), "global_hotkey parse failed for {norm}");
+            assert!(
+                norm.parse::<HotKey>().is_ok(),
+                "global_hotkey parse failed for {norm}"
+            );
             assert_eq!(parse_hotkey_vk(&norm), Some(expected_vk), "{norm}");
         }
     }

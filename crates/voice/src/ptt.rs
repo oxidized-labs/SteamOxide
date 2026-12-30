@@ -5,11 +5,74 @@
 
 /// Every key that can be chosen, by the name saved in settings.
 pub const KEYS: &[&str] = &[
-    "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P", "Q", "R", "S",
-    "T", "U", "V", "W", "X", "Y", "Z", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "F1",
-    "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12", "F13", "F14", "F15",
-    "F16", "F17", "F18", "F19", "F20", "Space", "Tab", "CapsLock", "Backquote", "LeftCtrl",
-    "RightCtrl", "LeftShift", "RightShift", "LeftAlt", "RightAlt", "MouseMiddle", "Mouse4",
+    "A",
+    "B",
+    "C",
+    "D",
+    "E",
+    "F",
+    "G",
+    "H",
+    "I",
+    "J",
+    "K",
+    "L",
+    "M",
+    "N",
+    "O",
+    "P",
+    "Q",
+    "R",
+    "S",
+    "T",
+    "U",
+    "V",
+    "W",
+    "X",
+    "Y",
+    "Z",
+    "0",
+    "1",
+    "2",
+    "3",
+    "4",
+    "5",
+    "6",
+    "7",
+    "8",
+    "9",
+    "F1",
+    "F2",
+    "F3",
+    "F4",
+    "F5",
+    "F6",
+    "F7",
+    "F8",
+    "F9",
+    "F10",
+    "F11",
+    "F12",
+    "F13",
+    "F14",
+    "F15",
+    "F16",
+    "F17",
+    "F18",
+    "F19",
+    "F20",
+    "Space",
+    "Tab",
+    "CapsLock",
+    "Backquote",
+    "LeftCtrl",
+    "RightCtrl",
+    "LeftShift",
+    "RightShift",
+    "LeftAlt",
+    "RightAlt",
+    "MouseMiddle",
+    "Mouse4",
     "Mouse5",
 ];
 
@@ -57,7 +120,8 @@ mod platform {
     use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 
     pub fn is_down(key: &str) -> bool {
-        super::virtual_key(key).is_some_and(|vk| unsafe { GetAsyncKeyState(vk) } as u16 & 0x8000 != 0)
+        super::virtual_key(key)
+            .is_some_and(|vk| unsafe { GetAsyncKeyState(vk) } as u16 & 0x8000 != 0)
     }
 }
 
@@ -403,9 +467,7 @@ mod platform {
     }
 
     fn open_x11() -> Option<X11> {
-        if std::env::var_os("DISPLAY").is_none() {
-            return None;
-        }
+        std::env::var_os("DISPLAY")?;
         let lib_name = CString::new("libX11.so.6").ok()?;
         // SAFETY: `lib_name` is NUL-terminated and loaded lazily with `RTLD_LAZY`.
         let lib = unsafe { libc::dlopen(lib_name.as_ptr(), libc::RTLD_LAZY) };
@@ -423,8 +485,7 @@ mod platform {
             close_lib();
             return None;
         };
-        let Some(x_default_root_window) =
-            load_sym::<DefaultRootWindow>(lib, "XDefaultRootWindow")
+        let Some(x_default_root_window) = load_sym::<DefaultRootWindow>(lib, "XDefaultRootWindow")
         else {
             close_lib();
             return None;
@@ -487,10 +548,7 @@ mod platform {
         };
         if !s.initialized {
             init_state(&mut s);
-        } else if s.needs_rescan
-            && s.last_scan
-                .is_none_or(|t| t.elapsed() >= RESCAN_COOLDOWN)
-        {
+        } else if s.needs_rescan && s.last_scan.is_none_or(|t| t.elapsed() >= RESCAN_COOLDOWN) {
             s.evdev = open_evdev();
             s.last_scan = Some(std::time::Instant::now());
             s.needs_rescan = false;

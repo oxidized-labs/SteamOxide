@@ -64,7 +64,7 @@ mod tests {
         let mut rust_pixels = 0usize;
         let mut steel_pixels = 0usize;
         let mut iron_pixels = 0usize;
-        for px in rgba.chunks_exact(4) {
+        for px in rgba.as_chunks::<4>().0 {
             let [r, g, b, a] = [px[0], px[1], px[2], px[3]];
             if a < 250 {
                 continue;

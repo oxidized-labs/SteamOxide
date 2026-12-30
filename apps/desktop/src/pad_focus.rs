@@ -34,7 +34,11 @@ const THIN: f32 = 14.0;
 
 fn targets(ctx: &Context) -> Vec<Target> {
     ctx.viewport(|v| {
-        let all = v.prev_pass.widgets.layers().flat_map(|(_, widgets)| widgets);
+        let all = v
+            .prev_pass
+            .widgets
+            .layers()
+            .flat_map(|(_, widgets)| widgets);
         all.filter(|w| {
             w.enabled
                 && w.visible

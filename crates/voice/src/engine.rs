@@ -41,7 +41,15 @@ pub struct EngineConfig {
 
 impl Default for EngineConfig {
     fn default() -> Self {
-        Self { input: None, output: None, input_gain: 1.0, output_gain: 1.0, muted: false, deaf: false, push_to_talk: None }
+        Self {
+            input: None,
+            output: None,
+            input_gain: 1.0,
+            output_gain: 1.0,
+            muted: false,
+            deaf: false,
+            push_to_talk: None,
+        }
     }
 }
 
@@ -96,14 +104,31 @@ impl Engine {
         Self::start_with(link, config, Box::new(System), on_event)
     }
 
-    pub fn start_with(link: Link, config: EngineConfig, backend: Box<dyn Backend>, on_event: OnEvent) -> Self {
+    pub fn start_with(
+        link: Link,
+        config: EngineConfig,
+        backend: Box<dyn Backend>,
+        on_event: OnEvent,
+    ) -> Self {
         let mut mixer = Mixer::new(config.output_gain);
         mixer.set_deaf(config.deaf);
-        let shared = Arc::new(Shared { stop: AtomicBool::new(false), muted: AtomicBool::new(config.muted), transmit: AtomicBool::new(false), mixer: Mutex::new(mixer) });
+        let shared = Arc::new(Shared {
+            stop: AtomicBool::new(false),
+            muted: AtomicBool::new(config.muted),
+            transmit: AtomicBool::new(false),
+            mixer: Mutex::new(mixer),
+        });
         let (control, controls) = mpsc::channel();
         let state = shared.clone();
-        let thread = std::thread::Builder::new().name("voice".into()).spawn(move || run(link, config, backend, state, controls, on_event)).expect("starting the voice thread");
-        Self { shared, control, thread: Some(thread) }
+        let thread = std::thread::Builder::new()
+            .name("voice".into())
+            .spawn(move || run(link, config, backend, state, controls, on_event))
+            .expect("starting the voice thread");
+        Self {
+            shared,
+            control,
+            thread: Some(thread),
+        }
     }
 
     /// Start or stop sending the microphone (only once really in the call).
@@ -159,7 +184,11 @@ impl Drop for Engine {
     }
 }
 
-fn open_mic(backend: &dyn Backend, device: Option<&str>, tx: SyncSender<Vec<f32>>) -> Result<Box<dyn Stream>, String> {
+fn open_mic(
+    backend: &dyn Backend,
+    device: Option<&str>,
+    tx: SyncSender<Vec<f32>>,
+) -> Result<Box<dyn Stream>, String> {
     backend.open_input(
         device,
         Box::new(move |frame| {
@@ -171,9 +200,16 @@ fn open_mic(backend: &dyn Backend, device: Option<&str>, tx: SyncSender<Vec<f32>
     )
 }
 
-fn open_speakers(backend: &dyn Backend, device: Option<&str>, shared: &Arc<Shared>) -> Result<Box<dyn Stream>, String> {
+fn open_speakers(
+    backend: &dyn Backend,
+    device: Option<&str>,
+    shared: &Arc<Shared>,
+) -> Result<Box<dyn Stream>, String> {
     let shared = shared.clone();
-    backend.open_output(device, Box::new(move |out| shared.mixer.lock().unwrap().pull(out)))
+    backend.open_output(
+        device,
+        Box::new(move |out| shared.mixer.lock().unwrap().pull(out)),
+    )
 }
 
 /// Turns microphone frames into packets.
@@ -190,7 +226,14 @@ impl Sender {
     fn new(gain: f32, ssrc: u32) -> Result<Self, String> {
         // A start that isn't predictable, as RTP asks for.
         let seq = (ssrc as u64 ^ std::process::id() as u64) & 0x3fff;
-        Ok(Self { encoder: Encoder::new()?, seq, time: ssrc.rotate_left(13), gain, silent_run: 0, talking: 0 })
+        Ok(Self {
+            encoder: Encoder::new()?,
+            seq,
+            time: ssrc.rotate_left(13),
+            gain,
+            silent_run: 0,
+            talking: 0,
+        })
     }
 
     /// One frame; `open` is false while muted or push-to-talk isn't held.
@@ -234,7 +277,14 @@ impl Sender {
     }
 }
 
-fn run(mut link: Link, config: EngineConfig, backend: Box<dyn Backend>, shared: Arc<Shared>, controls: Receiver<Control>, on_event: OnEvent) {
+fn run(
+    mut link: Link,
+    config: EngineConfig,
+    backend: Box<dyn Backend>,
+    shared: Arc<Shared>,
+    controls: Receiver<Control>,
+    on_event: OnEvent,
+) {
     let mut sender = match Sender::new(config.input_gain, link.ssrc()) {
         Ok(s) => s,
         Err(e) => {
@@ -299,7 +349,9 @@ fn run(mut link: Link, config: EngineConfig, backend: Box<dyn Backend>, shared: 
         }
 
         let transmit = connected && shared.transmit.load(Ordering::Relaxed);
-        let open = transmit && !shared.muted.load(Ordering::Relaxed) && key.as_deref().is_none_or(ptt::is_down);
+        let open = transmit
+            && !shared.muted.load(Ordering::Relaxed)
+            && key.as_deref().is_none_or(ptt::is_down);
         while let Ok(frame) = mic_rx.try_recv() {
             if transmit {
                 sender.frame(&frame, open, &mut link);
@@ -319,7 +371,9 @@ fn run(mut link: Link, config: EngineConfig, backend: Box<dyn Backend>, shared: 
                     connected = true;
                     on_event(EngineEvent::Connected);
                 }
-                LinkEvent::Audio { ssrc, seq, payload } => shared.mixer.lock().unwrap().push(ssrc, seq, &payload),
+                LinkEvent::Audio { ssrc, seq, payload } => {
+                    shared.mixer.lock().unwrap().push(ssrc, seq, &payload)
+                }
                 LinkEvent::Lost => lost_at = lost_at.or(Some(Instant::now())),
                 LinkEvent::Back => lost_at = None,
             }
@@ -329,7 +383,9 @@ fn run(mut link: Link, config: EngineConfig, backend: Box<dyn Backend>, shared: 
             break;
         }
         if lost_at.is_some_and(|t| t.elapsed() > LOST_TIMEOUT) {
-            on_event(EngineEvent::Failed("the connection to the voice server was lost".into()));
+            on_event(EngineEvent::Failed(
+                "the connection to the voice server was lost".into(),
+            ));
             break;
         }
         if checked.elapsed() >= Duration::from_millis(100) {
@@ -433,14 +489,22 @@ mod tests {
     }
 
     impl Backend for FakeAudio {
-        fn open_input(&self, _device: Option<&str>, mut on_frame: OnFrame) -> Result<Box<dyn Stream>, String> {
+        fn open_input(
+            &self,
+            _device: Option<&str>,
+            mut on_frame: OnFrame,
+        ) -> Result<Box<dyn Stream>, String> {
             if !self.mic_works {
                 return Err("no microphone".into());
             }
             Ok(every_20ms(move |n| on_frame(&tone(n, 440.0))))
         }
 
-        fn open_output(&self, _device: Option<&str>, mut pull: Pull) -> Result<Box<dyn Stream>, String> {
+        fn open_output(
+            &self,
+            _device: Option<&str>,
+            mut pull: Pull,
+        ) -> Result<Box<dyn Stream>, String> {
             let heard = self.heard.clone();
             Ok(every_20ms(move |_| {
                 let mut f = [0f32; FRAME];
@@ -457,14 +521,27 @@ mod tests {
         let client_ssrc = offer.ssrcs[0];
         let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let local: SocketAddr = socket.local_addr().unwrap();
-        let mut rtc = Rtc::builder().set_rtp_mode(true).clear_codecs().enable_opus(true, false).set_dtls_version(DtlsVersion::Dtls12).set_crypto_provider(Arc::new(str0m::crypto::from_feature_flags())).build(Instant::now());
+        let mut rtc = Rtc::builder()
+            .set_rtp_mode(true)
+            .clear_codecs()
+            .enable_opus(true, false)
+            .set_dtls_version(DtlsVersion::Dtls12)
+            .set_crypto_provider(Arc::new(str0m::crypto::from_feature_flags()))
+            .build(Instant::now());
         rtc.add_local_candidate(Candidate::host(local, "udp").unwrap());
-        let pt = rtc.codec_config().find(|p| p.spec().codec == Codec::Opus).unwrap().pt();
+        let pt = rtc
+            .codec_config()
+            .find(|p| p.spec().codec == Codec::Opus)
+            .unwrap()
+            .pt();
         let (rx_mid, tx_mid): (Mid, Mid) = ("audio".into(), "echo".into());
         let mut api = rtc.direct_api();
         let creds = api.local_ice_credentials();
         let fingerprint = api.local_dtls_fingerprint().to_string();
-        api.set_remote_ice_credentials(IceCreds { ufrag: offer.ufrag, pass: offer.pwd });
+        api.set_remote_ice_credentials(IceCreds {
+            ufrag: offer.ufrag,
+            pass: offer.pwd,
+        });
         api.set_remote_fingerprint(offer.fingerprint.parse().unwrap());
         api.set_ice_controlling(false);
         api.start_dtls(false).unwrap();
@@ -491,16 +568,35 @@ mod tests {
                         }
                         Output::Event(Event::RtpPacket(p)) => {
                             got += 1;
-                            rtc.direct_api().stream_tx(&echo).unwrap().write_rtp(RtpWrite::new(pt, (*p.seq_no).into(), p.header.timestamp, Instant::now(), p.payload.to_vec()));
+                            rtc.direct_api()
+                                .stream_tx(&echo)
+                                .unwrap()
+                                .write_rtp(RtpWrite::new(
+                                    pt,
+                                    (*p.seq_no).into(),
+                                    p.header.timestamp,
+                                    Instant::now(),
+                                    p.payload.to_vec(),
+                                ));
                         }
                         Output::Event(_) => {}
                     }
                 };
-                let wait = next.saturating_duration_since(Instant::now()).clamp(Duration::from_millis(1), Duration::from_millis(5));
+                let wait = next
+                    .saturating_duration_since(Instant::now())
+                    .clamp(Duration::from_millis(1), Duration::from_millis(5));
                 socket.set_read_timeout(Some(wait)).unwrap();
                 let input = match socket.recv_from(&mut buf) {
                     Ok((n, source)) => match (&buf[..n]).try_into() {
-                        Ok(contents) => Input::Receive(Instant::now(), Receive { proto: Protocol::Udp, source, destination: local, contents }),
+                        Ok(contents) => Input::Receive(
+                            Instant::now(),
+                            Receive {
+                                proto: Protocol::Udp,
+                                source,
+                                destination: local,
+                                contents,
+                            },
+                        ),
                         Err(_) => continue,
                     },
                     Err(_) => Input::Timeout(Instant::now()),
@@ -526,25 +622,38 @@ mod tests {
         let mut link = Link::new();
         let stop = Arc::new(AtomicBool::new(false));
         let (answer, server) = echo_server(&link.offer(), stop.clone());
-        link.apply_answer(&Description::from_json(&answer).unwrap()).unwrap();
+        link.apply_answer(&Description::from_json(&answer).unwrap())
+            .unwrap();
         let heard = Arc::new(Mutex::new(Vec::new()));
         let (tx, events) = mpsc::channel();
         let tx = Mutex::new(tx);
         let engine = Engine::start_with(
             link,
             config,
-            Box::new(FakeAudio { heard: heard.clone(), mic_works }),
+            Box::new(FakeAudio {
+                heard: heard.clone(),
+                mic_works,
+            }),
             Box::new(move |e| {
                 let _ = tx.lock().unwrap().send(e);
             }),
         );
-        Call { engine, events, heard, stop, server }
+        Call {
+            engine,
+            events,
+            heard,
+            stop,
+            server,
+        }
     }
 
     impl Call {
         fn wait_for(&self, what: impl Fn(&EngineEvent) -> bool) -> bool {
             let deadline = Instant::now() + Duration::from_secs(8);
-            while let Ok(e) = self.events.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            while let Ok(e) = self
+                .events
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            {
                 if what(&e) {
                     return true;
                 }
@@ -598,29 +707,51 @@ mod tests {
         let call = start(EngineConfig::default(), true);
         assert!(call.wait_for(|e| *e == EngineEvent::Connected));
         std::thread::sleep(Duration::from_millis(400));
-        assert_eq!(call.finish(), 0, "the microphone stays private while ringing");
+        assert_eq!(
+            call.finish(),
+            0,
+            "the microphone stays private while ringing"
+        );
     }
 
     #[test]
     fn muted_sends_no_voice() {
-        let call = start(EngineConfig { muted: true, ..Default::default() }, true);
+        let call = start(
+            EngineConfig {
+                muted: true,
+                ..Default::default()
+            },
+            true,
+        );
         assert!(call.wait_for(|e| *e == EngineEvent::Connected));
         call.engine.set_transmit(true);
         std::thread::sleep(Duration::from_millis(800));
         let heard = call.heard.lock().unwrap().clone();
-        assert!(heard.iter().all(|s| s.abs() < 0.02), "only silence came back");
+        assert!(
+            heard.iter().all(|s| s.abs() < 0.02),
+            "only silence came back"
+        );
         call.finish();
     }
 
     #[test]
     fn push_to_talk_sends_nothing_while_the_key_is_up() {
         // A key no one is holding.
-        let call = start(EngineConfig { push_to_talk: Some("F20".into()), ..Default::default() }, true);
+        let call = start(
+            EngineConfig {
+                push_to_talk: Some("F20".into()),
+                ..Default::default()
+            },
+            true,
+        );
         assert!(call.wait_for(|e| *e == EngineEvent::Connected));
         call.engine.set_transmit(true);
         std::thread::sleep(Duration::from_millis(600));
         let heard = call.heard.lock().unwrap().clone();
-        assert!(heard.iter().all(|s| s.abs() < 0.02), "only silence came back");
+        assert!(
+            heard.iter().all(|s| s.abs() < 0.02),
+            "only silence came back"
+        );
         call.finish();
     }
 

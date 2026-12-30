@@ -111,7 +111,13 @@ pub fn call_button(
     }
 }
 
-fn incoming_row(ui: &mut Ui, t: &Theme, state: &client::State, client: &impl Sender, from: SteamId) {
+fn incoming_row(
+    ui: &mut Ui,
+    t: &Theme,
+    state: &client::State,
+    client: &impl Sender,
+    from: SteamId,
+) {
     let p = state.persona(from);
     let name = p.display_name();
     ui.horizontal(|ui| {
@@ -192,7 +198,10 @@ fn call_panel(
                 format!(
                     "{} · {}",
                     phase_text(call),
-                    t!("Hold {key} to talk", key = key_label(&settings.push_to_talk_key))
+                    t!(
+                        "Hold {key} to talk",
+                        key = key_label(&settings.push_to_talk_key)
+                    )
                 )
             } else {
                 phase_text(call)
@@ -201,7 +210,10 @@ fn call_panel(
         });
     });
     for problem in [
-        (&call.mic_problem, t!("No microphone: others can't hear you")),
+        (
+            &call.mic_problem,
+            t!("No microphone: others can't hear you"),
+        ),
         (
             &call.speaker_problem,
             t!("No speakers: you can't hear others"),
@@ -292,8 +304,13 @@ fn person(
         if me { Sense::hover() } else { Sense::click() },
     );
     let rect = slot.shrink(2.0);
-    let radius = CornerRadius::same(t.radius as u8);
-    if !w::paint_cover(ui, rect, &art::avatar(persona.avatar_hash.as_deref()), radius) {
+    let radius = CornerRadius::same(t.radius);
+    if !w::paint_cover(
+        ui,
+        rect,
+        &art::avatar(persona.avatar_hash.as_deref()),
+        radius,
+    ) {
         ui.painter().rect_filled(rect, radius, t.surface_hover);
     }
     if who.talking {
@@ -507,8 +524,8 @@ fn device_combo(
 fn volume_slider(ui: &mut Ui, t: &Theme, value: &mut f32, width: f32) -> bool {
     let mut percent = (*value * 100.0).round();
     ui.horizontal(|ui| {
-        let changed = w::slider_ex(ui, t, &mut percent, 0.0..=400.0, width, Some(5.0), false)
-            .changed();
+        let changed =
+            w::slider_ex(ui, t, &mut percent, 0.0..=400.0, width, Some(5.0), false).changed();
         ui.label(w::text_medium(format!("{percent:.0}%"), 13.0, t.text_dim));
         if changed {
             *value = percent / 100.0;
@@ -518,13 +535,7 @@ fn volume_slider(ui: &mut Ui, t: &Theme, value: &mut f32, width: f32) -> bool {
     .inner
 }
 
-fn voice_row(
-    ui: &mut Ui,
-    t: &Theme,
-    title: &str,
-    desc: &str,
-    control: impl FnOnce(&mut Ui),
-) {
+fn voice_row(ui: &mut Ui, t: &Theme, title: &str, desc: &str, control: impl FnOnce(&mut Ui)) {
     super::settings::boxed_row(ui, t, |ui| {
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
@@ -541,7 +552,10 @@ fn voice_row(
 
 /// True while the user is picking a push-to-talk key or mouse button.
 pub(crate) fn is_capturing_ptt(ctx: &egui::Context) -> bool {
-    ctx.data(|d| d.get_temp::<bool>(egui::Id::unique("voice-ptt-capture")).unwrap_or(false))
+    ctx.data(|d| {
+        d.get_temp::<bool>(egui::Id::unique("voice-ptt-capture"))
+            .unwrap_or(false)
+    })
 }
 
 /// Settings > Friends & Chat: microphone, speakers, volumes, and push-to-talk.
@@ -565,12 +579,26 @@ pub fn settings(ui: &mut Ui, t: &Theme, ctx: &mut Ctx) {
     super::settings::boxed_group(ui, t, |ui| {
         let mut refresh = false;
         voice_row(ui, t, t!("Microphone"), "", |ui| {
-            if w::icon_button(ui, t, icons::REFRESH, t!("Look for devices again"), false, 0)
-                .clicked()
+            if w::icon_button(
+                ui,
+                t,
+                icons::REFRESH,
+                t!("Look for devices again"),
+                false,
+                0,
+            )
+            .clicked()
             {
                 refresh = true;
             }
-            changed |= device_combo(ui, t, "voice-mic-select", &mut s.input, &input_options, width);
+            changed |= device_combo(
+                ui,
+                t,
+                "voice-mic-select",
+                &mut s.input,
+                &input_options,
+                width,
+            );
         });
         if refresh {
             ctx.send(Command::Voice(VoiceOp::ListDevices));

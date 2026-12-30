@@ -198,9 +198,7 @@ impl View {
             View::GroupForum { group, forum } if forum.is_empty() => {
                 (p("group"), Some(format!("{group}/discussions")))
             }
-            View::GroupForum { group, forum } => {
-                (p("group"), Some(format!("{group}/{forum}")))
-            }
+            View::GroupForum { group, forum } => (p("group"), Some(format!("{group}/{forum}"))),
             View::Page(page, arg) => (page.clone(), arg.clone()),
         }
     }
@@ -412,27 +410,23 @@ pub fn route(url: &str) -> Option<View> {
                     kind,
                 })
             }
-            ["groups" | "gid", key, more @ ..] if hub::group_path(key).is_some() => {
-                match more {
-                    ["discussions", n, topic, ..]
-                        if topic.chars().all(|c| c.is_ascii_digit()) =>
-                    {
-                        let base = hub::group_path(key)?;
-                        Some(View::Thread(format!(
-                            "https://steamcommunity.com/{base}/discussions/{n}/{topic}/"
-                        )))
-                    }
-                    ["discussions", n] => Some(View::GroupForum {
-                        group: (*key).to_string(),
-                        forum: format!("discussions/{n}/"),
-                    }),
-                    ["discussions"] => Some(View::GroupForum {
-                        group: (*key).to_string(),
-                        forum: String::new(),
-                    }),
-                    _ => Some(View::Group((*key).to_string())),
+            ["groups" | "gid", key, more @ ..] if hub::group_path(key).is_some() => match more {
+                ["discussions", n, topic, ..] if topic.chars().all(|c| c.is_ascii_digit()) => {
+                    let base = hub::group_path(key)?;
+                    Some(View::Thread(format!(
+                        "https://steamcommunity.com/{base}/discussions/{n}/{topic}/"
+                    )))
                 }
-            }
+                ["discussions", n] => Some(View::GroupForum {
+                    group: (*key).to_string(),
+                    forum: format!("discussions/{n}/"),
+                }),
+                ["discussions"] => Some(View::GroupForum {
+                    group: (*key).to_string(),
+                    forum: String::new(),
+                }),
+                _ => Some(View::Group((*key).to_string())),
+            },
             ["profiles", id, "inventory", ..] => Some(View::Page(
                 "inventory".into(),
                 Some(num(Some(id))?.to_string()),

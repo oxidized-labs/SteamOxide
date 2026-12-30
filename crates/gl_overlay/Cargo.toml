@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+publish = false
 description = "Linux OpenGL/EGL LD_PRELOAD overlay for SteamOxide (Proton Wayland and native OpenGL games)"
 
 [lib]
@@ -12,3 +13,6 @@ crate-type = ["cdylib"]
 
 [dependencies]
 vk_overlay = { path = "../vk_overlay", default-features = false }
+
+[lints]
+workspace = true

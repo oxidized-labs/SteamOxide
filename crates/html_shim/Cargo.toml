@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+publish = false
 description = "Linux LD_PRELOAD shim completing ISteamHTMLSurface::CreateBrowser when running under SteamOxide's headless steamhost (without steamwebhelper)"
 
 [lib]
@@ -11,3 +12,6 @@ name = "steamoxide_htmlsurface"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+
+[lints]
+workspace = true

@@ -24,7 +24,14 @@ impl LocalOffer {
     /// The offer text, with the Opus settings Steam's client asks for (loss
     /// recovery on, and almost nothing sent during silence).
     pub fn to_sdp(&self) -> String {
-        let LocalOffer { session_id, ufrag, pwd, fingerprint, opus_pt: pt, ssrc } = self;
+        let LocalOffer {
+            session_id,
+            ufrag,
+            pwd,
+            fingerprint,
+            opus_pt: pt,
+            ssrc,
+        } = self;
         [
             "v=0".to_string(),
             format!("o=- {session_id} 2 IN IP4 127.0.0.1"),
@@ -93,7 +100,8 @@ pub struct Description {
 impl Description {
     /// Read Steam's JSON form.
     pub fn from_json(json: &str) -> Result<Self, String> {
-        let v: serde_json::Value = serde_json::from_str(json).map_err(|e| format!("not JSON: {e}"))?;
+        let v: serde_json::Value =
+            serde_json::from_str(json).map_err(|e| format!("not JSON: {e}"))?;
         let kind = v["type"].as_str().ok_or("no type")?;
         let sdp = v["sdp"].as_str().ok_or("no sdp")?;
         Self::parse(kind, sdp)
@@ -101,9 +109,12 @@ impl Description {
 
     pub fn parse(kind: &str, sdp: &str) -> Result<Self, String> {
         let (mut ufrag, mut pwd, mut fingerprint, mut setup) = (None, None, None, None);
-        let (mut ice_lite, mut candidates, mut opus_pt, mut ssrcs) = (false, Vec::new(), None, Vec::new());
+        let (mut ice_lite, mut candidates, mut opus_pt, mut ssrcs) =
+            (false, Vec::new(), None, Vec::new());
         for line in sdp.lines().map(str::trim) {
-            let Some(attr) = line.strip_prefix("a=") else { continue };
+            let Some(attr) = line.strip_prefix("a=") else {
+                continue;
+            };
             let (name, value) = attr.split_once(':').unwrap_or((attr, ""));
             match name {
                 "ice-lite" => ice_lite = true,
@@ -160,11 +171,17 @@ mod tests {
     fn reads_a_server_answer() {
         let d = Description::from_json(&wrap("answer", ANSWER)).unwrap();
         assert_eq!(d.kind, "answer");
-        assert_eq!((d.ufrag.as_str(), d.pwd.as_str()), ("srvU", "serverpassword0123456789"));
+        assert_eq!(
+            (d.ufrag.as_str(), d.pwd.as_str()),
+            ("srvU", "serverpassword0123456789")
+        );
         assert_eq!(d.fingerprint, "sha-256 AB:CD");
         assert_eq!(d.setup, Setup::Passive);
         assert!(d.ice_lite);
-        assert_eq!(d.candidates, ["candidate:1 1 udp 2130706431 203.0.113.9 27015 typ host"]);
+        assert_eq!(
+            d.candidates,
+            ["candidate:1 1 udp 2130706431 203.0.113.9 27015 typ host"]
+        );
         assert_eq!(d.opus_pt, Some(111));
         assert_eq!(d.ssrcs, [1001, 2002], "every speaker once, in order");
     }
@@ -172,19 +189,33 @@ mod tests {
     #[test]
     fn a_missing_key_part_is_an_error() {
         let no_fingerprint = ANSWER.replace("a=fingerprint:sha-256 AB:CD\r\n", "");
-        assert!(Description::parse("answer", &no_fingerprint).unwrap_err().contains("fingerprint"));
+        assert!(
+            Description::parse("answer", &no_fingerprint)
+                .unwrap_err()
+                .contains("fingerprint")
+        );
         assert!(Description::from_json("not json").is_err());
     }
 
     #[test]
     fn our_offer_has_what_steam_asks_for_and_reads_back() {
-        let o = LocalOffer { session_id: 7, ufrag: "uf".into(), pwd: "pw".into(), fingerprint: "sha-256 01:02".into(), opus_pt: 111, ssrc: 42 };
+        let o = LocalOffer {
+            session_id: 7,
+            ufrag: "uf".into(),
+            pwd: "pw".into(),
+            fingerprint: "sha-256 01:02".into(),
+            opus_pt: 111,
+            ssrc: 42,
+        };
         let text = o.to_sdp();
         assert!(text.contains("a=fmtp:111 minptime=10;useinbandfec=1;usedtx=1\r\n"));
         assert!(text.contains("a=setup:actpass\r\n"));
         assert_eq!(text.matches("m=").count(), 1, "one audio section");
         let d = Description::from_json(&o.to_json()).unwrap();
-        assert_eq!((d.kind.as_str(), d.opus_pt, d.setup), ("offer", Some(111), Setup::ActPass));
+        assert_eq!(
+            (d.kind.as_str(), d.opus_pt, d.setup),
+            ("offer", Some(111), Setup::ActPass)
+        );
         assert_eq!(d.ssrcs, [42]);
     }
 }

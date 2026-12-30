@@ -120,10 +120,10 @@ pub async fn web(
     cache: &WebCache,
 ) -> Result<Arc<Web>, String> {
     let mut slot = cache.lock().await;
-    if let Some((w, at)) = slot.as_ref() {
-        if at.elapsed() < Duration::from_secs(20 * 60) {
-            return Ok(w.clone());
-        }
+    if let Some((w, at)) = slot.as_ref()
+        && at.elapsed() < Duration::from_secs(20 * 60)
+    {
+        return Ok(w.clone());
     }
     let req = CAuthenticationAccessTokenGenerateForAppRequest {
         refresh_token: Some(refresh.to_string()),
@@ -301,8 +301,9 @@ pub async fn others_inventory(
     let mut total = 0;
     let mut start: Option<u64> = None;
     while items.len() < 20_000 {
-        let mut url =
-            format!("{COMMUNITY}/inventory/{steam_id}/{app_id}/{context_id}?l={language}&count=2000");
+        let mut url = format!(
+            "{COMMUNITY}/inventory/{steam_id}/{app_id}/{context_id}?l={language}&count=2000"
+        );
         if let Some(s) = start {
             url.push_str(&format!("&start_assetid={s}"));
         }
@@ -353,7 +354,10 @@ pub async fn others_inventory(
     Ok((items, total))
 }
 
-pub(crate) fn inventory_page(v: &Value, owner: SteamId) -> (Vec<model::InventoryItem>, Option<u64>, u32) {
+pub(crate) fn inventory_page(
+    v: &Value,
+    owner: SteamId,
+) -> (Vec<model::InventoryItem>, Option<u64>, u32) {
     let mut info: std::collections::HashMap<(u64, u64, u64), &Value> =
         std::collections::HashMap::new();
     for d in v
@@ -445,7 +449,10 @@ pub(crate) fn inventory_page(v: &Value, owner: SteamId) -> (Vec<model::Inventory
     let more = v
         .get("more_items")
         .is_some_and(|m| m.as_bool().unwrap_or(false) || m.as_u64() == Some(1));
-    let next = v.get("last_assetid").and_then(num).filter(|a| more && *a != 0);
+    let next = v
+        .get("last_assetid")
+        .and_then(num)
+        .filter(|a| more && *a != 0);
     let total = v.get("total_inventory_count").and_then(num).unwrap_or(0) as u32;
     (items, next, total)
 }
@@ -742,28 +749,28 @@ pub async fn price(
                 .unwrap_or_default();
         }
     }
-    if out.lowest_sell.is_none() {
-        if let Some(id) = page.name_id {
-            let h: Value = http
-                .get(format!("{COMMUNITY}/market/itemordershistogram"))
-                .query(&[
-                    ("country", country.to_uppercase()),
-                    ("language", "english".into()),
-                    ("currency", currency.to_string()),
-                    ("item_nameid", id.to_string()),
-                    ("two_factor", "0".into()),
-                ])
-                .send()
-                .await
-                .map_err(|e| e.to_string())?
-                .json()
-                .await
-                .unwrap_or(Value::Null);
-            out.highest_buy = h.get("highest_buy_order").and_then(num);
-            out.lowest_sell = h.get("lowest_sell_order").and_then(num);
-            out.buy_count = h.get("buy_order_count").and_then(num);
-            out.sell_count = h.get("sell_order_count").and_then(num);
-        }
+    if out.lowest_sell.is_none()
+        && let Some(id) = page.name_id
+    {
+        let h: Value = http
+            .get(format!("{COMMUNITY}/market/itemordershistogram"))
+            .query(&[
+                ("country", country.to_uppercase()),
+                ("language", "english".into()),
+                ("currency", currency.to_string()),
+                ("item_nameid", id.to_string()),
+                ("two_factor", "0".into()),
+            ])
+            .send()
+            .await
+            .map_err(|e| e.to_string())?
+            .json()
+            .await
+            .unwrap_or(Value::Null);
+        out.highest_buy = h.get("highest_buy_order").and_then(num);
+        out.lowest_sell = h.get("lowest_sell_order").and_then(num);
+        out.buy_count = h.get("buy_order_count").and_then(num);
+        out.sell_count = h.get("sell_order_count").and_then(num);
     }
     if out.lowest.is_none() && out.lowest_sell.is_none() && out.volume.is_none() {
         return Err("Nobody is selling this item right now".into());
@@ -888,7 +895,12 @@ pub async fn sell(
 }
 
 pub async fn cancel_listing(web: &Web, listing: u64) -> Result<(), String> {
-    let v = mutation_action(&web.http, "CancelSellListing", &[serde_json::json!(listing)]).await?;
+    let v = mutation_action(
+        &web.http,
+        "CancelSellListing",
+        &[serde_json::json!(listing)],
+    )
+    .await?;
     if num(&v) == Some(1) {
         Ok(())
     } else {
@@ -911,7 +923,10 @@ pub async fn my_listings(web: &Web) -> Result<model::MyListings, String> {
     for (category, status) in [
         ("active", model::ListingStatus::Active),
         ("onhold", model::ListingStatus::OnHold),
-        ("pendingconfirmation", model::ListingStatus::NeedsConfirmation),
+        (
+            "pendingconfirmation",
+            model::ListingStatus::NeedsConfirmation,
+        ),
     ] {
         let mut start = 0u64;
         loop {
@@ -983,15 +998,20 @@ pub async fn history(
 ) -> Result<(Vec<model::HistoryRow>, u32), String> {
     const UNREADABLE: &str =
         "Couldn't read your market history. Is the market available on your account?";
-    let v = query_action_in(&web.http, "QueryMyHistory", &[start.into(), 50.into()], language)
-        .await
-        .map_err(|e| {
-            if e == MARKET_BUSY {
-                e
-            } else {
-                UNREADABLE.to_string()
-            }
-        })?;
+    let v = query_action_in(
+        &web.http,
+        "QueryMyHistory",
+        &[start.into(), 50.into()],
+        language,
+    )
+    .await
+    .map_err(|e| {
+        if e == MARKET_BUSY {
+            e
+        } else {
+            UNREADABLE.to_string()
+        }
+    })?;
     let (items, total) = action_items(&v).ok_or(UNREADABLE)?;
     Ok((
         items
@@ -1245,6 +1265,31 @@ fn buy_order(x: &Value) -> Option<model::BuyOrder> {
     })
 }
 
+/// Fetch a signed-in Steam web page (for features without an API).
+pub async fn page(web: &Web, url: &str) -> Result<String, String> {
+    let url = validate_steam_url_hosts(url, &STEAM_WEB_HOSTS)?;
+    let r = web.http.get(url).send().await.map_err(|e| e.to_string())?;
+    let status = r.status();
+    let body = r.text().await.map_err(|e| e.to_string())?;
+    if !status.is_success() {
+        return Err(format!("Steam answered {status}"));
+    }
+    Ok(body)
+}
+
+/// Read the account's billing country code from Steam's market billing info.
+pub async fn billing_country(web: &Web) -> Result<String, String> {
+    let v = user_billing_info(web).await?;
+    parse_billing_country(&v).ok_or_else(|| "Steam didn't share your billing country.".into())
+}
+
+/// Extract a lowercase two-letter `country_code` from `QueryUserBillingInfo`.
+pub fn parse_billing_country(v: &Value) -> Option<String> {
+    let data = v.get("data").unwrap_or(v);
+    let cc = data.get("country_code")?.as_str()?.trim();
+    (!cc.is_empty()).then(|| cc.to_ascii_lowercase())
+}
+
 /// Searches the Community Market (`cards:<appid>` filters that game's trading cards).
 pub async fn search(
     web: Option<&Web>,
@@ -1377,10 +1422,13 @@ fn search_hash_name(r: &Value) -> String {
 }
 
 fn search_price_text(r: &Value) -> String {
-    [str_of(r, "sell_price_text"), str_of(r, "strMinSellSubtotal")]
-        .into_iter()
-        .find(|s| !s.is_empty())
-        .unwrap_or_default()
+    [
+        str_of(r, "sell_price_text"),
+        str_of(r, "strMinSellSubtotal"),
+    ]
+    .into_iter()
+    .find(|s| !s.is_empty())
+    .unwrap_or_default()
 }
 
 fn search_listing_count(r: &Value) -> u64 {
@@ -1740,29 +1788,4 @@ var g_strInventoryLoadURL = "x";</script>"#;
             ("Item", "Item")
         );
     }
-}
-
-/// Fetch a signed-in Steam web page (for features without an API).
-pub async fn page(web: &Web, url: &str) -> Result<String, String> {
-    let url = validate_steam_url_hosts(url, &STEAM_WEB_HOSTS)?;
-    let r = web.http.get(url).send().await.map_err(|e| e.to_string())?;
-    let status = r.status();
-    let body = r.text().await.map_err(|e| e.to_string())?;
-    if !status.is_success() {
-        return Err(format!("Steam answered {status}"));
-    }
-    Ok(body)
-}
-
-/// Read the account's billing country code from Steam's market billing info.
-pub async fn billing_country(web: &Web) -> Result<String, String> {
-    let v = user_billing_info(web).await?;
-    parse_billing_country(&v).ok_or_else(|| "Steam didn't share your billing country.".into())
-}
-
-/// Extract a lowercase two-letter `country_code` from `QueryUserBillingInfo`.
-pub fn parse_billing_country(v: &Value) -> Option<String> {
-    let data = v.get("data").unwrap_or(v);
-    let cc = data.get("country_code")?.as_str()?.trim();
-    (!cc.is_empty()).then(|| cc.to_ascii_lowercase())
 }

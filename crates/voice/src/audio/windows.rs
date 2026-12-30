@@ -12,7 +12,10 @@ use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::Media::Audio::*;
 use windows::Win32::Media::Multimedia::WAVE_FORMAT_IEEE_FLOAT;
 use windows::Win32::System::Com::StructuredStorage::PropVariantClear;
-use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, STGM_READ};
+use windows::Win32::System::Com::{
+    CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
+    CoUninitialize, STGM_READ,
+};
 use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 use windows::core::{HSTRING, Interface, PCWSTR};
 
@@ -53,7 +56,10 @@ fn list(devices: &IMMDeviceEnumerator, flow: EDataFlow) -> windows::core::Result
             let mut value = store.GetValue(&PKEY_Device_FriendlyName)?;
             let name = value.to_string();
             let _ = PropVariantClear(&mut value);
-            out.push(Device { name: if name.is_empty() { id.clone() } else { name }, id });
+            out.push(Device {
+                name: if name.is_empty() { id.clone() } else { name },
+                id,
+            });
         }
     }
     Ok(out)
@@ -62,8 +68,12 @@ fn list(devices: &IMMDeviceEnumerator, flow: EDataFlow) -> windows::core::Result
 pub fn devices() -> Result<Devices, String> {
     let _com = Com::init();
     unsafe {
-        let e: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).map_err(text)?;
-        Ok(Devices { inputs: list(&e, eCapture).map_err(text)?, outputs: list(&e, eRender).map_err(text)? })
+        let e: IMMDeviceEnumerator =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).map_err(text)?;
+        Ok(Devices {
+            inputs: list(&e, eCapture).map_err(text)?,
+            outputs: list(&e, eRender).map_err(text)?,
+        })
     }
 }
 
@@ -96,7 +106,11 @@ fn format(channels: u16) -> WAVEFORMATEX {
 }
 
 /// An audio client set up for this format, waking us through an event.
-fn open_client(device: &IMMDevice, channels: u16, communications: bool) -> windows::core::Result<(IAudioClient, HANDLE)> {
+fn open_client(
+    device: &IMMDevice,
+    channels: u16,
+    communications: bool,
+) -> windows::core::Result<(IAudioClient, HANDLE)> {
     unsafe {
         let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
         if communications && let Ok(c2) = client.cast::<IAudioClient2>() {
@@ -110,8 +124,17 @@ fn open_client(device: &IMMDevice, channels: u16, communications: bool) -> windo
             };
             let _ = c2.SetClientProperties(&props);
         }
-        let flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
-        client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, BUFFER_100NS, 0, &format(channels), None)?;
+        let flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK
+            | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
+            | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+        client.Initialize(
+            AUDCLNT_SHAREMODE_SHARED,
+            flags,
+            BUFFER_100NS,
+            0,
+            &format(channels),
+            None,
+        )?;
         let event = CreateEventW(None, false, false, None)?;
         client.SetEventHandle(event)?;
         Ok((client, event))
@@ -135,12 +158,21 @@ impl Drop for Running {
 }
 
 /// Start a device thread and wait until it's opened (or failed).
-fn spawn(name: &str, body: impl FnOnce(Arc<AtomicBool>, mpsc::Sender<Result<(), String>>) + Send + 'static) -> Result<Box<dyn Stream>, String> {
+fn spawn(
+    name: &str,
+    body: impl FnOnce(Arc<AtomicBool>, mpsc::Sender<Result<(), String>>) + Send + 'static,
+) -> Result<Box<dyn Stream>, String> {
     let stop = Arc::new(AtomicBool::new(false));
     let (tx, rx) = mpsc::channel();
     let flag = stop.clone();
-    let thread = std::thread::Builder::new().name(name.into()).spawn(move || body(flag, tx)).map_err(|e| e.to_string())?;
-    let running = Running { stop, thread: Some(thread) };
+    let thread = std::thread::Builder::new()
+        .name(name.into())
+        .spawn(move || body(flag, tx))
+        .map_err(|e| e.to_string())?;
+    let running = Running {
+        stop,
+        thread: Some(thread),
+    };
     match rx.recv() {
         Ok(Ok(())) => Ok(Box::new(running)),
         Ok(Err(e)) => Err(e),
@@ -184,13 +216,19 @@ pub fn open_input(device: Option<&str>, mut on_frame: OnFrame) -> Result<Box<dyn
                     break;
                 }
                 let (mut data, mut frames, mut flags) = (std::ptr::null_mut(), 0u32, 0u32);
-                if let Err(e) = unsafe { capture.GetBuffer(&mut data, &mut frames, &mut flags, None, None) } {
+                if let Err(e) =
+                    unsafe { capture.GetBuffer(&mut data, &mut frames, &mut flags, None, None) }
+                {
                     tracing::warn!("voice: microphone stopped: {e}");
                     break 'run;
                 }
                 let silent = flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0;
                 for i in 0..frames as usize {
-                    frame.push(if silent { 0.0 } else { unsafe { *(data as *const f32).add(i) } });
+                    frame.push(if silent {
+                        0.0
+                    } else {
+                        unsafe { *(data as *const f32).add(i) }
+                    });
                     if frame.len() == FRAME {
                         on_frame(&frame);
                         frame.clear();

@@ -26,7 +26,8 @@ const OWNED_FILES: &[&str] = &[
     INSTALL_MANIFEST,
 ];
 const UNINSTALL_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\SteamOxide";
-const APP_PATHS_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\App Paths\steamoxide.exe";
+const APP_PATHS_KEY: &str =
+    r"HKCU\Software\Microsoft\Windows\CurrentVersion\App Paths\steamoxide.exe";
 /// Names from before the rename to SteamOxide (0.7.2 and older): an update
 /// moves an install over from them.
 const OLD_EXE: &str = "steam-rs.exe";
@@ -99,7 +100,9 @@ pub fn installed_dir() -> Option<PathBuf> {
 pub fn install(opts: &Options, p: &Shared, wait: Duration) -> Result<(), String> {
     std::fs::create_dir_all(&opts.dir).map_err(|e| format!("{}: {e}", opts.dir.display()))?;
     log(p, format!("Output folder: {}", opts.dir.display()));
-    set(p, |g| g.file = i18n::tr_dyn("Waiting for SteamOxide to close…"));
+    set(p, |g| {
+        g.file = i18n::tr_dyn("Waiting for SteamOxide to close…")
+    });
     wait_unlocked(&opts.dir.join(APP_EXE), wait)?;
     // An update from before the rename: the running copy is steam-rs.exe.
     wait_unlocked(&opts.dir.join(OLD_EXE), wait)?;
@@ -189,7 +192,9 @@ pub fn install(opts: &Options, p: &Shared, wait: Duration) -> Result<(), String>
 
 /// Remove the app. `data`: also delete settings, saved sign-ins and caches.
 pub fn uninstall(dir: &Path, data: bool, p: &Shared) -> Result<(), String> {
-    set(p, |g| g.file = i18n::tr_dyn("Waiting for SteamOxide to close…"));
+    set(p, |g| {
+        g.file = i18n::tr_dyn("Waiting for SteamOxide to close…")
+    });
     wait_unlocked(&dir.join(APP_EXE), Duration::from_secs(20))?;
     set(p, |g| {
         g.fraction = 0.2;
@@ -545,10 +550,9 @@ fn restore_steam_links(dir: &Path) {
     if !ours {
         return;
     }
-    let backup =
-        directories::ProjectDirs::from("dev", "SteamOxide", "SteamOxide").and_then(|d| {
-            std::fs::read_to_string(d.config_dir().join("steam-protocol-backup.txt")).ok()
-        });
+    let backup = directories::ProjectDirs::from("dev", "SteamOxide", "SteamOxide").and_then(|d| {
+        std::fs::read_to_string(d.config_dir().join("steam-protocol-backup.txt")).ok()
+    });
     match backup.filter(|b| !b.trim().is_empty()) {
         Some(old) => {
             let _ = reg(&["add", STEAM_LINK_KEY, "/ve", "/d", old.trim(), "/f"]);
@@ -643,7 +647,10 @@ fn migrate_old_names(dir: &Path, exe: &Path, p: &Shared) {
             let _ = shortcut(&desktop.join("SteamOxide.lnk"), exe);
             log(
                 p,
-                format!("Create shortcut: {}", desktop.join("SteamOxide.lnk").display()),
+                format!(
+                    "Create shortcut: {}",
+                    desktop.join("SteamOxide.lnk").display()
+                ),
             );
         }
     }

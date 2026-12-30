@@ -94,7 +94,15 @@ pub struct VoiceSettings {
 
 impl Default for VoiceSettings {
     fn default() -> Self {
-        Self { input: None, output: None, input_volume: 1.0, output_volume: 1.0, push_to_talk: false, push_to_talk_key: "Mouse4".into(), people: HashMap::new() }
+        Self {
+            input: None,
+            output: None,
+            input_volume: 1.0,
+            output_volume: 1.0,
+            push_to_talk: false,
+            push_to_talk_key: "Mouse4".into(),
+            people: HashMap::new(),
+        }
     }
 }
 
@@ -118,7 +126,10 @@ impl VoiceSettings {
 #[derive(Debug, Clone, PartialEq)]
 pub enum VoiceOp {
     CallFriend(SteamId),
-    JoinRoom { group: u64, room: u64 },
+    JoinRoom {
+        group: u64,
+        room: u64,
+    },
     /// Pick up a friend's call.
     Accept(SteamId),
     Decline(SteamId),
@@ -138,7 +149,10 @@ pub enum VoiceEvent {
     State(VoiceState),
     Ended(CallEnd),
     Settings(VoiceSettings),
-    Devices { inputs: Vec<AudioDevice>, outputs: Vec<AudioDevice> },
+    Devices {
+        inputs: Vec<AudioDevice>,
+        outputs: Vec<AudioDevice>,
+    },
 }
 
 #[cfg(test)]

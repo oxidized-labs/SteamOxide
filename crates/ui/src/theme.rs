@@ -1384,7 +1384,7 @@ mod tests {
             tmp.join("DejaVuSans-Regular.ttf"),
         );
 
-        let discovered = linux_fonts::discover_fonts_in_dirs(&[tmp.clone()], 8);
+        let discovered = linux_fonts::discover_fonts_in_dirs(std::slice::from_ref(&tmp), 8);
         assert_eq!(discovered.len(), 8);
         // NotoSansCJK-Regular.ttc chosen over Bold/Italic.
         assert!(
@@ -1460,7 +1460,8 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn map_font_caches_mapped_slice_and_rejects_empty() {
-        let tmp = std::env::temp_dir().join(format!("steamoxide-map-font-test-{}", std::process::id()));
+        let tmp =
+            std::env::temp_dir().join(format!("steamoxide-map-font-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp).unwrap();
 

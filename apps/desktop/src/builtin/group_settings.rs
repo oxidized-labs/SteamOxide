@@ -105,8 +105,15 @@ pub fn show(
             if let Some(err) = admin_err {
                 ui.horizontal(|ui| {
                     ui.label(w::text(err, 12.5, t.danger));
-                    if w::button(ui, t, Some(icons::REFRESH), t!("Retry"), w::Kind::Secondary, w::Size::Sm)
-                        .clicked()
+                    if w::button(
+                        ui,
+                        t,
+                        Some(icons::REFRESH),
+                        t!("Retry"),
+                        w::Kind::Secondary,
+                        w::Size::Sm,
+                    )
+                    .clicked()
                     {
                         ui_state.loading_group = Some(group_id);
                         client.send(Command::LoadGroupAdmin { group_id });
@@ -133,7 +140,15 @@ pub fn show(
                 .auto_shrink([false, false])
                 .show(ui, |ui| match ui_state.tab {
                     Tab::General => {
-                        general_tab(ui, t, client, ui_state, &g, me_perms.change_details, is_owner);
+                        general_tab(
+                            ui,
+                            t,
+                            client,
+                            ui_state,
+                            &g,
+                            me_perms.change_details,
+                            is_owner,
+                        );
                     }
                     Tab::Notifications => {
                         notifications_tab(ui, t, client, &g, admin);
@@ -145,7 +160,16 @@ pub fn show(
                         channels_tab(ui, t, client, ui_state, &g, me_perms.channels);
                     }
                     Tab::Roles => {
-                        roles_tab(ui, t, state, client, ui_state, &g, admin, me_perms.edit_roles);
+                        roles_tab(
+                            ui,
+                            t,
+                            state,
+                            client,
+                            ui_state,
+                            &g,
+                            admin,
+                            me_perms.edit_roles,
+                        );
                     }
                     Tab::Bans => {
                         bans_tab(ui, t, state, client, &g, admin, me_perms.ban);
@@ -178,8 +202,15 @@ fn general_tab(
             ui.add_space(10.0);
         }
         ui.horizontal(|ui| {
-            if w::button(ui, t, Some(icons::CHECK), t!("Save"), w::Kind::Primary, w::Size::Sm)
-                .clicked()
+            if w::button(
+                ui,
+                t,
+                Some(icons::CHECK),
+                t!("Save"),
+                w::Kind::Primary,
+                w::Size::Sm,
+            )
+            .clicked()
             {
                 let trimmed = ui_state.name.trim();
                 if allow_save_adhoc {
@@ -218,16 +249,14 @@ fn general_tab(
                     w::Size::Sm,
                 )
                 .clicked()
-            {
-                if let Some(path) = rfd::FileDialog::new()
+                && let Some(path) = rfd::FileDialog::new()
                     .add_filter(t!("Images"), &["png", "jpg", "jpeg", "gif"])
                     .pick_file()
-                {
-                    client.send(Command::GroupAdmin {
-                        group_id: g.id,
-                        op: AdminOp::SetAvatar { path },
-                    });
-                }
+            {
+                client.send(Command::GroupAdmin {
+                    group_id: g.id,
+                    op: AdminOp::SetAvatar { path },
+                });
             }
         });
     });
@@ -276,7 +305,12 @@ fn notifications_tab(
     ui.label(w::caption_text(t, t!("NOTIFY ME FOR")));
     ui.add_space(4.0);
     let mut level = a.notify;
-    for n in [Notify::All, Notify::MentionAll, Notify::Mentions, Notify::None] {
+    for n in [
+        Notify::All,
+        Notify::MentionAll,
+        Notify::Mentions,
+        Notify::None,
+    ] {
         if ui.radio_value(&mut level, n, notify_label(n)).clicked() {
             client.send(Command::GroupAdmin {
                 group_id: g.id,
@@ -417,15 +451,7 @@ fn invites_tab(
             ui.horizontal(|ui| {
                 ui.label(w::text(name, 13.0, t.text));
                 if can_invite
-                    && w::button(
-                        ui,
-                        t,
-                        None,
-                        t!("Revoke"),
-                        w::Kind::Ghost,
-                        w::Size::Sm,
-                    )
-                    .clicked()
+                    && w::button(ui, t, None, t!("Revoke"), w::Kind::Ghost, w::Size::Sm).clicked()
                 {
                     client.send(Command::GroupAdmin {
                         group_id: g.id,
@@ -562,8 +588,15 @@ fn roles_tab(
                         .hint_text(t!("New role"))
                         .desired_width(140.0),
                 );
-                if w::button(ui, t, Some(icons::PLUS), t!("Add role"), w::Kind::Secondary, w::Size::Sm)
-                    .clicked()
+                if w::button(
+                    ui,
+                    t,
+                    Some(icons::PLUS),
+                    t!("Add role"),
+                    w::Kind::Secondary,
+                    w::Size::Sm,
+                )
+                .clicked()
                     && !ui_state.new_role.trim().is_empty()
                 {
                     client.send(Command::GroupAdmin {
@@ -596,14 +629,15 @@ fn roles_tab(
             let mut changed = false;
             ui.horizontal(|ui| {
                 ui.label(w::text_bold(&role.name, 15.0, t.text));
-                if can_edit && role_id != a.default_role {
-                    if w::icon_button(ui, t, icons::TRASH, t!("Delete role"), false, 0).clicked() {
-                        client.send(Command::GroupAdmin {
-                            group_id: g.id,
-                            op: AdminOp::DeleteRole { role: role_id },
-                        });
-                        ui_state.selected_role = None;
-                    }
+                if can_edit
+                    && role_id != a.default_role
+                    && w::icon_button(ui, t, icons::TRASH, t!("Delete role"), false, 0).clicked()
+                {
+                    client.send(Command::GroupAdmin {
+                        group_id: g.id,
+                        op: AdminOp::DeleteRole { role: role_id },
+                    });
+                    ui_state.selected_role = None;
                 }
             });
             ui.add_enabled_ui(can_edit, |ui| {
@@ -621,7 +655,7 @@ fn roles_tab(
                     (t!("Set watching broadcast"), &mut perms.broadcasts),
                 ];
                 for (label, flag) in toggles {
-                    if ui.checkbox(*flag, *label).changed() {
+                    if ui.checkbox(flag, *label).changed() {
                         changed = true;
                     }
                 }

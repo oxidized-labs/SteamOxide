@@ -55,12 +55,7 @@ impl Store {
         self.products.term_input = parsed.term.clone();
         self.products.search = parsed;
         self.products.query = query.clone();
-        self.products.pages = self
-            .products
-            .cache
-            .get(&query)
-            .cloned()
-            .unwrap_or_default();
+        self.products.pages = self.products.cache.get(&query).cloned().unwrap_or_default();
         self.open(View::Products(query));
     }
 
@@ -91,9 +86,7 @@ impl Store {
             let slot = self.fetch(async move { api.search_page(&s, start).await });
             self.products.pages.push(slot);
         }
-        self.products
-            .cache
-            .insert(key, self.products.pages.clone());
+        self.products.cache.insert(key, self.products.pages.clone());
         snapshot(&self.products.pages[index])
     }
 
@@ -103,12 +96,7 @@ impl Store {
             self.products.term_input = parsed.term.clone();
             self.products.search = parsed;
             self.products.query = query.to_string();
-            self.products.pages = self
-                .products
-                .cache
-                .get(query)
-                .cloned()
-                .unwrap_or_default();
+            self.products.pages = self.products.cache.get(query).cloned().unwrap_or_default();
         }
         let wishlisted: HashSet<u32> = ctx
             .state
@@ -123,12 +111,19 @@ impl Store {
                 ui,
                 t,
                 &mut self.products.term_input,
-                &t!("Search the store"),
+                t!("Search the store"),
                 320.0,
             );
             let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if w::button(ui, t, Some(icons::SEARCH), t!("Search"), w::Kind::Primary, w::Size::Md)
-                .clicked()
+            if w::button(
+                ui,
+                t,
+                Some(icons::SEARCH),
+                t!("Search"),
+                w::Kind::Primary,
+                w::Size::Md,
+            )
+            .clicked()
                 || enter
             {
                 self.products.search.term = self.products.term_input.trim().to_string();
@@ -162,7 +157,6 @@ impl Store {
                 });
             if sort_changed {
                 self.apply_products_search();
-                return;
             }
         });
         ui.add_space(12.0);
@@ -267,10 +261,17 @@ impl Store {
                     }
                 }
                 if any_loading {
-                    w::loading(ui, t, &t!("Loading…"));
+                    w::loading(ui, t, t!("Loading…"));
                 } else if (loaded as u64) * (PAGE as u64) < total
-                    && w::button(ui, t, None, t!("Load more"), w::Kind::Secondary, w::Size::Md)
-                        .clicked()
+                    && w::button(
+                        ui,
+                        t,
+                        None,
+                        t!("Load more"),
+                        w::Kind::Secondary,
+                        w::Size::Md,
+                    )
+                    .clicked()
                 {
                     let _ = self.ensure_products_page(loaded);
                 }

@@ -145,7 +145,9 @@ impl Record {
             match state {
                 FileState::Finished => out.push_str(" done"),
                 FileState::Partial(b) => out.push_str(&format!(" {} {}", b.len(), b.to_hex())),
-                FileState::Patching(b) => out.push_str(&format!(" patch {} {}", b.len(), b.to_hex())),
+                FileState::Patching(b) => {
+                    out.push_str(&format!(" patch {} {}", b.len(), b.to_hex()))
+                }
             }
             out.push('\n');
         }

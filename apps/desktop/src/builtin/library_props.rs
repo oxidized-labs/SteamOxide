@@ -81,10 +81,10 @@ static CUSTOM_ART_CACHE: std::sync::LazyLock<
 > = std::sync::LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
 
 fn invalidate_custom_art(app: AppId, kind: &str) {
-    if let Some(k) = custom_art_kind_id(kind) {
-        if let Ok(mut map) = CUSTOM_ART_CACHE.lock() {
-            map.remove(&(app, k));
-        }
+    if let Some(k) = custom_art_kind_id(kind)
+        && let Ok(mut map) = CUSTOM_ART_CACHE.lock()
+    {
+        map.remove(&(app, k));
     }
 }
 
@@ -107,12 +107,11 @@ pub fn custom_art(app: AppId, kind: &str) -> Option<String> {
     let Some(k) = custom_art_kind_id(kind) else {
         return probe_custom_art(app, kind);
     };
-    if let Ok(map) = CUSTOM_ART_CACHE.lock() {
-        if let Some((cached, at)) = map.get(&(app, k))
-            && at.elapsed() < CUSTOM_ART_REVALIDATE_TTL
-        {
-            return cached.clone();
-        }
+    if let Ok(map) = CUSTOM_ART_CACHE.lock()
+        && let Some((cached, at)) = map.get(&(app, k))
+        && at.elapsed() < CUSTOM_ART_REVALIDATE_TTL
+    {
+        return cached.clone();
     }
     let found = probe_custom_art(app, kind);
     if let Ok(mut map) = CUSTOM_ART_CACHE.lock() {
@@ -130,11 +129,15 @@ pub fn hero(app: AppId) -> String {
 pub fn header(app: AppId) -> String {
     custom_art(app, "header").unwrap_or_else(|| art::header(app))
 }
+// Staged artwork helpers for upcoming desktop UI integration (PR #33).
+#[allow(dead_code)]
 pub fn icon(app: AppId, hash: &str) -> String {
     custom_art(app, "icon").unwrap_or_else(|| art::icon(app, hash))
 }
 
 /// Custom art with read-only fallback to Steam's `userdata/<account>/config/grid/`.
+// Staged artwork helper for upcoming desktop UI integration (PR #33).
+#[allow(dead_code)]
 pub fn custom_art_or_grid(
     steam_root: &std::path::Path,
     account_id: u32,
@@ -236,10 +239,9 @@ impl Library {
                                 if resp
                                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                                     .clicked()
+                                    && let Some(p) = &mut self.props
                                 {
-                                    if let Some(p) = &mut self.props {
-                                        p.tab = tab;
-                                    }
+                                    p.tab = tab;
                                 }
                             } else {
                                 let r = ui.add(
@@ -249,10 +251,10 @@ impl Library {
                                     )
                                     .min_size(vec2(ui.available_width(), 34.0)),
                                 );
-                                if r.clicked() {
-                                    if let Some(p) = &mut self.props {
-                                        p.tab = tab;
-                                    }
+                                if r.clicked()
+                                    && let Some(p) = &mut self.props
+                                {
+                                    p.tab = tab;
                                 }
                             }
                         }
@@ -328,12 +330,11 @@ impl Library {
                     ui.ctx()
                         .request_repaint_after(std::time::Duration::from_millis(100));
                 }
-                if let Some(mut dlg) = self.props.as_mut().and_then(|p| p.storage_dialog.take()) {
-                    if dlg.show(ui, t, ctx, "props")
-                        && let Some(p) = &mut self.props
-                    {
-                        p.storage_dialog = Some(dlg);
-                    }
+                if let Some(mut dlg) = self.props.as_mut().and_then(|p| p.storage_dialog.take())
+                    && dlg.show(ui, t, ctx, "props")
+                    && let Some(p) = &mut self.props
+                {
+                    p.storage_dialog = Some(dlg);
                 }
             },
         );
@@ -362,20 +363,19 @@ impl Library {
             return;
         };
         // Usage comes from a look-only check, once per window.
-        if let Some(g) = installed {
-            if !ctx.state.cloud.contains_key(&app)
-                && !ctx.state.cloud_syncing.contains(&app)
-                && self.cloud_checked.insert(app)
-            {
-                ctx.send(Command::CloudSync {
-                    app_id: app,
-                    install_dir: g.install_dir.clone(),
-                    mode: client::cloud::Mode::Check,
-                    keep_local: vec![],
-                    keep_cloud: vec![],
-                    then_launch: None,
-                });
-            }
+        if let Some(g) = installed
+            && !ctx.state.cloud.contains_key(&app)
+            && !ctx.state.cloud_syncing.contains(&app)
+            && self.cloud_checked.insert(app)
+        {
+            ctx.send(Command::CloudSync {
+                app_id: app,
+                install_dir: g.install_dir.clone(),
+                mode: client::cloud::Mode::Check,
+                keep_local: vec![],
+                keep_cloud: vec![],
+                then_launch: None,
+            });
         }
         let report = ctx.state.cloud.get(&app).cloned();
         let syncing = ctx.state.cloud_syncing.contains(&app);
@@ -506,50 +506,50 @@ impl Library {
                 ));
             }
         });
-        if let (Some(r), Some(g)) = (&report, installed) {
-            if !r.conflicts.is_empty() {
-                ui.horizontal(|ui| {
-                    let names: Vec<String> = r.conflicts.iter().map(|c| c.name.clone()).collect();
-                    if w::button(
-                        ui,
-                        t,
-                        Some(icons::DOWNLOAD),
-                        t!("Use the cloud's saves"),
-                        w::Kind::Secondary,
-                        w::Size::Sm,
-                    )
-                    .clicked()
-                    {
-                        ctx.send(Command::CloudSync {
-                            app_id: app,
-                            install_dir: g.install_dir.clone(),
-                            mode: client::cloud::Mode::Sync,
-                            keep_local: vec![],
-                            keep_cloud: names.clone(),
-                            then_launch: None,
-                        });
-                    }
-                    if w::button(
-                        ui,
-                        t,
-                        Some(icons::DESKTOP),
-                        t!("Keep this PC's saves"),
-                        w::Kind::Secondary,
-                        w::Size::Sm,
-                    )
-                    .clicked()
-                    {
-                        ctx.send(Command::CloudSync {
-                            app_id: app,
-                            install_dir: g.install_dir.clone(),
-                            mode: client::cloud::Mode::Sync,
-                            keep_local: names,
-                            keep_cloud: vec![],
-                            then_launch: None,
-                        });
-                    }
-                });
-            }
+        if let (Some(r), Some(g)) = (&report, installed)
+            && !r.conflicts.is_empty()
+        {
+            ui.horizontal(|ui| {
+                let names: Vec<String> = r.conflicts.iter().map(|c| c.name.clone()).collect();
+                if w::button(
+                    ui,
+                    t,
+                    Some(icons::DOWNLOAD),
+                    t!("Use the cloud's saves"),
+                    w::Kind::Secondary,
+                    w::Size::Sm,
+                )
+                .clicked()
+                {
+                    ctx.send(Command::CloudSync {
+                        app_id: app,
+                        install_dir: g.install_dir.clone(),
+                        mode: client::cloud::Mode::Sync,
+                        keep_local: vec![],
+                        keep_cloud: names.clone(),
+                        then_launch: None,
+                    });
+                }
+                if w::button(
+                    ui,
+                    t,
+                    Some(icons::DESKTOP),
+                    t!("Keep this PC's saves"),
+                    w::Kind::Secondary,
+                    w::Size::Sm,
+                )
+                .clicked()
+                {
+                    ctx.send(Command::CloudSync {
+                        app_id: app,
+                        install_dir: g.install_dir.clone(),
+                        mode: client::cloud::Mode::Sync,
+                        keep_local: names,
+                        keep_cloud: vec![],
+                        then_launch: None,
+                    });
+                }
+            });
         }
         if let (Some(r), Some(g)) = (&report, installed) {
             self.cloud_file_list(ui, t, ctx, app, r, &g.install_dir, syncing);
@@ -645,7 +645,7 @@ impl Library {
                                             ui,
                                             t,
                                             icons::TRASH,
-                                            &t!("Delete from Steam Cloud"),
+                                            t!("Delete from Steam Cloud"),
                                             false,
                                             0,
                                             22.0,
@@ -734,7 +734,7 @@ impl Library {
                 ctx.navigate("store", Some(format!("app:{app}")));
             }
             let search = &mut self.props.as_mut().expect("open").dlc_search;
-            w::search(ui, t, search, &t!("Search…"), 260.0);
+            w::search(ui, t, search, t!("Search…"), 260.0);
         });
         ui.add_space(10.0);
         if dlc.is_empty() {
@@ -780,13 +780,13 @@ impl Library {
                     ui.add_space(14.0);
                     ui.add_sized(
                         vec2(70.0, 30.0),
-                        egui::Label::new(w::caption_text(&t, t!("INSTALL"))),
+                        egui::Label::new(w::caption_text(t, t!("INSTALL"))),
                     );
                     ui.add_sized(
                         vec2((ui.available_width() - 110.0).max(0.0), 30.0),
-                        egui::Label::new(w::caption_text(&t, t!("NAME"))),
+                        egui::Label::new(w::caption_text(t, t!("NAME"))),
                     );
-                    ui.label(w::caption_text(&t, t!("SIZE")));
+                    ui.label(w::caption_text(t, t!("SIZE")));
                 });
                 for d in dlc
                     .iter()
@@ -1069,7 +1069,7 @@ impl Library {
                     .num_columns(2)
                     .spacing(vec2(24.0, 6.0))
                     .show(ui, |ui| {
-                        ui.label(w::caption_text(&t, t!("INSTALLED BUILD")));
+                        ui.label(w::caption_text(t, t!("INSTALLED BUILD")));
                         ui.label(w::text(
                             if build == 0 {
                                 "—".into()
@@ -1081,7 +1081,7 @@ impl Library {
                         ));
                         ui.end_row();
                         if let Some((b, when)) = latest {
-                            ui.label(w::caption_text(&t, t!("LATEST BUILD")));
+                            ui.label(w::caption_text(t, t!("LATEST BUILD")));
                             ui.label(w::text(
                                 format!("{b}  ·  {}", super::news::date(when)),
                                 13.5,
@@ -1089,7 +1089,7 @@ impl Library {
                             ));
                             ui.end_row();
                         }
-                        ui.label(w::caption_text(&t, t!("LAST UPDATED")));
+                        ui.label(w::caption_text(t, t!("LAST UPDATED")));
                         ui.label(w::text(
                             g.last_updated
                                 .map(super::news::date)
@@ -1205,8 +1205,8 @@ impl Library {
                     ui.add_space(8.0);
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-                        if let Some(dir) = d.install_dir.as_ref().filter(|p| p.exists()) {
-                            if w::button(
+                        if let Some(dir) = d.install_dir.as_ref().filter(|p| p.exists())
+                            && w::button(
                                 ui,
                                 t,
                                 Some(icons::FOLDER),
@@ -1215,9 +1215,8 @@ impl Library {
                                 w::Size::Sm,
                             )
                             .clicked()
-                            {
-                                local::open_folder(dir);
-                            }
+                        {
+                            local::open_folder(dir);
                         }
                         let (icon, label, cmd) = if d.paused {
                             (
@@ -1359,8 +1358,8 @@ impl Library {
                     local::open_folder(&g.install_dir);
                 }
                 #[cfg(not(windows))]
-                if let Some(pfx) = local::compat::prefix_dir(&g.install_dir, app) {
-                    if w::button(
+                if let Some(pfx) = local::compat::prefix_dir(&g.install_dir, app)
+                    && w::button(
                         ui,
                         t,
                         Some(icons::FOLDER),
@@ -1369,9 +1368,8 @@ impl Library {
                         w::Size::Sm,
                     )
                     .clicked()
-                    {
-                        local::open_folder(&pfx);
-                    }
+                {
+                    local::open_folder(&pfx);
                 }
                 if w::button(
                     ui,
@@ -1803,16 +1801,16 @@ impl Library {
             .unwrap_or_else(|| t!("Any size"));
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-            w::search(ui, t, &mut props.ws_search, &t!("Search your items"), 220.0);
+            w::search(ui, t, &mut props.ws_search, t!("Search your items"), 220.0);
             w::segmented(
                 ui,
                 t,
                 &mut props.ws_sort,
                 &[
-                    (WsSort::Updated, &t!("Recently updated")),
-                    (WsSort::Name, &t!("Name")),
-                    (WsSort::Size, &t!("Size")),
-                    (WsSort::LoadOrder, &t!("Load order")),
+                    (WsSort::Updated, t!("Recently updated")),
+                    (WsSort::Name, t!("Name")),
+                    (WsSort::Size, t!("Size")),
+                    (WsSort::LoadOrder, t!("Load order")),
                 ],
             );
             egui::ComboBox::from_id_salt(("ws-size-filter", app))
@@ -1862,8 +1860,10 @@ impl Library {
                     .unwrap_or(usize::MAX)
             }),
         }
-        let reordering =
-            props.ws_sort == WsSort::LoadOrder && q.is_empty() && props.ws_size == 0 && !props.ws_selecting;
+        let reordering = props.ws_sort == WsSort::LoadOrder
+            && q.is_empty()
+            && props.ws_size == 0
+            && !props.ws_selecting;
         if !props.ws_selecting {
             let disabled_n = ws_disabled
                 .iter()
@@ -1990,8 +1990,12 @@ impl Library {
                     ui.vertical(|ui| {
                         let title_color = if enabled { t.text } else { t.text_faint };
                         ui.add(
-                            egui::Label::new(w::text_semibold(title_of(item.id), 14.0, title_color))
-                                .truncate(),
+                            egui::Label::new(w::text_semibold(
+                                title_of(item.id),
+                                14.0,
+                                title_color,
+                            ))
+                            .truncate(),
                         );
                         ui.label(w::text(
                             format!(
@@ -2068,10 +2072,11 @@ impl Library {
                 });
             });
             // In select mode the whole row toggles.
-            if props.ws_selecting && resp.response.interact(Sense::click()).clicked() {
-                if !props.ws_selected.remove(&item.id) {
-                    props.ws_selected.insert(item.id);
-                }
+            if props.ws_selecting
+                && resp.response.interact(Sense::click()).clicked()
+                && !props.ws_selected.remove(&item.id)
+            {
+                props.ws_selected.insert(item.id);
             }
             ui.add_space(6.0);
         }
@@ -2244,21 +2249,19 @@ impl Library {
                                 w::Size::Sm,
                             )
                             .clicked()
-                            {
-                                if let Some(src) = rfd::FileDialog::new()
+                                && let Some(src) = rfd::FileDialog::new()
                                     .add_filter("Images", &["png", "jpg", "jpeg", "webp"])
                                     .pick_file()
-                                {
-                                    let ctx_clone = ui.ctx().clone();
-                                    let kind = kind.to_string();
-                                    std::thread::spawn(move || {
-                                        if install_custom_art(&src, app, &kind).is_ok() {
-                                            invalidate_custom_art(app, &kind);
-                                            ctx_clone.forget_all_images();
-                                            ctx_clone.request_repaint();
-                                        }
-                                    });
-                                }
+                            {
+                                let ctx_clone = ui.ctx().clone();
+                                let kind = kind.to_string();
+                                std::thread::spawn(move || {
+                                    if install_custom_art(&src, app, &kind).is_ok() {
+                                        invalidate_custom_art(app, &kind);
+                                        ctx_clone.forget_all_images();
+                                        ctx_clone.request_repaint();
+                                    }
+                                });
                             }
                             let has_custom = custom_art(app, kind).is_some();
                             if ui
@@ -2437,11 +2440,11 @@ fn install_custom_art(src: &std::path::Path, app: AppId, kind: &str) -> Result<(
     drop(out);
 
     let final_path = dir.join(format!("{kind}.{canonical_ext}"));
-    if let Ok(m) = std::fs::symlink_metadata(&final_path) {
-        if m.file_type().is_symlink() {
-            let _ = std::fs::remove_file(&tmp);
-            return Err("refusing to overwrite symlinked custom art file".into());
-        }
+    if let Ok(m) = std::fs::symlink_metadata(&final_path)
+        && m.file_type().is_symlink()
+    {
+        let _ = std::fs::remove_file(&tmp);
+        return Err("refusing to overwrite symlinked custom art file".into());
     }
     if let Err(e) = std::fs::rename(&tmp, &final_path) {
         let _ = std::fs::remove_file(&tmp);

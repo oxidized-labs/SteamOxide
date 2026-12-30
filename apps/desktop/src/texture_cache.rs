@@ -138,7 +138,9 @@ fn base(uri: &str) -> &str {
 
 /// Advance the active clock and periodically evict unused GPU textures.
 pub fn tick(ctx: &Context) {
-    let Some(cache) = ctx.data(|d| d.get_temp::<Arc<TextureCache>>(egui::Id::unique(TextureCache::DATA_ID))) else {
+    let Some(cache) =
+        ctx.data(|d| d.get_temp::<Arc<TextureCache>>(egui::Id::unique(TextureCache::DATA_ID)))
+    else {
         return;
     };
     let now = {
@@ -290,7 +292,13 @@ mod tests {
         let cache = TextureCache::default();
         // 2048^2 * 4 = 16 MiB each; 8 of them = 128 MiB, over the 96 MiB budget.
         for i in 0..8 {
-            put(&cache, &ctx, &format!("https://x/{i:02}.jpg"), 2048, 20.0 + i as f64);
+            put(
+                &cache,
+                &ctx,
+                &format!("https://x/{i:02}.jpg"),
+                2048,
+                20.0 + i as f64,
+            );
         }
         cache.sweep(32.0, None);
         assert!(cache.total_bytes() <= BUDGET);

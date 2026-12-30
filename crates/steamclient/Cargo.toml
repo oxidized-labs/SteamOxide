@@ -4,6 +4,7 @@ description = "Replacement for Steam's steamclient64.dll: gives games started by
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 
 [lib]
 # steam_api64.dll loads this by full path (see client::launch); the file
@@ -52,3 +53,6 @@ windows = { version = "0.62", features = [
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[lints]
+workspace = true

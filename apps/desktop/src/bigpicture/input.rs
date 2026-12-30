@@ -223,8 +223,16 @@ impl HeldDirections {
         if self.guide_down {
             self.scroll_dir = 0;
             let dead = 0.25;
-            let vx = if sample.rx.abs() > dead { sample.rx } else { 0.0 };
-            let vy = if sample.ry.abs() > dead { -sample.ry } else { 0.0 };
+            let vx = if sample.rx.abs() > dead {
+                sample.rx
+            } else {
+                0.0
+            };
+            let vy = if sample.ry.abs() > dead {
+                -sample.ry
+            } else {
+                0.0
+            };
             self.mouse_vel = (vx, vy);
             if vx != 0.0 || vy != 0.0 {
                 self.guide_chorded = true;
@@ -496,10 +504,10 @@ fn read_pads(
                     return;
                 }
             }
-            if let Some(scroll) = state.due_scroll(now) {
-                if !send(PadEvent::Press(Press::Scroll(scroll))) {
-                    return;
-                }
+            if let Some(scroll) = state.due_scroll(now)
+                && !send(PadEvent::Press(Press::Scroll(scroll)))
+            {
+                return;
             }
         }
     }

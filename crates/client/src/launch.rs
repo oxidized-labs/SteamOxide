@@ -67,10 +67,8 @@ pub(crate) fn mode_with_host(
     let executable = launch_exe(app, install_dir, launch_index).filter(|path| path.is_file());
     let use_host = host_ready && !force_official && executable.is_some();
     let ac = anti_cheat(app, install_dir);
-    if !use_host {
-        if let Some(ac) = ac {
-            return LaunchMode::OfficialSteam { anti_cheat: ac };
-        }
+    if !use_host && let Some(ac) = ac {
+        return LaunchMode::OfficialSteam { anti_cheat: ac };
     }
     let steam_drm =
         steam_drm_marked(app.app_id) || executable.is_some_and(|exe| has_steam_drm(&exe));
@@ -108,7 +106,7 @@ pub(crate) fn mode_with_host(
                 anti_cheat: "Steam for Linux".into(),
             };
         }
-        return match linux::plan(app, install_dir, launch_index) {
+        match linux::plan(app, install_dir, launch_index) {
             Ok(p) if linux::client_dll(&p, install_dir).is_some() => LaunchMode::SteamOxide,
             Ok(p) => LaunchMode::NoSteam {
                 reason: p.describe(),
@@ -116,10 +114,10 @@ pub(crate) fn mode_with_host(
             Err(_) => LaunchMode::OfficialSteam {
                 anti_cheat: "Steam for Linux".into(),
             },
-        };
+        }
     }
     #[cfg(windows)]
-    return windows_mode(app, install_dir, launch_index);
+    windows_mode(app, install_dir, launch_index)
 }
 
 /// Whether this launch actively needs controller translation / Steam Input
@@ -238,7 +236,12 @@ fn mode_refresh(app: &OwnedApp, install_dir: &Path, launch_index: Option<usize>,
     const MAX_MODE_WORKERS: usize = 4;
     static ACTIVE_WORKERS: AtomicUsize = AtomicUsize::new(0);
 
-    let key = (app.app_id, install_dir.to_path_buf(), launch_index, host_ready);
+    let key = (
+        app.app_id,
+        install_dir.to_path_buf(),
+        launch_index,
+        host_ready,
+    );
     let prev = ACTIVE_WORKERS.fetch_add(1, Ordering::AcqRel);
     if prev >= MAX_MODE_WORKERS {
         ACTIVE_WORKERS.fetch_sub(1, Ordering::AcqRel);
@@ -279,13 +282,14 @@ fn mode_refresh(app: &OwnedApp, install_dir: &Path, launch_index: Option<usize>,
 
 /// [`mode`], remembered: a stale answer is returned at once and refreshed in
 /// the background. Only the very first ask for a game waits for it.
-pub fn mode_cached(
-    app: &OwnedApp,
-    install_dir: &Path,
-    launch_index: Option<usize>,
-) -> LaunchMode {
+pub fn mode_cached(app: &OwnedApp, install_dir: &Path, launch_index: Option<usize>) -> LaunchMode {
     let host_ready = host_ready_cached();
-    let key = (app.app_id, install_dir.to_path_buf(), launch_index, host_ready);
+    let key = (
+        app.app_id,
+        install_dir.to_path_buf(),
+        launch_index,
+        host_ready,
+    );
     match mode_lookup(&key) {
         Some((fresh, m)) => {
             if !fresh {
@@ -310,7 +314,12 @@ pub fn mode_peek(
     launch_index: Option<usize>,
 ) -> (Option<LaunchMode>, bool) {
     let host_ready = host_ready_cached();
-    let key = (app.app_id, install_dir.to_path_buf(), launch_index, host_ready);
+    let key = (
+        app.app_id,
+        install_dir.to_path_buf(),
+        launch_index,
+        host_ready,
+    );
     let found = mode_lookup(&key);
     let stale = !found.as_ref().is_some_and(|(fresh, _)| *fresh);
     if stale {
@@ -590,15 +599,13 @@ pub fn steamclient_dll(is64: bool) -> Option<PathBuf> {
     } else {
         vec![dir.join("steamclient32.dll"), dir.join("steamclient.dll")]
     };
-    if !is64 {
-        if let (Some(profile), Some(target)) = (dir.file_name(), dir.parent()) {
-            candidates.push(
-                target
-                    .join("i686-pc-windows-gnu")
-                    .join(profile)
-                    .join("steamclient.dll"),
-            );
-        }
+    if !is64 && let (Some(profile), Some(target)) = (dir.file_name(), dir.parent()) {
+        candidates.push(
+            target
+                .join("i686-pc-windows-gnu")
+                .join(profile)
+                .join("steamclient.dll"),
+        );
     }
     candidates
         .into_iter()
@@ -625,7 +632,11 @@ fn winepath_with_steam_dir(old: Option<&std::ffi::OsStr>) -> std::ffi::OsString 
         return std::ffi::OsString::from_vec(STEAM_DIR.to_vec());
     };
     let mut out = STEAM_DIR.to_vec();
-    for entry in old.as_bytes().split(|&b| b == b';').filter(|p| !p.is_empty()) {
+    for entry in old
+        .as_bytes()
+        .split(|&b| b == b';')
+        .filter(|p| !p.is_empty())
+    {
         if !entry.eq_ignore_ascii_case(STEAM_DIR) {
             out.push(b';');
             out.extend_from_slice(entry);
@@ -906,11 +917,10 @@ pub fn spawn_non_steam(
     {
         let mut cmd = linux::non_steam(&exe, &opts.args, steam_app_id)?;
         cmd.current_dir(&dir);
-        return opts
-            .wrap(cmd)
+        opts.wrap(cmd)
             .spawn()
             .map(Some)
-            .map_err(|e| format!("couldn't start {}: {e}", exe.display()));
+            .map_err(|e| format!("couldn't start {}: {e}", exe.display()))
     }
     #[cfg(windows)]
     {
@@ -1248,7 +1258,7 @@ fn post_exit_grace(
 /// (even outside `install_dir`) keep IPC and shared controller publishing
 /// alive through launcher handoff. Also check the install directory when the job
 /// is empty, since a launcher can spawn the game before job assignment.
-#[cfg(test)]
+#[cfg(all(test, windows))]
 pub fn wait_in_dir(app_id: AppId, install_dir: &Path, child: Child) -> AppId {
     wait_in_dir_cancellable(app_id, install_dir, child, None)
 }
@@ -1920,7 +1930,8 @@ fn close_steam_when_idle(exe: PathBuf, pid: u32) {
         let mut idle = Idle::default();
         // If Steam was closed and reopened with a new PID, leave it alone.
         while steam_pid() == Some(pid) {
-            let playing = win::reg_dword("Software\\Valve\\Steam", "RunningAppID").unwrap_or(0) != 0
+            let playing = win::reg_dword("Software\\Valve\\Steam", "RunningAppID").unwrap_or(0)
+                != 0
                 || win::any_steam_launch_running();
             let mut s = OUR_STEAM.lock().unwrap_or_else(|e| e.into_inner());
             if idle.over(playing || s.launches > 0, Instant::now()) {
@@ -2294,8 +2305,8 @@ pub(crate) fn run_through_host_cancellable(
     cmd.stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
-    let disable_profile_forwarding =
-        std::env::var_os("STEAMOXIDE_STEAMHOST_PROFILE_FORWARDING").is_some_and(|value| value == "0");
+    let disable_profile_forwarding = std::env::var_os("STEAMOXIDE_STEAMHOST_PROFILE_FORWARDING")
+        .is_some_and(|value| value == "0");
     let forward_profiles = cfg!(all(windows, target_arch = "x86_64"))
         && app_overlay_enabled(app.app_id)
         && !disable_profile_forwarding;
@@ -2596,7 +2607,10 @@ fn find_runtime_lib(env_var: &str, filename: &str) -> Option<PathBuf> {
 
 #[cfg(target_os = "linux")]
 fn vk_overlay_lib() -> Option<PathBuf> {
-    find_runtime_lib("STEAMINRUST_VK_OVERLAY_LIB", "libVkLayer_steamoxide_overlay.so")
+    find_runtime_lib(
+        "STEAMINRUST_VK_OVERLAY_LIB",
+        "libVkLayer_steamoxide_overlay.so",
+    )
 }
 
 #[cfg(target_os = "linux")]
@@ -3354,16 +3368,16 @@ fn restore_login_files() -> bool {
         config.as_ref().map(|c| c.0.as_str()).unwrap_or(""),
     );
     let (new_users, new_config) = undo_auto_login(u_text, c_text, &c);
-    if let Some((old, p)) = &users {
-        if *old == new_users || std::fs::write(p, &new_users).is_ok() {
-            c.auto_login.clear();
-            c.offline.clear();
-        }
+    if let Some((old, p)) = &users
+        && (*old == new_users || std::fs::write(p, &new_users).is_ok())
+    {
+        c.auto_login.clear();
+        c.offline.clear();
     }
-    if let Some((old, p)) = &config {
-        if *old == new_config || std::fs::write(p, &new_config).is_ok() {
-            c.chooser = None;
-        }
+    if let Some((old, p)) = &config
+        && (*old == new_config || std::fs::write(p, &new_config).is_ok())
+    {
+        c.chooser = None;
     }
     if save_pending(&c).is_err() {
         return false;
@@ -3511,10 +3525,11 @@ pub fn set_app_protons(map: std::collections::BTreeMap<AppId, String>) {
 pub fn default_proton(app: AppId) -> Option<String> {
     static CACHE: Mutex<Option<(Instant, AppId, Option<String>)>> = Mutex::new(None);
     let mut cache = CACHE.lock().unwrap();
-    if let Some((at, a, d)) = cache.as_ref() {
-        if *a == app && at.elapsed() < Duration::from_secs(5) {
-            return d.clone();
-        }
+    if let Some((at, a, d)) = cache.as_ref()
+        && *a == app
+        && at.elapsed() < Duration::from_secs(5)
+    {
+        return d.clone();
     }
     let d = default_proton_uncached(app);
     *cache = Some((Instant::now(), app, d.clone()));
@@ -3563,10 +3578,9 @@ pub fn proton_user_dir(app: &OwnedApp, install_dir: &Path) -> Option<PathBuf> {
     #[cfg(not(windows))]
     {
         let p = linux::plan(app, install_dir, None).ok()?;
-        return p
-            .uses_proton()
+        p.uses_proton()
             .then(|| local::compat::prefix_user_dir(install_dir, app.app_id))
-            .flatten();
+            .flatten()
     }
     #[cfg(windows)]
     {
@@ -3806,14 +3820,14 @@ mod linux {
         // A Linux build, unless the player forced a compatibility tool.
         let (native, windows) = builds(app, install_dir);
         let installed = |o: &LaunchOption| install_dir.join(normalize(&o.executable)).is_file();
-        if let Some(o) = native {
-            if use_native(forced, installed(o), windows.is_some_and(installed)) {
-                return Ok(Plan {
-                    option: o.clone(),
-                    tool: None,
-                    steam_root: root,
-                });
-            }
+        if let Some(o) = native
+            && use_native(forced, installed(o), windows.is_some_and(installed))
+        {
+            return Ok(Plan {
+                option: o.clone(),
+                tool: None,
+                steam_root: root,
+            });
         }
         let windows =
             windows.ok_or_else(|| format!("{} has no launch option for this system", app.name))?;
@@ -3860,7 +3874,9 @@ mod linux {
         let fnv_id = exe.to_string_lossy().bytes().fold(0x811c_9dc5u32, |h, b| {
             (h ^ b as u32).wrapping_mul(0x0100_0193)
         }) | 0x8000_0000;
-        let steamoxide_dir = steamoxide_data_dir.join("compatdata").join(fnv_id.to_string());
+        let steamoxide_dir = steamoxide_data_dir
+            .join("compatdata")
+            .join(fnv_id.to_string());
         if let Some(sid) = steam_app_id.filter(|&id| id != 0) {
             let steam_dir = steam_root
                 .join("steamapps")
@@ -4872,8 +4888,10 @@ mod tests {
 
     #[test]
     fn defaults_to_headless_for_regular_and_anti_cheat_games() {
-        let dir =
-            std::env::temp_dir().join(format!("steamoxide-headless-default-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "steamoxide-headless-default-{}",
+            std::process::id()
+        ));
         std::fs::create_dir_all(&dir).unwrap();
         let (executable, os) = if cfg!(windows) {
             ("game.exe", "windows")
@@ -4907,8 +4925,10 @@ mod tests {
 
     #[test]
     fn anti_cheat_acknowledgement_is_per_game() {
-        let dir =
-            std::env::temp_dir().join(format!("steamoxide-anti-cheat-warning-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "steamoxide-anti-cheat-warning-{}",
+            std::process::id()
+        ));
         std::fs::create_dir_all(&dir).unwrap();
         let mut app = OwnedApp {
             app_id: 4_000_000_222,
@@ -5020,8 +5040,10 @@ mod tests {
             .unwrap()
             .parse()
             .unwrap();
-        let dir =
-            std::env::temp_dir().join(format!("steamoxide-controller-route-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "steamoxide-controller-route-{}",
+            std::process::id()
+        ));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("game.exe"), pe_with_sections(&[".text", ".bind"])).unwrap();
         let app = OwnedApp {
@@ -5307,7 +5329,10 @@ mod tests {
         std::fs::write(&wrapper, "#!/bin/sh\nWRAPPED=yes exec \"$@\"\n").unwrap();
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let opts = format!("STEAMOXIDE_T=on '{}' %command% -a \"b c\"", wrapper.display());
+        let opts = format!(
+            "STEAMOXIDE_T=on '{}' %command% -a \"b c\"",
+            wrapper.display()
+        );
         let mut child = spawn_non_steam(&game.to_string_lossy(), &opts, None)
             .unwrap()
             .unwrap();
@@ -5359,10 +5384,7 @@ mod tests {
         // Overwatch carries Blizzard's anti-cheat in the main binary.
         let overwatch = dir.join("Overwatch");
         std::fs::create_dir_all(overwatch.join("ErrorReporting").join("x64")).unwrap();
-        assert_eq!(
-            anti_cheat(&app(vec![], "Overwatch.exe"), &overwatch),
-            None
-        );
+        assert_eq!(anti_cheat(&app(vec![], "Overwatch.exe"), &overwatch), None);
         std::fs::write(
             overwatch
                 .join("ErrorReporting")
@@ -5769,7 +5791,8 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn vk_overlay_manifest_and_pressure_vessel_env_preserve_existing() {
-        let root = std::env::temp_dir().join(format!("steamoxide-vk-env-test-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("steamoxide-vk-env-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let lib_dir = root.join("opt/steamoxide");
         let manifest_dir = root.join("xdg/vulkan/implicit_layer.d");
@@ -5784,7 +5807,7 @@ mod tests {
         assert!(manifest_text.contains("STEAMOXIDE_VK_OVERLAY"));
         assert!(
             manifest_text.contains(
-                &std::fs::canonicalize(&lib)
+                std::fs::canonicalize(&lib)
                     .unwrap()
                     .to_string_lossy()
                     .as_ref()
@@ -5807,7 +5830,10 @@ mod tests {
                 ))
             })
             .collect();
-        assert_eq!(envs.get("STEAMOXIDE_VK_OVERLAY").map(String::as_str), Some("1"));
+        assert_eq!(
+            envs.get("STEAMOXIDE_VK_OVERLAY").map(String::as_str),
+            Some("1")
+        );
         assert_eq!(
             envs.get("STEAMOXIDE_OVERLAY_PORT").map(String::as_str),
             Some("41234")

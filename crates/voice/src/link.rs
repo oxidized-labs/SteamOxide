@@ -34,7 +34,11 @@ pub enum LinkEvent {
     /// Reachable and encrypted.
     Connected,
     /// Someone's audio.
-    Audio { ssrc: u32, seq: u64, payload: Vec<u8> },
+    Audio {
+        ssrc: u32,
+        seq: u64,
+        payload: Vec<u8>,
+    },
     /// The server stopped answering (it may come back).
     Lost,
     /// It's answering again.
@@ -64,13 +68,26 @@ impl Link {
             .set_dtls_version(DtlsVersion::Dtls12)
             .set_crypto_provider(crypto)
             .build(Instant::now());
-        let opus_pt = *rtc.codec_config().find(|p| p.spec().codec == Codec::Opus).expect("Opus was just enabled").pt();
+        let opus_pt = *rtc
+            .codec_config()
+            .find(|p| p.spec().codec == Codec::Opus)
+            .expect("Opus was just enabled")
+            .pt();
         let mid: Mid = AUDIO_MID.into();
         let mut api = rtc.direct_api();
         api.declare_media(mid, MediaKind::Audio);
         let ssrc = api.new_ssrc();
         api.declare_stream_tx(ssrc, None, mid, None);
-        Self { rtc, mid, ssrc, opus_pt, socket: None, reached: Reached::Checking, connected: false, speakers: Vec::new() }
+        Self {
+            rtc,
+            mid,
+            ssrc,
+            opus_pt,
+            socket: None,
+            reached: Reached::Checking,
+            connected: false,
+            speakers: Vec::new(),
+        }
     }
 
     /// The offer to send to `WebRTCClient.InitiateWebRTCConnection`.
@@ -80,7 +97,15 @@ impl Link {
         let fingerprint = api.local_dtls_fingerprint().to_string();
         let ssrc: u32 = *self.ssrc;
         let session_id = (ssrc as u64) << 16 | std::process::id() as u64 & 0xffff;
-        LocalOffer { session_id, ufrag: creds.ufrag, pwd: creds.pass, fingerprint, opus_pt: self.opus_pt, ssrc }.to_json()
+        LocalOffer {
+            session_id,
+            ufrag: creds.ufrag,
+            pwd: creds.pass,
+            fingerprint,
+            opus_pt: self.opus_pt,
+            ssrc,
+        }
+        .to_json()
     }
 
     /// Take the server's answer and open the socket towards it.
@@ -89,7 +114,10 @@ impl Link {
             return Err(format!("expected an answer, got {}", answer.kind));
         }
         if answer.opus_pt != Some(self.opus_pt) {
-            return Err(format!("the server chose audio format {:?}, we offered {}", answer.opus_pt, self.opus_pt));
+            return Err(format!(
+                "the server chose audio format {:?}, we offered {}",
+                answer.opus_pt, self.opus_pt
+            ));
         }
         let candidates: Vec<Candidate> = answer
             .candidates
@@ -97,7 +125,10 @@ impl Link {
             .filter_map(|c| Candidate::from_sdp_string(c).ok())
             .filter(|c| c.proto() == Protocol::Udp && c.addr().is_ipv4())
             .collect();
-        let first = candidates.first().ok_or("the server gave no address we can reach")?.addr();
+        let first = candidates
+            .first()
+            .ok_or("the server gave no address we can reach")?
+            .addr();
 
         // Ask the system which of our addresses reaches the server.
         let probe = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).map_err(|e| e.to_string())?;
@@ -111,14 +142,21 @@ impl Link {
         for c in candidates {
             self.rtc.add_remote_candidate(c);
         }
-        let fingerprint = answer.fingerprint.parse().map_err(|e: String| format!("bad fingerprint: {e}"))?;
+        let fingerprint = answer
+            .fingerprint
+            .parse()
+            .map_err(|e: String| format!("bad fingerprint: {e}"))?;
         let mut api = self.rtc.direct_api();
         api.set_remote_fingerprint(fingerprint);
-        api.set_remote_ice_credentials(str0m::IceCreds { ufrag: answer.ufrag.clone(), pass: answer.pwd.clone() });
+        api.set_remote_ice_credentials(str0m::IceCreds {
+            ufrag: answer.ufrag.clone(),
+            pass: answer.pwd.clone(),
+        });
         // We made the offer, so we lead the reachability checks.
         api.set_ice_controlling(true);
         // Whoever isn't "active" waits for the other to start the handshake.
-        api.start_dtls(answer.setup != Setup::Active).map_err(|e| e.to_string())?;
+        api.start_dtls(answer.setup != Setup::Active)
+            .map_err(|e| e.to_string())?;
         self.socket = Some((socket, local));
         self.expect_speakers(&answer.ssrcs);
         Ok(())
@@ -134,7 +172,10 @@ impl Link {
             events.clear();
             if self.connected {
                 let local = self.socket.as_ref().ok_or("no answer applied yet")?.1;
-                return Ok(Connected { local, took: start.elapsed() });
+                return Ok(Connected {
+                    local,
+                    took: start.elapsed(),
+                });
             }
             if Instant::now() >= deadline {
                 return Err(self.how_far());
@@ -146,7 +187,9 @@ impl Link {
     pub fn how_far(&self) -> String {
         match self.reached {
             Reached::Checking => "the voice server never replied (UDP may be blocked)".to_string(),
-            Reached::Reachable => "the voice server replied, but the encryption handshake didn't finish".to_string(),
+            Reached::Reachable => {
+                "the voice server replied, but the encryption handshake didn't finish".to_string()
+            }
         }
     }
 
@@ -171,7 +214,13 @@ impl Link {
     pub fn send_audio(&mut self, seq: u64, time: u32, payload: &[u8]) {
         let (ssrc, pt) = (self.ssrc, self.opus_pt.into());
         if let Some(stream) = self.rtc.direct_api().stream_tx(&ssrc) {
-            stream.write_rtp(RtpWrite::new(pt, seq.into(), time, Instant::now(), payload.to_vec()));
+            stream.write_rtp(RtpWrite::new(
+                pt,
+                seq.into(),
+                time,
+                Instant::now(),
+                payload.to_vec(),
+            ));
         }
     }
 
@@ -183,24 +232,52 @@ impl Link {
         result
     }
 
-    fn step_on(&mut self, socket: &UdpSocket, local: SocketAddr, max_wait: Duration, events: &mut Vec<LinkEvent>) -> Result<(), String> {
+    fn step_on(
+        &mut self,
+        socket: &UdpSocket,
+        local: SocketAddr,
+        max_wait: Duration,
+        events: &mut Vec<LinkEvent>,
+    ) -> Result<(), String> {
         let next = self.drain(socket, events)?;
         let now = Instant::now();
         if next <= now {
-            self.rtc.handle_input(Input::Timeout(now)).map_err(|e| e.to_string())?;
+            self.rtc
+                .handle_input(Input::Timeout(now))
+                .map_err(|e| e.to_string())?;
             self.drain(socket, events)?;
             return Ok(());
         }
-        let wait = next.saturating_duration_since(now).min(max_wait).max(Duration::from_millis(1));
-        socket.set_read_timeout(Some(wait)).map_err(|e| e.to_string())?;
+        let wait = next
+            .saturating_duration_since(now)
+            .min(max_wait)
+            .max(Duration::from_millis(1));
+        socket
+            .set_read_timeout(Some(wait))
+            .map_err(|e| e.to_string())?;
         let mut buf = [0u8; 2000];
         let input = match socket.recv_from(&mut buf) {
             Ok((n, source)) => match (&buf[..n]).try_into() {
-                Ok(contents) => Input::Receive(Instant::now(), Receive { proto: Protocol::Udp, source, destination: local, contents }),
+                Ok(contents) => Input::Receive(
+                    Instant::now(),
+                    Receive {
+                        proto: Protocol::Udp,
+                        source,
+                        destination: local,
+                        contents,
+                    },
+                ),
                 Err(_) => return Ok(()), // not a packet type this connection uses
             },
             // Windows reports an unreachable port as a reset; keep trying.
-            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::ConnectionReset) => Input::Timeout(Instant::now()),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::ConnectionReset
+                ) =>
+            {
+                Input::Timeout(Instant::now())
+            }
             Err(e) => return Err(e.to_string()),
         };
         if self.rtc.accepts(&input) {
@@ -212,7 +289,11 @@ impl Link {
 
     /// Send what's waiting and note what happened. The library holds one
     /// received packet until polled, so this runs after every input.
-    fn drain(&mut self, socket: &UdpSocket, events: &mut Vec<LinkEvent>) -> Result<Instant, String> {
+    fn drain(
+        &mut self,
+        socket: &UdpSocket,
+        events: &mut Vec<LinkEvent>,
+    ) -> Result<Instant, String> {
         loop {
             match self.rtc.poll_output().map_err(|e| e.to_string())? {
                 Output::Timeout(at) => return Ok(at),
@@ -232,10 +313,16 @@ impl Link {
                             events.push(LinkEvent::Back);
                         }
                     }
-                    IceConnectionState::Disconnected if self.connected => events.push(LinkEvent::Lost),
+                    IceConnectionState::Disconnected if self.connected => {
+                        events.push(LinkEvent::Lost)
+                    }
                     _ => {}
                 },
-                Output::Event(Event::RtpPacket(p)) => events.push(LinkEvent::Audio { ssrc: *p.header.ssrc, seq: *p.seq_no, payload: p.payload.to_vec() }),
+                Output::Event(Event::RtpPacket(p)) => events.push(LinkEvent::Audio {
+                    ssrc: *p.header.ssrc,
+                    seq: *p.seq_no,
+                    payload: p.payload.to_vec(),
+                }),
                 Output::Event(_) => {}
             }
         }
@@ -261,12 +348,21 @@ mod tests {
         let offer = Description::from_json(offer).unwrap();
         let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let local = socket.local_addr().unwrap();
-        let mut rtc = Rtc::builder().set_rtp_mode(true).clear_codecs().enable_opus(true, false).set_dtls_version(DtlsVersion::Dtls12).set_crypto_provider(Arc::new(str0m::crypto::from_feature_flags())).build(Instant::now());
+        let mut rtc = Rtc::builder()
+            .set_rtp_mode(true)
+            .clear_codecs()
+            .enable_opus(true, false)
+            .set_dtls_version(DtlsVersion::Dtls12)
+            .set_crypto_provider(Arc::new(str0m::crypto::from_feature_flags()))
+            .build(Instant::now());
         rtc.add_local_candidate(Candidate::host(local, "udp").unwrap());
         let mut api = rtc.direct_api();
         let creds = api.local_ice_credentials();
         let fingerprint = api.local_dtls_fingerprint().to_string();
-        api.set_remote_ice_credentials(str0m::IceCreds { ufrag: offer.ufrag, pass: offer.pwd });
+        api.set_remote_ice_credentials(str0m::IceCreds {
+            ufrag: offer.ufrag,
+            pass: offer.pwd,
+        });
         api.set_remote_fingerprint(offer.fingerprint.parse().unwrap());
         api.set_ice_controlling(false);
         api.start_dtls(setup == "active").unwrap();
@@ -293,20 +389,40 @@ mod tests {
                 };
                 if up {
                     // Keep answering briefly so the client finishes too.
-                    if socket.set_read_timeout(Some(Duration::from_millis(100))).is_ok()
+                    if socket
+                        .set_read_timeout(Some(Duration::from_millis(100)))
+                        .is_ok()
                         && let Ok((n, source)) = socket.recv_from(&mut buf)
                         && let Ok(contents) = (&buf[..n]).try_into()
                     {
-                        let _ = rtc.handle_input(Input::Receive(Instant::now(), Receive { proto: Protocol::Udp, source, destination: local, contents }));
+                        let _ = rtc.handle_input(Input::Receive(
+                            Instant::now(),
+                            Receive {
+                                proto: Protocol::Udp,
+                                source,
+                                destination: local,
+                                contents,
+                            },
+                        ));
                         continue;
                     }
                     return true;
                 }
-                let wait = next.saturating_duration_since(Instant::now()).max(Duration::from_millis(1));
+                let wait = next
+                    .saturating_duration_since(Instant::now())
+                    .max(Duration::from_millis(1));
                 socket.set_read_timeout(Some(wait)).unwrap();
                 let input = match socket.recv_from(&mut buf) {
                     Ok((n, source)) => match (&buf[..n]).try_into() {
-                        Ok(contents) => Input::Receive(Instant::now(), Receive { proto: Protocol::Udp, source, destination: local, contents }),
+                        Ok(contents) => Input::Receive(
+                            Instant::now(),
+                            Receive {
+                                proto: Protocol::Udp,
+                                source,
+                                destination: local,
+                                contents,
+                            },
+                        ),
                         Err(_) => continue,
                     },
                     Err(_) => Input::Timeout(Instant::now()),
@@ -352,8 +468,12 @@ mod tests {
             let _ = rx.recv();
             drop(silent);
         });
-        let answer = format!("a=candidate:1 1 udp 2130706431 127.0.0.1 {port} typ host\r\na=ice-ufrag:abcd\r\na=ice-pwd:abcdefghijklmnopqrstuvwx\r\na=fingerprint:sha-256 {fp}\r\na=setup:passive\r\na=rtpmap:111 opus/48000/2\r\n", fp = vec!["AB"; 32].join(":"));
-        link.apply_answer(&Description::parse("answer", &answer).unwrap()).unwrap();
+        let answer = format!(
+            "a=candidate:1 1 udp 2130706431 127.0.0.1 {port} typ host\r\na=ice-ufrag:abcd\r\na=ice-pwd:abcdefghijklmnopqrstuvwx\r\na=fingerprint:sha-256 {fp}\r\na=setup:passive\r\na=rtpmap:111 opus/48000/2\r\n",
+            fp = vec!["AB"; 32].join(":")
+        );
+        link.apply_answer(&Description::parse("answer", &answer).unwrap())
+            .unwrap();
         let err = link.wait_connected(Duration::from_millis(600)).unwrap_err();
         assert!(err.contains("never replied"), "{err}");
         tx.send(()).unwrap();
@@ -364,6 +484,10 @@ mod tests {
     fn refuses_something_that_is_not_an_answer() {
         let mut link = Link::new();
         let offer = Description::from_json(&link.offer()).unwrap();
-        assert!(link.apply_answer(&offer).unwrap_err().contains("expected an answer"));
+        assert!(
+            link.apply_answer(&offer)
+                .unwrap_err()
+                .contains("expected an answer")
+        );
     }
 }

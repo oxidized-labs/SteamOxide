@@ -4,6 +4,7 @@ description = "A native Steam client written in Rust"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 
 [[bin]]
 name = "steamoxide"
@@ -63,3 +64,6 @@ wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 # Shift+Tab overlay: which window is in front (X11/XWayland, where games run).
 x11rb = "0.13"
+
+[lints]
+workspace = true

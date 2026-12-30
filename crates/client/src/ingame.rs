@@ -725,7 +725,8 @@ mod tests {
 
     #[test]
     fn saves_lists_and_deletes_screenshots() {
-        let root = std::env::temp_dir().join(format!("steamoxide-shots-test-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("steamoxide-shots-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let dir = screenshots_dir(&root, 12345, 553850);
         assert!(dir.ends_with("userdata/12345/760/remote/553850/screenshots"));

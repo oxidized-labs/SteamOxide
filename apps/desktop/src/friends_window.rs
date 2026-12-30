@@ -510,14 +510,24 @@ fn list(app: &mut SteamApp, ui: &mut Ui, actions: &mut Vec<Action>) {
         let full = ui.max_rect();
         let list_rect = egui::Rect::from_min_max(
             ui.cursor().min,
-            egui::pos2(full.right(), (full.bottom() - dock).max(ui.cursor().min.y + 40.0)),
+            egui::pos2(
+                full.right(),
+                (full.bottom() - dock).max(ui.cursor().min.y + 40.0),
+            ),
         );
         let mut list_ui = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(list_rect)
                 .layout(Layout::top_down(Align::Min)),
         );
-        crate::shell::friend_list(app, &mut list_ui, &t, &mut local_actions, &friends, Some(sel_friend))
+        crate::shell::friend_list(
+            app,
+            &mut list_ui,
+            &t,
+            &mut local_actions,
+            &friends,
+            Some(sel_friend),
+        )
     } else {
         crate::shell::friend_list(app, ui, &t, &mut local_actions, &friends, Some(sel_friend))
     };
@@ -533,7 +543,8 @@ fn list(app: &mut SteamApp, ui: &mut Ui, actions: &mut Vec<Action>) {
     );
     if dock > 0.0 {
         let full = ui.max_rect();
-        let rect = egui::Rect::from_min_max(egui::pos2(full.left(), full.bottom() - dock), full.max);
+        let rect =
+            egui::Rect::from_min_max(egui::pos2(full.left(), full.bottom() - dock), full.max);
         crate::builtin::friends_voice::voice_dock(ui, &t, &app.state, &app.client, actions, rect);
     }
 }

@@ -23,7 +23,10 @@ pub(crate) struct Timer {
 }
 
 pub(crate) fn now() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 impl Host {
@@ -74,33 +77,47 @@ fn seconds(s: i64) -> Result<u64, Box<EvalAltResult>> {
 
 pub(crate) fn register(e: &mut Engine, host: &Arc<Mutex<Host>>) {
     let h = host.clone();
-    e.register_fn("schedule_in", move |secs: i64| -> Result<String, Box<EvalAltResult>> {
-        let secs = seconds(secs)?;
-        h.lock().unwrap().add_timer(now() + secs, None)
-    });
+    e.register_fn(
+        "schedule_in",
+        move |secs: i64| -> Result<String, Box<EvalAltResult>> {
+            let secs = seconds(secs)?;
+            h.lock().unwrap().add_timer(now() + secs, None)
+        },
+    );
 
     let h = host.clone();
-    e.register_fn("schedule_every", move |secs: i64| -> Result<String, Box<EvalAltResult>> {
-        let secs = seconds(secs)?;
-        h.lock().unwrap().add_timer(now() + secs, Some(secs))
-    });
+    e.register_fn(
+        "schedule_every",
+        move |secs: i64| -> Result<String, Box<EvalAltResult>> {
+            let secs = seconds(secs)?;
+            h.lock().unwrap().add_timer(now() + secs, Some(secs))
+        },
+    );
 
     let h = host.clone();
-    e.register_fn("schedule_at", move |when: i64| -> Result<String, Box<EvalAltResult>> {
-        let n = now();
-        let ahead = (when.max(0) as u64).saturating_sub(n);
-        if ahead < MIN_DELAY {
-            return Err(format!("schedule_at needs a time at least {MIN_DELAY} seconds from now").into());
-        }
-        if ahead > MAX_AHEAD {
-            return Err("schedule_at can be at most 30 days ahead".into());
-        }
-        h.lock().unwrap().add_timer(when as u64, None)
-    });
+    e.register_fn(
+        "schedule_at",
+        move |when: i64| -> Result<String, Box<EvalAltResult>> {
+            let n = now();
+            let ahead = (when.max(0) as u64).saturating_sub(n);
+            if ahead < MIN_DELAY {
+                return Err(format!(
+                    "schedule_at needs a time at least {MIN_DELAY} seconds from now"
+                )
+                .into());
+            }
+            if ahead > MAX_AHEAD {
+                return Err("schedule_at can be at most 30 days ahead".into());
+            }
+            h.lock().unwrap().add_timer(when as u64, None)
+        },
+    );
 
     let h = host.clone();
     e.register_fn("cancel_timer", move |id: &str| -> bool {
-        let Ok(id) = id.parse::<u64>() else { return false };
+        let Ok(id) = id.parse::<u64>() else {
+            return false;
+        };
         let mut h = h.lock().unwrap();
         let before = h.timers.len();
         h.timers.retain(|t| t.id != id);
@@ -125,7 +142,12 @@ pub(crate) fn register(e: &mut Engine, host: &Arc<Mutex<Host>>) {
                 Dynamic::from_map(map([
                     ("id", t.id.to_string().into()),
                     ("due", (t.due as i64).into()),
-                    ("every", t.every.map(|e| Dynamic::from(e as i64)).unwrap_or(Dynamic::UNIT)),
+                    (
+                        "every",
+                        t.every
+                            .map(|e| Dynamic::from(e as i64))
+                            .unwrap_or(Dynamic::UNIT),
+                    ),
                 ]))
             })
             .collect()
@@ -139,15 +161,20 @@ mod tests {
     use std::collections::BTreeSet;
 
     fn run(script: &str) -> crate::Plugin {
-        let mut p = plugin("id = \"tm\"\nname = \"T\"\npermissions = [\"storage\"]\n", script);
-        p.start(&BTreeSet::from([crate::Permission::Storage]), Default::default());
+        let mut p = plugin(
+            "id = \"tm\"\nname = \"T\"\npermissions = [\"storage\"]\n",
+            script,
+        );
+        p.start(
+            &BTreeSet::from([crate::Permission::Storage]),
+            Default::default(),
+        );
         p
     }
 
     #[test]
     fn timers_fire_repeat_and_cancel() {
-        let mut p = run(
-            r#"
+        let mut p = run(r#"
             fn on_load() {
                 storage_set("once", schedule_in(10));
                 storage_set("every", schedule_every(60));
@@ -156,34 +183,58 @@ mod tests {
                 storage_set("count", "" + timers().len());
             }
             fn on_timer(id) { let n = storage_get("fired") ?? ""; storage_set("fired", n + id + ","); }
-            "#,
-        );
+            "#);
         assert!(p.error.is_none(), "{:?}", p.error);
         let s = p.take_storage().unwrap();
         assert_eq!(s["cancelled"], "true false");
         assert_eq!(s["count"], "2");
         let (once, every) = (s["once"].clone(), s["every"].clone());
         let t = now();
-        assert!(p.timers(t).is_some_and(|due| due >= t + 9), "nothing due yet");
+        assert!(
+            p.timers(t).is_some_and(|due| due >= t + 9),
+            "nothing due yet"
+        );
         assert!(p.take_storage().is_none());
         // 2 minutes later: the one-off once, the repeating one once (missed runs are skipped).
         let next = p.timers(t + 120).unwrap();
-        assert_eq!(p.take_storage().unwrap()["fired"], format!("{once},{every},"));
+        assert_eq!(
+            p.take_storage().unwrap()["fired"],
+            format!("{once},{every},")
+        );
         assert!(next > t + 120 && next <= t + 180, "{next}");
         p.timers(next);
-        assert_eq!(p.take_storage().unwrap()["fired"], format!("{once},{every},{every},"));
+        assert_eq!(
+            p.take_storage().unwrap()["fired"],
+            format!("{once},{every},{every},")
+        );
     }
 
     #[test]
     fn timers_are_bounded_and_cleared_on_stop() {
-        for (call, why) in [("schedule_in(1)", "at least 5"), ("schedule_every(0)", "at least 5"), ("schedule_at(now() + 1)", "at least 5"), ("schedule_at(now() + 99999999)", "30 days")] {
+        for (call, why) in [
+            ("schedule_in(1)", "at least 5"),
+            ("schedule_every(0)", "at least 5"),
+            ("schedule_at(now() + 1)", "at least 5"),
+            ("schedule_at(now() + 99999999)", "30 days"),
+        ] {
             let p = run(&format!("fn on_load() {{ {call}; }}"));
-            assert!(p.error.as_deref().is_some_and(|e| e.contains(why)), "{call}: {:?}", p.error);
+            assert!(
+                p.error.as_deref().is_some_and(|e| e.contains(why)),
+                "{call}: {:?}",
+                p.error
+            );
         }
         let p = run("fn on_load() { for i in 0..25 { schedule_in(60); } }");
-        assert!(p.error.as_deref().is_some_and(|e| e.contains("too many timers")), "{:?}", p.error);
+        assert!(
+            p.error
+                .as_deref()
+                .is_some_and(|e| e.contains("too many timers")),
+            "{:?}",
+            p.error
+        );
 
-        let mut p = run("fn on_load() { schedule_in(10); } fn on_timer(id) { storage_set(\"x\", id); }");
+        let mut p =
+            run("fn on_load() { schedule_in(10); } fn on_timer(id) { storage_set(\"x\", id); }");
         p.stop();
         assert!(p.timers(now() + 100).is_none(), "stopping clears timers");
         assert!(p.take_storage().is_none());
@@ -191,8 +242,7 @@ mod tests {
 
     #[test]
     fn cancelling_due_timer_during_callback_suppresses_it() {
-        let mut p = run(
-            r#"
+        let mut p = run(r#"
             fn on_load() {
                 let a = schedule_in(10);
                 let b = schedule_every(10);
@@ -206,8 +256,7 @@ mod tests {
                     storage_set("cancelled", "" + cancel_timer(storage_get("b")));
                 }
             }
-            "#,
-        );
+            "#);
         let s = p.take_storage().unwrap();
         let a = s["a"].clone();
         p.timers(now() + 60);

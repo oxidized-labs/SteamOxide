@@ -34,14 +34,14 @@ fn sample_spec() -> Spec {
 }
 
 fn samples_to_bytes(samples: &[f32], out: &mut [u8]) {
-    for (dst, &s) in out.chunks_exact_mut(4).zip(samples) {
+    for (dst, &s) in out.as_chunks_mut::<4>().0.iter_mut().zip(samples) {
         dst.copy_from_slice(&s.to_le_bytes());
     }
 }
 
 fn bytes_to_samples(bytes: &[u8], out: &mut [f32]) {
-    for (dst, chunk) in out.iter_mut().zip(bytes.chunks_exact(4)) {
-        *dst = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+    for (dst, &chunk) in out.iter_mut().zip(bytes.as_chunks::<4>().0.iter()) {
+        *dst = f32::from_le_bytes(chunk);
     }
 }
 

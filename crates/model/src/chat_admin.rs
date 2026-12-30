@@ -251,13 +251,13 @@ impl GroupAdmin {
             AdminOp::RevokeInvite { steam_id } => {
                 self.invited.retain(|i| i.steam_id != *steam_id);
             }
-            AdminOp::InviteFriend { steam_id, .. } => {
-                if !self.invited.iter().any(|i| i.steam_id == *steam_id) {
-                    self.invited.push(Listed {
-                        steam_id: *steam_id,
-                        ..Default::default()
-                    });
-                }
+            AdminOp::InviteFriend { steam_id, .. }
+                if !self.invited.iter().any(|i| i.steam_id == *steam_id) =>
+            {
+                self.invited.push(Listed {
+                    steam_id: *steam_id,
+                    ..Default::default()
+                });
             }
             _ => {}
         }

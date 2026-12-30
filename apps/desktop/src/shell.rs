@@ -26,23 +26,23 @@ pub fn show_with_theme(
     resolved: Option<&themes::ResolvedTheme>,
     bg_tex: Option<&egui::TextureHandle>,
     logo_tex: Option<&egui::TextureHandle>,
-    mut paint_bg: Option<&mut dyn FnMut(&egui::Painter, Rect)>,
-    mut paint_chrome: Option<&mut dyn FnMut(&egui::Painter, Rect)>,
+    paint_bg: Option<&mut dyn FnMut(&egui::Painter, Rect)>,
+    paint_chrome: Option<&mut dyn FnMut(&egui::Painter, Rect)>,
 ) {
-    if let Some(res) = resolved {
-        if !res.layout.shell.is_empty() {
-            crate::theme_renderer::render_shell(
-                app,
-                ui,
-                actions,
-                res,
-                bg_tex,
-                logo_tex,
-                paint_bg,
-                paint_chrome,
-            );
-            return;
-        }
+    if let Some(res) = resolved
+        && !res.layout.shell.is_empty()
+    {
+        crate::theme_renderer::render_shell(
+            app,
+            ui,
+            actions,
+            res,
+            bg_tex,
+            logo_tex,
+            paint_bg,
+            paint_chrome,
+        );
+        return;
     }
 
     let t = app.prefs.theme.clone();
@@ -75,7 +75,7 @@ pub fn show_with_theme(
                 }),
         )
         .show(ui, |ui| {
-            if let Some(f) = paint_chrome.as_deref_mut() {
+            if let Some(f) = paint_chrome {
                 f(ui.painter(), ui.max_rect());
             }
             top_bar(app, ui, &t, actions);
@@ -119,7 +119,7 @@ pub fn show_with_theme(
                     res.background_tint,
                 );
             }
-            if let Some(f) = paint_bg.as_deref_mut() {
+            if let Some(f) = paint_bg {
                 f(ui.painter(), panel_rect);
             }
             show_active_page(app, ui, &t, actions);
@@ -219,8 +219,8 @@ pub fn show_small_mode(app: &mut SteamApp, ui: &mut Ui, actions: &mut Vec<Action
                 actions: &mut *actions,
             };
             app.registry
-                .with_ext::<crate::builtin::library::Library, _>("library", env, |lib, mut cx| {
-                    lib.show_small_mode(ui, &t, &mut cx);
+                .with_ext::<crate::builtin::library::Library, _>("library", env, |lib, cx| {
+                    lib.show_small_mode(ui, &t, cx);
                 });
         });
 }
@@ -2133,11 +2133,11 @@ fn app_menu(app: &mut SteamApp, ui: &mut Ui, t: &Theme, actions: &mut Vec<Action
         if item(ui, icons::WARNING, t!("Report an issue…")) {
             app.open_report(String::new(), None);
         }
-        if item(ui, icons::FOLDER, t!("Open logs folder")) {
-            if let Some(dir) = crate::diagnostics::logs_dir() {
-                let _ = std::fs::create_dir_all(&dir);
-                local::open_folder(&dir);
-            }
+        if item(ui, icons::FOLDER, t!("Open logs folder"))
+            && let Some(dir) = crate::diagnostics::logs_dir()
+        {
+            let _ = std::fs::create_dir_all(&dir);
+            local::open_folder(&dir);
         }
         ui.separator();
         if item(ui, icons::USERS, t!("Switch account…")) {
@@ -2407,7 +2407,8 @@ pub(crate) fn account_menu_popup(
         if w::menu_item(ui, t, icons::SIGN_OUT, t!("Sign out of account")).clicked() {
             app.client.send(Command::LogOut);
         }
-        if w::menu_item_tinted(ui, t, icons::POWER, t!("Exit SteamOxide"), Some(t.danger)).clicked() {
+        if w::menu_item_tinted(ui, t, icons::POWER, t!("Exit SteamOxide"), Some(t.danger)).clicked()
+        {
             app.request_exit(ui.ctx());
         }
     });
@@ -2740,11 +2741,28 @@ pub(crate) fn friends_drawer(
     let dock = crate::builtin::friends_voice::dock_height(&app.state);
     if dock > 0.0 {
         let full = ui.max_rect();
-        let list_rect = Rect::from_min_max(ui.cursor().min, egui::pos2(full.right(), (full.bottom() - dock).max(ui.cursor().min.y + 40.0)));
-        let mut list_ui = ui.new_child(egui::UiBuilder::new().max_rect(list_rect).layout(Layout::top_down(Align::Min)));
+        let list_rect = Rect::from_min_max(
+            ui.cursor().min,
+            egui::pos2(
+                full.right(),
+                (full.bottom() - dock).max(ui.cursor().min.y + 40.0),
+            ),
+        );
+        let mut list_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(list_rect)
+                .layout(Layout::top_down(Align::Min)),
+        );
         friend_list(app, &mut list_ui, t, actions, &list, None);
         let dock_rect = Rect::from_min_max(egui::pos2(full.left(), full.bottom() - dock), full.max);
-        crate::builtin::friends_voice::voice_dock(ui, t, &app.state, &app.client, actions, dock_rect);
+        crate::builtin::friends_voice::voice_dock(
+            ui,
+            t,
+            &app.state,
+            &app.client,
+            actions,
+            dock_rect,
+        );
     } else {
         friend_list(app, ui, t, actions, &list, None);
     }
@@ -2918,10 +2936,10 @@ pub(crate) fn friend_list_sections(
         }
         ui.add_space(8.0);
     }
-    if let Some(id) = clicked {
-        if selected.is_none() {
-            actions.push(Action::OpenChat(id));
-        }
+    if let Some(id) = clicked
+        && selected.is_none()
+    {
+        actions.push(Action::OpenChat(id));
     }
     clicked
 }
@@ -3060,46 +3078,45 @@ fn friend_row(
                 .map(String::from)
                 .unwrap_or_else(|| t!("the game").to_string());
             w::menu_separator(ui, t);
-            if let Some(args) = persona.join_args() {
-                if w::menu_item(ui, t, icons::PLAY, t!("Join game"))
+            if let Some(args) = persona.join_args()
+                && w::menu_item(ui, t, icons::PLAY, t!("Join game"))
                     .on_hover_text(&args)
                     .clicked()
-                {
-                    match app.local.games.iter().find(|g| g.app_id == game) {
-                        Some(g) => {
-                            app.client.send(Command::Launch {
-                                app_id: game,
-                                install_dir: g.install_dir.clone(),
-                                args: client::LaunchArgs::connect(args),
-                            });
-                            actions.push(Action::Toast(t!(
-                                "Joining {name} in {game}…",
-                                name = persona.display_name(),
-                                game = game_name
-                            )));
-                        }
-                        None => actions.push(Action::Toast(t!(
-                            "Install {game} to join {name}.",
-                            game = game_name,
-                            name = persona.display_name()
-                        ))),
+            {
+                match app.local.games.iter().find(|g| g.app_id == game) {
+                    Some(g) => {
+                        app.client.send(Command::Launch {
+                            app_id: game,
+                            install_dir: g.install_dir.clone(),
+                            args: client::LaunchArgs::connect(args),
+                        });
+                        actions.push(Action::Toast(t!(
+                            "Joining {name} in {game}…",
+                            name = persona.display_name(),
+                            game = game_name
+                        )));
                     }
-                    ui.close();
+                    None => actions.push(Action::Toast(t!(
+                        "Install {game} to join {name}.",
+                        game = game_name,
+                        name = persona.display_name()
+                    ))),
                 }
+                ui.close();
             }
-            if let Some(addr) = persona.server.clone() {
-                if w::menu_item(ui, t, icons::INFO, t!("View server info")).clicked() {
-                    app.client.send(Command::QueryServer { addr: addr.clone() });
-                    app.friend_dialog = Some((
-                        vp,
-                        FriendDialog::Server {
-                            name: persona.display_name(),
-                            game,
-                            addr,
-                        },
-                    ));
-                    ui.close();
-                }
+            if let Some(addr) = persona.server.clone()
+                && w::menu_item(ui, t, icons::INFO, t!("View server info")).clicked()
+            {
+                app.client.send(Command::QueryServer { addr: addr.clone() });
+                app.friend_dialog = Some((
+                    vp,
+                    FriendDialog::Server {
+                        name: persona.display_name(),
+                        game,
+                        addr,
+                    },
+                ));
+                ui.close();
             }
             if persona.broadcasting
                 && w::menu_item(ui, t, icons::EYE, t!("Watch game"))
@@ -3278,7 +3295,7 @@ fn friend_row(
             client: &app.client,
             actions: &mut *actions,
         };
-        app.registry.friend_menu(&persona, ui, env);
+        app.registry.friend_menu(persona, ui, env);
     });
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
         .clicked()
@@ -3462,8 +3479,7 @@ pub fn report_dialog(app: &mut SteamApp, ctx: &egui::Context) {
                 w::Size::Md,
             )
             .clicked()
-            {
-                if let Some(path) = rfd::FileDialog::new()
+                && let Some(path) = rfd::FileDialog::new()
                     .set_file_name("steamoxide-report.md")
                     .save_file()
                 {
@@ -3472,7 +3488,6 @@ pub fn report_dialog(app: &mut SteamApp, ctx: &egui::Context) {
                         Err(_) => t!("Could not save report to file").to_string(),
                     });
                 }
-            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if w::button(ui, &t, None, t!("Close"), w::Kind::Ghost, w::Size::Md).clicked() {
                     close = true;
@@ -3585,12 +3600,11 @@ pub fn friend_dialogs(app: &mut SteamApp, ctx: &egui::Context) {
                 });
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
-                    if let Some(g) = app.local.games.iter().find(|g| g.app_id == *game) {
-                        if w::button(ui, &t, Some(icons::PLAY), t!("Join"), w::Kind::Primary, w::Size::Sm).clicked() {
+                    if let Some(g) = app.local.games.iter().find(|g| g.app_id == *game)
+                        && w::button(ui, &t, Some(icons::PLAY), t!("Join"), w::Kind::Primary, w::Size::Sm).clicked() {
                             app.client.send(Command::Launch { app_id: *game, install_dir: g.install_dir.clone(), args: client::LaunchArgs::connect(format!("+connect {addr}")) });
                             close = true;
                         }
-                    }
                     if w::button(ui, &t, Some(icons::REFRESH), t!("Refresh"), w::Kind::Secondary, w::Size::Sm).clicked() {
                         app.client.send(Command::QueryServer { addr: addr.clone() });
                     }
@@ -3640,9 +3654,10 @@ mod tests {
     use super::*;
 
     fn test_state(me: u64) -> client::State {
-        let mut s = client::State::default();
-        s.steam_id = me;
-        s
+        client::State {
+            steam_id: me,
+            ..client::State::default()
+        }
     }
 
     fn assert_nav(target: NotificationTarget, expected_page: &str, expected_arg: Option<&str>) {

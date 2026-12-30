@@ -512,17 +512,15 @@ const MAX_UGC_PREVIEW_BYTES: u64 = 10 * 1024 * 1024;
 const MAX_UGC_CONTENT_BYTES: u64 = 100 * 1024 * 1024;
 
 fn is_symlink_or_reparse(meta: &std::fs::Metadata) -> bool {
-    if meta.file_type().is_symlink() {
-        return true;
-    }
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
-        if (meta.file_attributes() & 0x0400) != 0 {
-            return true;
-        }
+        meta.file_type().is_symlink() || (meta.file_attributes() & 0x0400) != 0
     }
-    false
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
 }
 
 /// Verify no existing path component (ancestors or leaf) is a symlink/reparse point.
@@ -1054,8 +1052,8 @@ mod tests {
             let link = dir.join("link.pak");
             std::os::unix::fs::symlink(&file, &link).unwrap();
             assert!(read_upload_file(&link, 1024).is_err());
-            let dir_link =
-                std::env::temp_dir().join(format!("steamoxide-test-ugc-link-{}", std::process::id()));
+            let dir_link = std::env::temp_dir()
+                .join(format!("steamoxide-test-ugc-link-{}", std::process::id()));
             let _ = std::fs::remove_file(&dir_link);
             std::os::unix::fs::symlink(&dir, &dir_link).unwrap();
             assert!(read_upload_file(&dir_link.join("mod.pak"), 1024).is_err());

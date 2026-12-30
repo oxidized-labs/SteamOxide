@@ -28,7 +28,15 @@ struct Speaker {
 
 impl Speaker {
     fn new(gain: f32) -> Result<Self, String> {
-        Ok(Self { decoder: Decoder::new()?, queue: BTreeMap::new(), next: None, decoded: VecDeque::new(), concealed: 0, gain, talking: 0 })
+        Ok(Self {
+            decoder: Decoder::new()?,
+            queue: BTreeMap::new(),
+            next: None,
+            decoded: VecDeque::new(),
+            concealed: 0,
+            gain,
+            talking: 0,
+        })
     }
 
     fn push(&mut self, seq: u64, payload: &[u8]) {
@@ -134,7 +142,10 @@ pub struct Mixer {
 
 impl Mixer {
     pub fn new(master: f32) -> Self {
-        Self { master, ..Default::default() }
+        Self {
+            master,
+            ..Default::default()
+        }
     }
 
     pub fn push(&mut self, ssrc: u32, seq: u64, payload: &[u8]) {
@@ -195,14 +206,23 @@ impl Mixer {
 
     /// Who's talking right now, sorted.
     pub fn talking(&self) -> Vec<u32> {
-        let mut v: Vec<u32> = self.speakers.iter().filter(|(_, s)| s.talking > 0).map(|(id, _)| *id).collect();
+        let mut v: Vec<u32> = self
+            .speakers
+            .iter()
+            .filter(|(_, s)| s.talking > 0)
+            .map(|(id, _)| *id)
+            .collect();
         v.sort_unstable();
         v
     }
 }
 
 fn soft_clip(s: f32) -> f32 {
-    if s.abs() <= 0.8 { s } else { s.signum() * (0.8 + 0.2 * (1.0 - (-(s.abs() - 0.8) / 0.2).exp())) }
+    if s.abs() <= 0.8 {
+        s
+    } else {
+        s.signum() * (0.8 + 0.2 * (1.0 - (-(s.abs() - 0.8) / 0.2).exp()))
+    }
 }
 
 #[cfg(test)]
@@ -255,7 +275,11 @@ mod tests {
         let mut m = Mixer::new(1.0);
         let ps = packets(440.0, 40);
         m.push(1, 100, &ps[0]);
-        assert_eq!(loudness(&pull_all(&mut m, 1)), 0.0, "one packet isn't enough to start");
+        assert_eq!(
+            loudness(&pull_all(&mut m, 1)),
+            0.0,
+            "one packet isn't enough to start"
+        );
         for (i, p) in ps.iter().enumerate().skip(1) {
             m.push(1, 100 + i as u64, p);
             let mut f = [0f32; FRAME];
@@ -291,7 +315,10 @@ mod tests {
             heard.extend(pull_all(&mut m, 1));
         }
         let around_gap = &heard[FRAME * 29..FRAME * 35];
-        assert!(around_gap.chunks(FRAME).all(|f| loudness(f) > 0.05), "a silent hole in the sound");
+        assert!(
+            around_gap.chunks(FRAME).all(|f| loudness(f) > 0.05),
+            "a silent hole in the sound"
+        );
     }
 
     #[test]
@@ -342,7 +369,10 @@ mod tests {
         for (i, p) in ps.iter().enumerate() {
             m.push(1, i as u64, p);
         }
-        pull_all(&mut m, 12 + MAX_CONCEAL as usize + TALKING_HOLD as usize + 2);
+        pull_all(
+            &mut m,
+            12 + MAX_CONCEAL as usize + TALKING_HOLD as usize + 2,
+        );
         assert!(m.talking().is_empty());
         assert_eq!(loudness(&pull_all(&mut m, 2)), 0.0);
     }

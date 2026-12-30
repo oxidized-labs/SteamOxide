@@ -47,79 +47,125 @@ fn list(h: &mut Host, app_id: u32) -> Option<List> {
 
 pub(crate) fn register(e: &mut Engine, host: &Arc<Mutex<Host>>) {
     let h = host.clone();
-    e.register_fn("achievement_progress", move |app_id: i64| -> Result<Dynamic, Box<EvalAltResult>> {
-        let mut h = h.lock().unwrap();
-        h.need(Permission::AchievementsRead)?;
-        let id = app_id as u32;
-        Ok(match h.snapshot.achievement_progress.get(&id).copied() {
-            Some((done, total)) => Dynamic::from_map(map([
-                ("unlocked", (done as i64).into()),
-                ("total", (total as i64).into()),
-                ("percent", (if total == 0 { 0.0 } else { done as f64 * 100.0 / total as f64 }).into()),
-            ])),
-            None => {
-                h.push_load(Request::LoadAchievementProgress(vec![id]));
-                Dynamic::UNIT
+    e.register_fn(
+        "achievement_progress",
+        move |app_id: i64| -> Result<Dynamic, Box<EvalAltResult>> {
+            let mut h = h.lock().unwrap();
+            h.need(Permission::AchievementsRead)?;
+            let id = app_id as u32;
+            Ok(match h.snapshot.achievement_progress.get(&id).copied() {
+                Some((done, total)) => Dynamic::from_map(map([
+                    ("unlocked", (done as i64).into()),
+                    ("total", (total as i64).into()),
+                    (
+                        "percent",
+                        (if total == 0 {
+                            0.0
+                        } else {
+                            done as f64 * 100.0 / total as f64
+                        })
+                        .into(),
+                    ),
+                ])),
+                None => {
+                    h.push_load(Request::LoadAchievementProgress(vec![id]));
+                    Dynamic::UNIT
+                }
+            })
+        },
+    );
+
+    let h = host.clone();
+    e.register_fn(
+        "achievements",
+        move |app_id: i64| -> Result<Dynamic, Box<EvalAltResult>> {
+            let mut h = h.lock().unwrap();
+            h.need(Permission::AchievementsRead)?;
+            Ok(match list(&mut h, app_id as u32) {
+                Some(l) => Dynamic::from_array(l.iter().map(achievement_map).collect::<Array>()),
+                None => Dynamic::UNIT,
+            })
+        },
+    );
+
+    let h = host.clone();
+    e.register_fn(
+        "achievement_info",
+        move |app_id: i64, name: &str| -> Result<Dynamic, Box<EvalAltResult>> {
+            let mut h = h.lock().unwrap();
+            h.need(Permission::AchievementsRead)?;
+            Ok(list(&mut h, app_id as u32)
+                .and_then(|l| l.iter().find(|a| a.name == name).map(achievement_map))
+                .unwrap_or(Dynamic::UNIT))
+        },
+    );
+
+    let h = host.clone();
+    e.register_fn(
+        "unlock_achievement",
+        move |app_id: i64, name: &str| -> Result<(), Box<EvalAltResult>> {
+            let mut h = h.lock().unwrap();
+            h.need(Permission::AchievementsWrite)?;
+            if app_id <= 0 || name.trim().is_empty() {
+                return Err("invalid app_id or achievement name".into());
             }
-        })
-    });
+            h.push(Request::SetAchievement {
+                app_id: app_id as u32,
+                name: name.to_string(),
+                unlocked: true,
+            })
+        },
+    );
 
     let h = host.clone();
-    e.register_fn("achievements", move |app_id: i64| -> Result<Dynamic, Box<EvalAltResult>> {
-        let mut h = h.lock().unwrap();
-        h.need(Permission::AchievementsRead)?;
-        Ok(match list(&mut h, app_id as u32) {
-            Some(l) => Dynamic::from_array(l.iter().map(achievement_map).collect::<Array>()),
-            None => Dynamic::UNIT,
-        })
-    });
+    e.register_fn(
+        "lock_achievement",
+        move |app_id: i64, name: &str| -> Result<(), Box<EvalAltResult>> {
+            let mut h = h.lock().unwrap();
+            h.need(Permission::AchievementsWrite)?;
+            if app_id <= 0 || name.trim().is_empty() {
+                return Err("invalid app_id or achievement name".into());
+            }
+            h.push(Request::SetAchievement {
+                app_id: app_id as u32,
+                name: name.to_string(),
+                unlocked: false,
+            })
+        },
+    );
 
     let h = host.clone();
-    e.register_fn("achievement_info", move |app_id: i64, name: &str| -> Result<Dynamic, Box<EvalAltResult>> {
-        let mut h = h.lock().unwrap();
-        h.need(Permission::AchievementsRead)?;
-        Ok(list(&mut h, app_id as u32).and_then(|l| l.iter().find(|a| a.name == name).map(achievement_map)).unwrap_or(Dynamic::UNIT))
-    });
+    e.register_fn(
+        "remove_achievement",
+        move |app_id: i64, name: &str| -> Result<(), Box<EvalAltResult>> {
+            let mut h = h.lock().unwrap();
+            h.need(Permission::AchievementsWrite)?;
+            if app_id <= 0 || name.trim().is_empty() {
+                return Err("invalid app_id or achievement name".into());
+            }
+            h.push(Request::SetAchievement {
+                app_id: app_id as u32,
+                name: name.to_string(),
+                unlocked: false,
+            })
+        },
+    );
 
     let h = host.clone();
-    e.register_fn("unlock_achievement", move |app_id: i64, name: &str| -> Result<(), Box<EvalAltResult>> {
-        let mut h = h.lock().unwrap();
-        h.need(Permission::AchievementsWrite)?;
-        if app_id <= 0 || name.trim().is_empty() {
-            return Err("invalid app_id or achievement name".into());
-        }
-        h.push(Request::SetAchievement { app_id: app_id as u32, name: name.to_string(), unlocked: true })
-    });
-
-    let h = host.clone();
-    e.register_fn("lock_achievement", move |app_id: i64, name: &str| -> Result<(), Box<EvalAltResult>> {
-        let mut h = h.lock().unwrap();
-        h.need(Permission::AchievementsWrite)?;
-        if app_id <= 0 || name.trim().is_empty() {
-            return Err("invalid app_id or achievement name".into());
-        }
-        h.push(Request::SetAchievement { app_id: app_id as u32, name: name.to_string(), unlocked: false })
-    });
-
-    let h = host.clone();
-    e.register_fn("remove_achievement", move |app_id: i64, name: &str| -> Result<(), Box<EvalAltResult>> {
-        let mut h = h.lock().unwrap();
-        h.need(Permission::AchievementsWrite)?;
-        if app_id <= 0 || name.trim().is_empty() {
-            return Err("invalid app_id or achievement name".into());
-        }
-        h.push(Request::SetAchievement { app_id: app_id as u32, name: name.to_string(), unlocked: false })
-    });
-
-    let h = host.clone();
-    e.register_fn("reset_stats", move |app_id: i64, achievements_too: bool| -> Result<(), Box<EvalAltResult>> {
-        let mut h = h.lock().unwrap();
-        h.need(Permission::AchievementsWrite)?;
-        if app_id <= 0 {
-            return Err("invalid app_id".into());
-        }
-        h.push(Request::ResetStats { app_id: app_id as u32, achievements_too })
-    });
+    e.register_fn(
+        "reset_stats",
+        move |app_id: i64, achievements_too: bool| -> Result<(), Box<EvalAltResult>> {
+            let mut h = h.lock().unwrap();
+            h.need(Permission::AchievementsWrite)?;
+            if app_id <= 0 {
+                return Err("invalid app_id".into());
+            }
+            h.push(Request::ResetStats {
+                app_id: app_id as u32,
+                achievements_too,
+            })
+        },
+    );
 }
 
 /// Watches a game's achievement list for new unlocks. The first list seen is
@@ -131,11 +177,22 @@ pub struct AchievementWatch {
 
 impl AchievementWatch {
     pub fn update(&mut self, app_id: u32, list: &[model::Achievement]) -> Vec<HostEvent> {
-        let now: HashSet<String> = list.iter().filter(|a| a.unlocked).map(|a| a.name.clone()).collect();
-        let Some(before) = self.seen.insert(app_id, now) else { return Vec::new() };
+        let now: HashSet<String> = list
+            .iter()
+            .filter(|a| a.unlocked)
+            .map(|a| a.name.clone())
+            .collect();
+        let Some(before) = self.seen.insert(app_id, now) else {
+            return Vec::new();
+        };
         list.iter()
             .filter(|a| a.unlocked && !before.contains(&a.name))
-            .map(|a| HostEvent::AchievementUnlocked { app_id, name: a.name.clone(), description: a.description.clone(), unlock_time: a.unlock_time })
+            .map(|a| HostEvent::AchievementUnlocked {
+                app_id,
+                name: a.name.clone(),
+                description: a.description.clone(),
+                unlock_time: a.unlock_time,
+            })
             .collect()
     }
 
@@ -148,27 +205,46 @@ impl AchievementWatch {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::plugin;
     use crate::Snapshot;
+    use crate::tests::plugin;
     use std::collections::{BTreeSet, HashMap};
 
     fn ach(name: &str, unlocked: bool) -> model::Achievement {
-        model::Achievement { name: name.into(), description: format!("Do {name}"), unlocked, unlock_time: if unlocked { 100 } else { 0 }, global_percent: 12.5, ..Default::default() }
+        model::Achievement {
+            name: name.into(),
+            description: format!("Do {name}"),
+            unlocked,
+            unlock_time: if unlocked { 100 } else { 0 },
+            global_percent: 12.5,
+            ..Default::default()
+        }
     }
 
     fn snap() -> Snapshot {
         Snapshot {
             achievement_progress: Arc::new(HashMap::from([(440, (3, 4))])),
-            achievements: Arc::new(HashMap::from([(440, Ok(vec![ach("First", true), ach("Second", false)])), (70, Err("no stats".into()))])),
+            achievements: Arc::new(HashMap::from([
+                (440, Ok(vec![ach("First", true), ach("Second", false)])),
+                (70, Err("no stats".into())),
+            ])),
             ..Default::default()
         }
     }
 
     fn run(script: &str, perms: &[Permission]) -> crate::Plugin {
         let keys: Vec<String> = perms.iter().map(|p| format!("\"{}\"", p.key())).collect();
-        let mut p = plugin(&format!("id = \"ach\"\nname = \"A\"\npermissions = [{}]\n", keys.join(", ")), script);
+        let mut p = plugin(
+            &format!(
+                "id = \"ach\"\nname = \"A\"\npermissions = [{}]\n",
+                keys.join(", ")
+            ),
+            script,
+        );
         p.set_snapshot(snap());
-        p.start(&perms.iter().copied().collect::<BTreeSet<_>>(), Default::default());
+        p.start(
+            &perms.iter().copied().collect::<BTreeSet<_>>(),
+            Default::default(),
+        );
         p
     }
 
@@ -209,33 +285,76 @@ mod tests {
         );
         assert!(p.error.is_none(), "{:?}", p.error);
         let reqs = p.drain();
-        assert_eq!(reqs.iter().filter(|r| matches!(r, Request::LoadAchievements(10))).count(), 1);
-        assert!(reqs.iter().any(|r| matches!(r, Request::LoadAchievements(20))));
-        assert!(reqs.iter().any(|r| matches!(r, Request::LoadAchievementProgress(ids) if ids == &vec![30, 40])));
+        assert_eq!(
+            reqs.iter()
+                .filter(|r| matches!(r, Request::LoadAchievements(10)))
+                .count(),
+            1
+        );
+        assert!(
+            reqs.iter()
+                .any(|r| matches!(r, Request::LoadAchievements(20)))
+        );
+        assert!(
+            reqs.iter().any(
+                |r| matches!(r, Request::LoadAchievementProgress(ids) if ids == &vec![30, 40])
+            )
+        );
     }
 
     #[test]
     fn achievements_need_permission() {
-        for call in ["achievement_progress(440)", "achievements(440)", "achievement_info(440, \"First\")"] {
-            let p = run(&format!("fn on_load() {{ {call}; }}"), &[Permission::LibraryRead]);
-            assert!(p.error.as_deref().is_some_and(|e| e.contains("achievements.read")), "{call}: {:?}", p.error);
+        for call in [
+            "achievement_progress(440)",
+            "achievements(440)",
+            "achievement_info(440, \"First\")",
+        ] {
+            let p = run(
+                &format!("fn on_load() {{ {call}; }}"),
+                &[Permission::LibraryRead],
+            );
+            assert!(
+                p.error
+                    .as_deref()
+                    .is_some_and(|e| e.contains("achievements.read")),
+                "{call}: {:?}",
+                p.error
+            );
         }
     }
 
     #[test]
     fn unlock_event_only_for_new_unlocks() {
         let mut w = AchievementWatch::default();
-        assert!(w.update(440, &[ach("First", true), ach("Second", false)]).is_empty(), "the first list is the start");
+        assert!(
+            w.update(440, &[ach("First", true), ach("Second", false)])
+                .is_empty(),
+            "the first list is the start"
+        );
         assert!(w.knows(440));
         let ev = w.update(440, &[ach("First", true), ach("Second", true)]);
-        assert!(matches!(ev.as_slice(), [HostEvent::AchievementUnlocked { app_id: 440, name, .. }] if name == "Second"));
-        assert!(w.update(440, &[ach("First", true), ach("Second", true)]).is_empty());
+        assert!(
+            matches!(ev.as_slice(), [HostEvent::AchievementUnlocked { app_id: 440, name, .. }] if name == "Second")
+        );
+        assert!(
+            w.update(440, &[ach("First", true), ach("Second", true)])
+                .is_empty()
+        );
 
         // Delivered with the data, only with the permission.
-        let mut p = run("fn on_event(name, data) { storage_set(name, data.name + \" \" + data.app_id); }", &[Permission::AchievementsRead, Permission::Storage]);
+        let mut p = run(
+            "fn on_event(name, data) { storage_set(name, data.name + \" \" + data.app_id); }",
+            &[Permission::AchievementsRead, Permission::Storage],
+        );
         p.event(&ev[0]);
-        assert_eq!(p.take_storage().unwrap()["achievement_unlocked"], "Second 440");
-        let mut q = run("fn on_event(name, data) { storage_set(name, \"x\"); }", &[Permission::Storage]);
+        assert_eq!(
+            p.take_storage().unwrap()["achievement_unlocked"],
+            "Second 440"
+        );
+        let mut q = run(
+            "fn on_event(name, data) { storage_set(name, \"x\"); }",
+            &[Permission::Storage],
+        );
         q.event(&ev[0]);
         assert!(q.take_storage().is_none());
     }
@@ -246,7 +365,14 @@ mod tests {
             r#"fn on_load() { unlock_achievement(440, "ACH_WIN"); }"#,
             &[Permission::AchievementsRead],
         );
-        assert!(denied.error.as_deref().is_some_and(|e| e.contains("achievements.write")), "{:?}", denied.error);
+        assert!(
+            denied
+                .error
+                .as_deref()
+                .is_some_and(|e| e.contains("achievements.write")),
+            "{:?}",
+            denied.error
+        );
 
         let p = run(
             r#"fn on_load() { unlock_achievement(440, "ACH_WIN"); lock_achievement(440, "ACH_LOSE"); remove_achievement(440, "ACH_OLD"); reset_stats(440, true); }"#,
@@ -255,9 +381,21 @@ mod tests {
         assert!(p.error.is_none(), "{:?}", p.error);
         let reqs = p.drain();
         assert_eq!(reqs.len(), 4);
-        assert!(matches!(&reqs[0], Request::SetAchievement { app_id: 440, name, unlocked: true } if name == "ACH_WIN"));
-        assert!(matches!(&reqs[1], Request::SetAchievement { app_id: 440, name, unlocked: false } if name == "ACH_LOSE"));
-        assert!(matches!(&reqs[2], Request::SetAchievement { app_id: 440, name, unlocked: false } if name == "ACH_OLD"));
-        assert!(matches!(&reqs[3], Request::ResetStats { app_id: 440, achievements_too: true }));
+        assert!(
+            matches!(&reqs[0], Request::SetAchievement { app_id: 440, name, unlocked: true } if name == "ACH_WIN")
+        );
+        assert!(
+            matches!(&reqs[1], Request::SetAchievement { app_id: 440, name, unlocked: false } if name == "ACH_LOSE")
+        );
+        assert!(
+            matches!(&reqs[2], Request::SetAchievement { app_id: 440, name, unlocked: false } if name == "ACH_OLD")
+        );
+        assert!(matches!(
+            &reqs[3],
+            Request::ResetStats {
+                app_id: 440,
+                achievements_too: true
+            }
+        ));
     }
 }

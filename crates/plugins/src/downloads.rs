@@ -50,8 +50,16 @@ fn download_map(d: &DownloadInfo, position: Option<usize>) -> Dynamic {
         ("phase", d.phase.into()),
         ("bytes_done", (d.bytes_done as i64).into()),
         ("bytes_total", (d.bytes_total as i64).into()),
-        ("error", d.error.clone().map(Dynamic::from).unwrap_or(Dynamic::UNIT)),
-        ("position", position.map(|p| Dynamic::from(p as i64)).unwrap_or(Dynamic::UNIT)),
+        (
+            "error",
+            d.error.clone().map(Dynamic::from).unwrap_or(Dynamic::UNIT),
+        ),
+        (
+            "position",
+            position
+                .map(|p| Dynamic::from(p as i64))
+                .unwrap_or(Dynamic::UNIT),
+        ),
     ]))
 }
 
@@ -76,29 +84,91 @@ pub(crate) fn register(e: &mut Engine, host: &Arc<Mutex<Host>>) {
 
     // Each action checks the download exists and is in a state it makes sense for.
     let h = host.clone();
-    let act = move |app_id: i64, check: fn(&DownloadInfo) -> Result<(), &'static str>, r: Request| -> Result<(), Box<EvalAltResult>> {
+    let act = move |app_id: i64,
+                    check: fn(&DownloadInfo) -> Result<(), &'static str>,
+                    r: Request|
+          -> Result<(), Box<EvalAltResult>> {
         let mut h = h.lock().unwrap();
         h.need(Permission::DownloadsWrite)?;
-        let d = h.snapshot.downloads.iter().find(|d| d.app_id as i64 == app_id).ok_or("no download for that game")?;
+        let d = h
+            .snapshot
+            .downloads
+            .iter()
+            .find(|d| d.app_id as i64 == app_id)
+            .ok_or("no download for that game")?;
         check(d)?;
         h.push(r)
     };
     let a = act.clone();
     e.register_fn("pause_download", move |app_id: i64| {
-        a(app_id, |d| if d.queued || d.phase == "verifying" { Err("only a running download can be paused") } else { Ok(()) }, Request::PauseDownload(app_id as u32))
+        a(
+            app_id,
+            |d| {
+                if d.queued || d.phase == "verifying" {
+                    Err("only a running download can be paused")
+                } else {
+                    Ok(())
+                }
+            },
+            Request::PauseDownload(app_id as u32),
+        )
     });
     let a = act.clone();
-    e.register_fn("resume_download", move |app_id: i64| a(app_id, |d| if d.paused { Ok(()) } else { Err("that download isn't paused") }, Request::ResumeDownload(app_id as u32)));
+    e.register_fn("resume_download", move |app_id: i64| {
+        a(
+            app_id,
+            |d| {
+                if d.paused {
+                    Ok(())
+                } else {
+                    Err("that download isn't paused")
+                }
+            },
+            Request::ResumeDownload(app_id as u32),
+        )
+    });
     let a = act.clone();
     e.register_fn("cancel_download", move |app_id: i64| {
-        a(app_id, |d| if d.phase == "verifying" { Err("that's a file check, not a download") } else { Ok(()) }, Request::CancelDownload(app_id as u32))
+        a(
+            app_id,
+            |d| {
+                if d.phase == "verifying" {
+                    Err("that's a file check, not a download")
+                } else {
+                    Ok(())
+                }
+            },
+            Request::CancelDownload(app_id as u32),
+        )
     });
     let a = act.clone();
     e.register_fn("move_download", move |app_id: i64, to: i64| {
-        a(app_id, |d| if d.queued { Ok(()) } else { Err("only a queued download can be moved") }, Request::MoveDownload(app_id as u32, to.max(0) as usize))
+        a(
+            app_id,
+            |d| {
+                if d.queued {
+                    Ok(())
+                } else {
+                    Err("only a queued download can be moved")
+                }
+            },
+            Request::MoveDownload(app_id as u32, to.max(0) as usize),
+        )
     });
     let a = act;
-    e.register_fn("download_now", move |app_id: i64| a(app_id, |d| if d.queued { Ok(()) } else { Err("that download isn't queued") }, Request::DownloadNow(app_id as u32)));
+    e.register_fn("download_now", move |app_id: i64| {
+        a(
+            app_id,
+            |d| {
+                if d.queued {
+                    Ok(())
+                } else {
+                    Err("that download isn't queued")
+                }
+            },
+            Request::DownloadNow(app_id as u32),
+        )
+    });
 }
 
 /// Turns the app's download updates into `download_started`,
@@ -137,17 +207,43 @@ impl DownloadWatch {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::plugin;
     use crate::Snapshot;
+    use crate::tests::plugin;
     use std::collections::BTreeSet;
 
     fn snap() -> Snapshot {
         Snapshot {
             downloads: vec![
-                DownloadInfo { app_id: 440, name: "TF2".into(), progress: 0.5, bytes_per_second: 1000, phase: "downloading", bytes_done: 50, bytes_total: 100, ..Default::default() },
-                DownloadInfo { app_id: 620, name: "Portal 2".into(), paused: true, phase: "downloading", ..Default::default() },
-                DownloadInfo { app_id: 70, name: "HL".into(), queued: true, phase: "queued", ..Default::default() },
-                DownloadInfo { app_id: 80, name: "CS".into(), phase: "verifying", ..Default::default() },
+                DownloadInfo {
+                    app_id: 440,
+                    name: "TF2".into(),
+                    progress: 0.5,
+                    bytes_per_second: 1000,
+                    phase: "downloading",
+                    bytes_done: 50,
+                    bytes_total: 100,
+                    ..Default::default()
+                },
+                DownloadInfo {
+                    app_id: 620,
+                    name: "Portal 2".into(),
+                    paused: true,
+                    phase: "downloading",
+                    ..Default::default()
+                },
+                DownloadInfo {
+                    app_id: 70,
+                    name: "HL".into(),
+                    queued: true,
+                    phase: "queued",
+                    ..Default::default()
+                },
+                DownloadInfo {
+                    app_id: 80,
+                    name: "CS".into(),
+                    phase: "verifying",
+                    ..Default::default()
+                },
             ],
             ..Default::default()
         }
@@ -155,9 +251,18 @@ mod tests {
 
     fn run(script: &str, perms: &[Permission]) -> crate::Plugin {
         let keys: Vec<String> = perms.iter().map(|p| format!("\"{}\"", p.key())).collect();
-        let mut p = plugin(&format!("id = \"dl\"\nname = \"D\"\npermissions = [{}]\n", keys.join(", ")), script);
+        let mut p = plugin(
+            &format!(
+                "id = \"dl\"\nname = \"D\"\npermissions = [{}]\n",
+                keys.join(", ")
+            ),
+            script,
+        );
         p.set_snapshot(snap());
-        p.start(&perms.iter().copied().collect::<BTreeSet<_>>(), Default::default());
+        p.start(
+            &perms.iter().copied().collect::<BTreeSet<_>>(),
+            Default::default(),
+        );
         p
     }
 
@@ -171,7 +276,10 @@ mod tests {
             &[Permission::DownloadsRead, Permission::Storage],
         );
         assert!(p.error.is_none(), "{:?}", p.error);
-        assert_eq!(p.take_storage().unwrap()["d"], "downloading 50/100 true 0 true");
+        assert_eq!(
+            p.take_storage().unwrap()["d"],
+            "downloading 50/100 true 0 true"
+        );
     }
 
     #[test]
@@ -184,7 +292,13 @@ mod tests {
         let reqs = p.drain();
         assert!(matches!(
             reqs.as_slice(),
-            [Request::PauseDownload(440), Request::ResumeDownload(620), Request::MoveDownload(70, 0), Request::DownloadNow(70), Request::CancelDownload(440)]
+            [
+                Request::PauseDownload(440),
+                Request::ResumeDownload(620),
+                Request::MoveDownload(70, 0),
+                Request::DownloadNow(70),
+                Request::CancelDownload(440)
+            ]
         ));
     }
 
@@ -198,31 +312,71 @@ mod tests {
             ("move_download(440, 1)", "queued"),
             ("download_now(440)", "isn't queued"),
         ] {
-            let p = run(&format!("fn on_load() {{ {call}; }}"), &[Permission::DownloadsWrite]);
-            assert!(p.error.as_deref().is_some_and(|e| e.contains(why)), "{call}: {:?}", p.error);
+            let p = run(
+                &format!("fn on_load() {{ {call}; }}"),
+                &[Permission::DownloadsWrite],
+            );
+            assert!(
+                p.error.as_deref().is_some_and(|e| e.contains(why)),
+                "{call}: {:?}",
+                p.error
+            );
             assert!(p.drain().is_empty());
         }
         // Reading isn't enough to act.
-        let p = run("fn on_load() { pause_download(440); }", &[Permission::DownloadsRead]);
-        assert!(p.error.as_deref().is_some_and(|e| e.contains("downloads.write")), "{:?}", p.error);
+        let p = run(
+            "fn on_load() { pause_download(440); }",
+            &[Permission::DownloadsRead],
+        );
+        assert!(
+            p.error
+                .as_deref()
+                .is_some_and(|e| e.contains("downloads.write")),
+            "{:?}",
+            p.error
+        );
     }
 
     #[test]
     fn events_for_start_pause_and_resume() {
         use model::{DownloadPhase as P, DownloadStatus};
-        let st = |phase, paused| DownloadStatus { app_id: 440, phase, paused, ..Default::default() };
+        let st = |phase, paused| DownloadStatus {
+            app_id: 440,
+            phase,
+            paused,
+            ..Default::default()
+        };
         let mut w = DownloadWatch::default();
         assert!(w.update(&st(P::Queued, false)).is_none());
-        assert!(matches!(w.update(&st(P::Preparing, false)), Some(HostEvent::DownloadStarted { app_id: 440 })));
+        assert!(matches!(
+            w.update(&st(P::Preparing, false)),
+            Some(HostEvent::DownloadStarted { app_id: 440 })
+        ));
         assert!(w.update(&st(P::Downloading, false)).is_none());
-        assert!(matches!(w.update(&st(P::Downloading, true)), Some(HostEvent::DownloadPaused { app_id: 440 })));
-        assert!(matches!(w.update(&st(P::Downloading, false)), Some(HostEvent::DownloadResumed { app_id: 440 })));
+        assert!(matches!(
+            w.update(&st(P::Downloading, true)),
+            Some(HostEvent::DownloadPaused { app_id: 440 })
+        ));
+        assert!(matches!(
+            w.update(&st(P::Downloading, false)),
+            Some(HostEvent::DownloadResumed { app_id: 440 })
+        ));
         assert!(w.update(&st(P::Done, false)).is_none());
-        assert!(w.update(&st(P::Verifying, false)).is_none(), "file checks aren't downloads");
+        assert!(
+            w.update(&st(P::Verifying, false)).is_none(),
+            "file checks aren't downloads"
+        );
 
-        let mut p = run("fn on_event(name, data) { storage_set(name, \"\" + data.app_id); }", &[Permission::DownloadsRead, Permission::Storage]);
+        let mut p = run(
+            "fn on_event(name, data) { storage_set(name, \"\" + data.app_id); }",
+            &[Permission::DownloadsRead, Permission::Storage],
+        );
         p.event(&HostEvent::DownloadPaused { app_id: 440 });
-        p.event(&HostEvent::DownloadFinished { app_id: 440, ok: false, error: Some("disk full".into()) });
+        p.event(&HostEvent::DownloadFinished {
+            app_id: 440,
+            ok: false,
+            error: Some("disk full".into()),
+        });
         let s = p.take_storage().unwrap();
         assert_eq!(s["download_paused"], "440");
         assert_eq!(s["download_finished"], "440");

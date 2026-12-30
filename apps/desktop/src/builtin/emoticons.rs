@@ -193,7 +193,11 @@ mod tests {
                 if let Some(tex) = found {
                     assert!(!pending);
                     assert_eq!(tex.size, Vec2::splat(4.0));
-                    assert!(sticker_texture(&ctx, "../bad", Vec2::splat(120.0)).0.is_none());
+                    assert!(
+                        sticker_texture(&ctx, "../bad", Vec2::splat(120.0))
+                            .0
+                            .is_none()
+                    );
                     done = true;
                 } else {
                     assert!(pending);

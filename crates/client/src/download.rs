@@ -336,7 +336,8 @@ pub(crate) async fn request_code(
 const UPDATING: u64 = 128 | 1024;
 
 /// Shown when a non-journaled in-place update is cancelled after modifying files.
-const HALFWAY: &str = "The update was already changing the game's files. It has to finish before you can play.";
+const HALFWAY: &str =
+    "The update was already changing the game's files. It has to finish before you can play.";
 
 /// Marks a game folder created for an install that has not finished yet.
 const NEW_INSTALL: &str = ".sirnew";
@@ -348,7 +349,8 @@ fn app_manifest_path(library: &Path, app_id: AppId) -> PathBuf {
 }
 
 fn app_state(library: &Path, app_id: AppId, key: &str) -> Option<String> {
-    let doc = vdf::parse(&std::fs::read_to_string(app_manifest_path(library, app_id)).ok()?).ok()?;
+    let doc =
+        vdf::parse(&std::fs::read_to_string(app_manifest_path(library, app_id)).ok()?).ok()?;
     doc.obj("AppState")?.str(key).map(String::from)
 }
 
@@ -400,7 +402,10 @@ fn set_updating(req: &InstallRequest, on: bool) -> std::io::Result<()> {
 /// Finds the Steam library root containing `dir`, handling nested `installdir` paths.
 fn library_root(dir: &Path) -> &Path {
     dir.ancestors()
-        .find(|p| p.file_name().is_some_and(|n| n.eq_ignore_ascii_case("steamapps")))
+        .find(|p| {
+            p.file_name()
+                .is_some_and(|n| n.eq_ignore_ascii_case("steamapps"))
+        })
         .and_then(|p| p.parent())
         .unwrap_or_else(|| dir.ancestors().nth(3).unwrap_or(dir))
 }

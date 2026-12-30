@@ -79,10 +79,24 @@ impl MarketListing {
     /// The same sums Steam's buy dialog makes.
     pub fn cost(&self, tax_percent: f64) -> ListingCost {
         if self.fee == 0 {
-            return ListingCost { subtotal: self.price, fee: 0, tax: 0, total: self.price };
+            return ListingCost {
+                subtotal: self.price,
+                fee: 0,
+                tax: 0,
+                total: self.price,
+            };
         }
-        let tax = if self.fee > 2 && tax_percent > 0.0 { (self.fee as f64 * tax_percent / 100.0 + 0.5).floor() as u64 } else { 0 };
-        ListingCost { subtotal: self.price, fee: self.fee, tax, total: self.price + self.fee + tax }
+        let tax = if self.fee > 2 && tax_percent > 0.0 {
+            (self.fee as f64 * tax_percent / 100.0 + 0.5).floor() as u64
+        } else {
+            0
+        };
+        ListingCost {
+            subtotal: self.price,
+            fee: self.fee,
+            tax,
+            total: self.price + self.fee + tax,
+        }
     }
 }
 
@@ -140,10 +154,18 @@ pub fn order_total(price: u64, quantity: u64, tax_percent: f64) -> u64 {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ItemAction {
     /// Turn it into gems. `game` is the game the item belongs to.
-    Grind { game: AppId },
-    OpenBooster { game: AppId },
-    PackGems { game: AppId },
-    UnpackSack { game: AppId },
+    Grind {
+        game: AppId,
+    },
+    OpenBooster {
+        game: AppId,
+    },
+    PackGems {
+        game: AppId,
+    },
+    UnpackSack {
+        game: AppId,
+    },
 }
 
 /// Read Steam's item action links (`javascript:OpenBooster( 440, '1' )`).
@@ -152,10 +174,24 @@ pub fn item_actions(links: &[(String, String)]) -> Vec<ItemAction> {
         let start = link.find(name)? + name.len();
         let rest = link[start..].trim_start().strip_prefix('(')?;
         let inner = &rest[..rest.find(')')?];
-        Some(inner.split(',').map(|a| a.trim().trim_matches(['\'', '"'])).collect())
+        Some(
+            inner
+                .split(',')
+                .map(|a| a.trim().trim_matches(['\'', '"']))
+                .collect(),
+        )
     }
-    let game = |a: &[&str], i: usize| a.get(i).and_then(|x| x.parse::<AppId>().ok()).filter(|g| *g != 0);
-    let sizes = |a: &[&str]| (a.get(2).and_then(|x| x.parse::<u64>().ok()), a.get(3).and_then(|x| x.parse::<u64>().ok()));
+    let game = |a: &[&str], i: usize| {
+        a.get(i)
+            .and_then(|x| x.parse::<AppId>().ok())
+            .filter(|g| *g != 0)
+    };
+    let sizes = |a: &[&str]| {
+        (
+            a.get(2).and_then(|x| x.parse::<u64>().ok()),
+            a.get(3).and_then(|x| x.parse::<u64>().ok()),
+        )
+    };
     links
         .iter()
         .filter_map(|(_, link)| {
@@ -166,10 +202,12 @@ pub fn item_actions(links: &[(String, String)]) -> Vec<ItemAction> {
                 return Some(ItemAction::OpenBooster { game: game(&a, 0)? });
             }
             if let Some(a) = args(link, "UnpackGameGooFromBarrel") {
-                return (sizes(&a) == (Some(GEMS_PER_SACK), Some(1))).then_some(ItemAction::UnpackSack { game: game(&a, 0)? });
+                return (sizes(&a) == (Some(GEMS_PER_SACK), Some(1)))
+                    .then_some(ItemAction::UnpackSack { game: game(&a, 0)? });
             }
             if let Some(a) = args(link, "PackGameGooIntoBarrel") {
-                return (sizes(&a) == (Some(1), Some(GEMS_PER_SACK))).then_some(ItemAction::PackGems { game: game(&a, 0)? });
+                return (sizes(&a) == (Some(1), Some(GEMS_PER_SACK)))
+                    .then_some(ItemAction::PackGems { game: game(&a, 0)? });
             }
             None
         })
@@ -202,7 +240,9 @@ pub struct BoosterCatalog {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BoosterChoice {
     /// Make it, with this value for Steam's `tradability_preference`.
-    Make { preference: u8 },
+    Make {
+        preference: u8,
+    },
     /// Already made one for this game recently.
     Unavailable,
     NotEnoughGems,
@@ -258,15 +298,52 @@ mod tests {
 
     #[test]
     fn listing_sums_match_steam() {
-        let l = MarketListing { price: 53, fee: 7, steam_fee: 2, game_fee: 5, ..Default::default() };
-        assert_eq!(l.cost(0.0), ListingCost { subtotal: 53, fee: 7, tax: 0, total: 60 });
+        let l = MarketListing {
+            price: 53,
+            fee: 7,
+            steam_fee: 2,
+            game_fee: 5,
+            ..Default::default()
+        };
+        assert_eq!(
+            l.cost(0.0),
+            ListingCost {
+                subtotal: 53,
+                fee: 7,
+                tax: 0,
+                total: 60
+            }
+        );
         // 7 * 8.25% = 0.58, rounds to 1.
-        assert_eq!(l.cost(8.25), ListingCost { subtotal: 53, fee: 7, tax: 1, total: 61 });
+        assert_eq!(
+            l.cost(8.25),
+            ListingCost {
+                subtotal: 53,
+                fee: 7,
+                tax: 1,
+                total: 61
+            }
+        );
         // No tax on a fee of 2 or less, and none when there's no fee.
-        let small = MarketListing { price: 3, fee: 2, ..Default::default() };
+        let small = MarketListing {
+            price: 3,
+            fee: 2,
+            ..Default::default()
+        };
         assert_eq!(small.cost(20.0).tax, 0);
-        let free = MarketListing { price: 40, ..Default::default() };
-        assert_eq!(free.cost(20.0), ListingCost { subtotal: 40, fee: 0, tax: 0, total: 40 });
+        let free = MarketListing {
+            price: 40,
+            ..Default::default()
+        };
+        assert_eq!(
+            free.cost(20.0),
+            ListingCost {
+                subtotal: 40,
+                fee: 0,
+                tax: 0,
+                total: 40
+            }
+        );
     }
 
     #[test]
@@ -295,25 +372,51 @@ mod tests {
         .collect();
         assert_eq!(
             item_actions(&links),
-            vec![ItemAction::Grind { game: 730 }, ItemAction::OpenBooster { game: 465540 }, ItemAction::UnpackSack { game: 753 }, ItemAction::PackGems { game: 753 }]
+            vec![
+                ItemAction::Grind { game: 730 },
+                ItemAction::OpenBooster { game: 465540 },
+                ItemAction::UnpackSack { game: 753 },
+                ItemAction::PackGems { game: 753 }
+            ]
         );
     }
 
     #[test]
     fn booster_choice_never_spends_untradable_gems_silently() {
-        let game = BoosterGame { gems: 400, available: true, ..Default::default() };
-        let cat = |gems, tradable, untradable| BoosterCatalog { games: vec![], gems, tradable_gems: tradable, untradable_gems: untradable };
-        assert_eq!(cat(500, 500, 0).choice(&game), BoosterChoice::Make { preference: 2 });
-        assert_eq!(cat(900, 500, 400).choice(&game), BoosterChoice::Make { preference: 1 });
+        let game = BoosterGame {
+            gems: 400,
+            available: true,
+            ..Default::default()
+        };
+        let cat = |gems, tradable, untradable| BoosterCatalog {
+            games: vec![],
+            gems,
+            tradable_gems: tradable,
+            untradable_gems: untradable,
+        };
+        assert_eq!(
+            cat(500, 500, 0).choice(&game),
+            BoosterChoice::Make { preference: 2 }
+        );
+        assert_eq!(
+            cat(900, 500, 400).choice(&game),
+            BoosterChoice::Make { preference: 1 }
+        );
         assert_eq!(cat(500, 100, 400).choice(&game), BoosterChoice::UseSteam);
         assert_eq!(cat(300, 300, 0).choice(&game), BoosterChoice::NotEnoughGems);
-        let used = BoosterGame { available: false, ..game };
+        let used = BoosterGame {
+            available: false,
+            ..game
+        };
         assert_eq!(cat(900, 900, 0).choice(&used), BoosterChoice::Unavailable);
     }
 
     #[test]
     fn billing_address_is_never_printed() {
-        let b = BillingAddress { first_name: "Private".into(), ..Default::default() };
+        let b = BillingAddress {
+            first_name: "Private".into(),
+            ..Default::default()
+        };
         assert!(!format!("{b:?}").contains("Private"));
     }
 
