@@ -20,15 +20,19 @@ pub fn run(what: Power) {
         Power::Restart => ("reboot", "reboot"),
         Power::ShutDown => ("poweroff", "poweroff"),
     };
-    let ok = std::process::Command::new("systemctl")
-        .arg(sys_arg)
-        .status()
-        .is_ok_and(|s| s.success());
-    if !ok {
-        let _ = std::process::Command::new("loginctl")
-            .arg(login_arg)
-            .spawn();
-    }
+    let _ = std::thread::Builder::new()
+        .name("power-action".into())
+        .spawn(move || {
+            let ok = std::process::Command::new("systemctl")
+                .arg(sys_arg)
+                .status()
+                .is_ok_and(|s| s.success());
+            if !ok {
+                let _ = std::process::Command::new("loginctl")
+                    .arg(login_arg)
+                    .spawn();
+            }
+        });
 }
 
 #[cfg(windows)]

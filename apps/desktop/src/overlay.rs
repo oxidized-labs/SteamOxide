@@ -1315,6 +1315,14 @@ pub fn logic(app: &mut SteamApp, ctx: &egui::Context) {
         app.registry.navigate(page, arg);
     }
     poll_ingame(app, ctx);
+    if std::mem::take(&mut app.overlay.pending_exit) {
+        if app.downloading() {
+            ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
+        }
+        app.exit_with_game(ctx);
+    }
+    crate::bigpicture::over_game::update(app, ctx);
     if let Some((id, _)) = app.overlay.game {
         let dir = app
             .local
@@ -1409,10 +1417,7 @@ fn repaint_fallback(ctx: &egui::Context) {
 
 pub fn show(app: &mut SteamApp, ctx: &egui::Context, actions: &mut Vec<Action>) {
     actions.append(&mut app.overlay.pending);
-    if std::mem::take(&mut app.overlay.pending_exit) {
-        app.exit_with_game(ctx);
-    }
-    crate::bigpicture::over_game::tick(app, ctx);
+    crate::bigpicture::over_game::show_window(app, ctx);
     if app.overlay.suspended {
         return;
     }

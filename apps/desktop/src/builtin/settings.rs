@@ -1858,7 +1858,7 @@ fn hotkey_row(ui: &mut Ui, t: &Theme, label: &str, id_salt: &'static str, curren
                         if *repeat {
                             continue;
                         }
-                        let mods = *modifiers | frame_mods;
+                        let mods = *modifiers;
                         if *key == egui::Key::Escape
                             && !mods.ctrl
                             && !mods.command
@@ -2060,9 +2060,21 @@ fn overlay(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, flags: &SharedFlags) {
             });
         });
         ui.add_space(10.0);
+        let prev_ov = f.overlay_hotkey.clone();
+        let prev_sh = f.screenshot_hotkey.clone();
         hotkey_row(ui, t, t!("Overlay shortcut"), "overlay-hk", &mut f.overlay_hotkey);
         ui.add_space(6.0);
         hotkey_row(ui, t, t!("Screenshot shortcut"), "shot-hk", &mut f.screenshot_hotkey);
+        let ov_vk = crate::overlay::parse_hotkey_vk(&f.overlay_hotkey);
+        let sh_vk = crate::overlay::parse_hotkey_vk(&f.screenshot_hotkey);
+        if ov_vk.is_some() && ov_vk == sh_vk {
+            if f.overlay_hotkey != prev_ov {
+                f.overlay_hotkey = prev_ov;
+            }
+            if f.screenshot_hotkey != prev_sh {
+                f.screenshot_hotkey = prev_sh;
+            }
+        }
         ui.add_space(10.0);
         if w::button(ui, t, Some(icons::EYE), t!("Preview overlay"), w::Kind::Secondary, w::Size::Md).clicked() {
             ctx.act(Action::ToggleOverlay);

@@ -776,6 +776,10 @@ pub fn poll(app: &mut SteamApp, ctx: &egui::Context, visible: bool) -> bool {
                     if press == Press::Guide {
                         app.overlay.pad_mode = true;
                         app.overlay.toggle();
+                        if let Some(s) = &app.overlay.ingame {
+                            s.wake_now();
+                        }
+                        crate::ingame::wake(ctx, std::time::Duration::ZERO);
                         ctx.request_repaint();
                         continue;
                     }
@@ -819,6 +823,10 @@ pub fn poll(app: &mut SteamApp, ctx: &egui::Context, visible: bool) -> bool {
                             }
                             _ => {}
                         }
+                        if let Some(s) = &app.overlay.ingame {
+                            s.wake_now();
+                        }
+                        crate::ingame::wake(ctx, std::time::Duration::ZERO);
                         ctx.request_repaint();
                         continue;
                     }

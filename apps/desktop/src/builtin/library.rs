@@ -4921,13 +4921,18 @@ impl Library {
         });
         ui.add_space(8.0);
         let tex_cache_id = egui::Id::unique("lib-shots-tex-cache");
-        let mut tex_map = ui.ctx().data(|d| {
-            d.get_temp::<std::collections::HashMap<std::path::PathBuf, Option<egui::TextureHandle>>>(
-                tex_cache_id,
-            )
-            .unwrap_or_default()
+        let (cached_app, mut tex_map) = ui.ctx().data(|d| {
+            d.get_temp::<(
+                AppId,
+                std::collections::HashMap<std::path::PathBuf, Option<egui::TextureHandle>>,
+            )>(tex_cache_id)
+            .unwrap_or_else(|| (id, std::collections::HashMap::new()))
         });
         let mut changed = false;
+        if cached_app != id {
+            tex_map.clear();
+            changed = true;
+        }
         egui::ScrollArea::horizontal()
             .id_salt(("lib-shots-strip", id))
             .show(ui, |ui| {
@@ -4953,7 +4958,34 @@ impl Library {
                         let (r, resp) =
                             ui.allocate_exact_size(vec2(176.0, 99.0), egui::Sense::click());
                         if let Some(tex) = tex {
+                            let img = tex.size_vec2();
+                            let dst = r.size();
+                            let uv = if img.x > 0.0 && img.y > 0.0 {
+                                let img_ar = img.x / img.y;
+                                let dst_ar = dst.x / dst.y;
+                                if img_ar > dst_ar {
+                                    let w = (dst_ar / img_ar).clamp(0.0, 1.0);
+                                    let x0 = (1.0 - w) * 0.5;
+                                    egui::Rect::from_min_max(
+                                        egui::pos2(x0, 0.0),
+                                        egui::pos2(x0 + w, 1.0),
+                                    )
+                                } else {
+                                    let h = (img_ar / dst_ar).clamp(0.0, 1.0);
+                                    let y0 = (1.0 - h) * 0.5;
+                                    egui::Rect::from_min_max(
+                                        egui::pos2(0.0, y0),
+                                        egui::pos2(1.0, y0 + h),
+                                    )
+                                }
+                            } else {
+                                egui::Rect::from_min_max(
+                                    egui::pos2(0.0, 0.0),
+                                    egui::pos2(1.0, 1.0),
+                                )
+                            };
                             egui::Image::from_texture(&*tex)
+                                .uv(uv)
                                 .corner_radius(t.corner_small())
                                 .paint_at(ui, r);
                         } else {
@@ -4968,7 +5000,7 @@ impl Library {
             });
         if changed {
             ui.ctx()
-                .data_mut(|d| d.insert_temp(tex_cache_id, tex_map));
+                .data_mut(|d| d.insert_temp(tex_cache_id, (id, tex_map)));
         }
     }
 

@@ -62,8 +62,10 @@ impl OverGame {
             return;
         }
         let idle = self.watch.get_or_insert_with(Watch::new).idle();
-        if self.on.is_some() {
-            if !app.overlay.game_front || app.overlay.open || self.ended() == Some(true) {
+        if let Some(on) = self.on.as_ref() {
+            let conn_lost = on.inside && app.overlay.ingame.is_none();
+            if conn_lost || !app.overlay.game_front || app.overlay.open || self.ended() == Some(true)
+            {
                 self.stop();
             }
             return;
@@ -102,12 +104,31 @@ impl OverGame {
     }
 }
 
-/// Update over-game screensaver state on each main window frame.
-pub fn tick(app: &mut SteamApp, ctx: &egui::Context) {
+/// Update over-game screensaver lifecycle state (safe to run from `App::logic`).
+pub fn update(app: &mut SteamApp, ctx: &egui::Context) {
+    let was_standalone = app.bigpicture.over_game.on.as_ref().is_some_and(|on| !on.inside);
+    let was_inside = app.bigpicture.over_game.inside();
     let mut og = std::mem::take(&mut app.bigpicture.over_game);
     og.update(app);
-    let show_window = og.on.as_ref().is_some_and(|on| !on.inside);
+    let now_standalone = og.on.as_ref().is_some_and(|on| !on.inside);
+    let now_inside = og.inside();
     app.bigpicture.over_game = og;
+    if was_standalone != now_standalone || now_standalone {
+        ctx.request_repaint_of(egui::ViewportId::ROOT);
+    }
+    if was_inside != now_inside || now_inside {
+        crate::ingame::wake(ctx, Duration::ZERO);
+    }
+}
+
+/// Show the standalone screensaver viewport when active and not drawn inside the game.
+pub fn show_window(app: &mut SteamApp, ctx: &egui::Context) {
+    let show_window = app
+        .bigpicture
+        .over_game
+        .on
+        .as_ref()
+        .is_some_and(|on| !on.inside);
     if show_window {
         let vp = egui::ViewportId::from_hash_of("steamoxide-over-game-saver");
         let builder = egui::ViewportBuilder::default()

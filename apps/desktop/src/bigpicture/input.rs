@@ -298,6 +298,7 @@ impl HeldDirections {
                 }
                 return None;
             }
+            #[cfg(not(target_os = "linux"))]
             if bit == BTN_RB {
                 if pressed {
                     self.guide_chorded = true;
@@ -305,6 +306,7 @@ impl HeldDirections {
                 }
                 return None;
             }
+            #[cfg(not(target_os = "linux"))]
             if bit == BTN_START {
                 if pressed {
                     self.guide_chorded = true;

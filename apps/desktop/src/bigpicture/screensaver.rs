@@ -444,7 +444,10 @@ fn draw(
             ))
         });
         if let Some(tex) = entry {
-            egui::Image::from_texture(&*tex).paint_at(&c, screen);
+            let uv = cover_uv(tex.size_vec2(), screen.size());
+            egui::Image::from_texture(&*tex)
+                .uv(uv)
+                .paint_at(&c, screen);
             true
         } else {
             false
@@ -477,6 +480,23 @@ fn draw(
         );
     }
     true
+}
+
+fn cover_uv(img: Vec2, dst: Vec2) -> Rect {
+    if img.x <= 0.0 || img.y <= 0.0 || dst.x <= 0.0 || dst.y <= 0.0 {
+        return Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+    }
+    let img_ar = img.x / img.y;
+    let dst_ar = dst.x / dst.y;
+    if img_ar > dst_ar {
+        let w = (dst_ar / img_ar).clamp(0.0, 1.0);
+        let x0 = (1.0 - w) * 0.5;
+        Rect::from_min_max(pos2(x0, 0.0), pos2(x0 + w, 1.0))
+    } else {
+        let h = (img_ar / dst_ar).clamp(0.0, 1.0);
+        let y0 = (1.0 - h) * 0.5;
+        Rect::from_min_max(pos2(0.0, y0), pos2(1.0, y0 + h))
+    }
 }
 
 fn bounce(distance: f64, room: f64) -> (f64, u64) {

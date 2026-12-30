@@ -215,7 +215,7 @@ impl Session {
         }
     }
 
-    fn wake_now(&self) {
+    pub(crate) fn wake_now(&self) {
         *self.wake_at.lock().unwrap() = Some(Instant::now());
     }
 
