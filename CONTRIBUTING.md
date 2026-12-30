@@ -12,7 +12,9 @@ Thanks for helping! A few things keep the project easy to work on.
   - `fix: friends list no longer jumps when someone comes online`
   - `perf:`, `ui:`, `i18n:` (translations), `docs:`, `chore:`, `ci:`, `refactor:`, `test:`
   - Add `!` for breaking changes: `feat!: …`
-- Use **Create a merge commit** for PRs into `main`. Never squash or rebase-merge.
+- Use **Squash and merge** for PRs into `main` (PR title, blank body) so
+  Release Please records one clean changelog entry per PR without duplicates.
+  Never create a merge commit or rebase-merge.
 - The required **PR checks** job validates the title and installer, builds the
   Linux runtime and runs selected crate tests. New commits cancel older runs.
   CI also runs on main when build inputs change to refresh the dependency cache.
@@ -34,7 +36,7 @@ version. **Merging the bot's release PR into main starts publication.**
    Approving it, closing it without merging or merging ordinary PRs cannot
    trigger publication.
 3. Follow [Release](https://github.com/oxidized-labs/SteamOxide/actions/workflows/release.yml).
-   After successful builds, the workflow tags the merge commit and publishes
+   After successful builds, the workflow tags the release commit and publishes
    the packages. Verify the files and checksums on
    [Releases](https://github.com/oxidized-labs/SteamOxide/releases).
 
