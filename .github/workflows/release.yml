@@ -480,7 +480,7 @@ jobs:
           VERSION: ${{ needs.version.outputs.version }}
         run: |
           # Manual retries can publish a later commit than the release PR.
-          pr=$(gh pr list --state merged --base main --author app/github-actions \
+          pr=$(gh pr list --state merged --base main --author app/steamoxide-release-bot \
             --head release-please--branches--main--components--SteamOxide \
             --label 'autorelease: pending' --json number,title,isCrossRepository |
             jq -r --arg title "chore(main): release $VERSION" \
