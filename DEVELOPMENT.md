@@ -23,12 +23,15 @@ Ubuntu / Debian (matching [.github/workflows/ci.yml](.github/workflows/ci.yml)):
 sudo apt-get update
 sudo apt-get install -y --no-install-recommends \
   cmake ninja-build pkg-config libssl-dev libgtk-3-dev libxdo-dev \
-  libayatana-appindicator3-dev libxkbcommon-dev libwayland-dev libudev-dev
+  libayatana-appindicator3-dev libxkbcommon-dev libwayland-dev libudev-dev \
+  libpulse-dev
 ```
+
+`cmake` is required to build `opusic-sys` (the bundled Opus codec for voice chat), and `libpulse-dev` provides the PulseAudio / PipeWire (`pipewire-pulse`) client library for Linux voice audio.
 
 Arch / CachyOS equivalent packages: `base-devel`, `cmake`, `ninja`, `pkgconf`,
 `openssl`, `gtk3`, `xdotool`, `libayatana-appindicator`, `libxkbcommon`,
-`wayland`, `systemd-libs`.
+`wayland`, `systemd-libs`, `libpulse`.
 
 ### Optional: MinGW for Proton `steamclient` DLLs
 

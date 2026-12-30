@@ -180,6 +180,7 @@ impl Extension for Settings {
             Some("plugins") => self.section = Section::Plugins,
             Some("family") => self.section = Section::Family,
             Some("security") => self.section = Section::Security,
+            Some("voice") => self.section = Section::Friends,
             Some(a) if a == "controller" || a.starts_with("controller:") => {
                 self.section = Section::Controller;
                 self.controller.open_arg(a);
@@ -693,6 +694,7 @@ fn friends_chat(ui: &mut Ui, t: &Theme, ctx: &mut Ctx) {
     if let Some((page, arg)) = nav {
         ctx.navigate(page, arg);
     }
+    super::friends_voice::settings(ui, t, ctx);
 }
 
 fn security(

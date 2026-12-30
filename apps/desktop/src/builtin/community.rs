@@ -160,10 +160,12 @@ impl Extension for Community {
                     Some(ChatTarget::Friend(id)) => Some(id),
                     _ => None,
                 };
+                let dock = super::friends_voice::dock_height(ctx.state);
                 if adwaita {
                     egui::ScrollArea::vertical()
                         .id_salt("community-unified-scroll")
                         .auto_shrink([false, false])
+                        .max_height((ui.available_height() - dock).max(40.0))
                         .show(ui, |ui| {
                             if let Some(gid) = group_chat::group_list_inline(
                                 ui,
@@ -211,9 +213,45 @@ impl Extension for Community {
                         &t,
                         &format!("{} · {}", t!("Friends"), ctx.state.friend_count()),
                     );
-                    if let Some(id) = friend_list(ui, &t, ctx.state, &self.filter, sel_friend) {
+                    if dock > 0.0 {
+                        let full = ui.max_rect();
+                        let list_rect = egui::Rect::from_min_max(
+                            ui.cursor().min,
+                            egui::pos2(
+                                full.right(),
+                                (full.bottom() - dock).max(ui.cursor().min.y + 40.0),
+                            ),
+                        );
+                        let mut list_ui = ui.new_child(
+                            egui::UiBuilder::new()
+                                .max_rect(list_rect)
+                                .layout(Layout::top_down(Align::Min)),
+                        );
+                        if let Some(id) =
+                            friend_list(&mut list_ui, &t, ctx.state, &self.filter, sel_friend)
+                        {
+                            self.selected = Some(ChatTarget::Friend(id));
+                        }
+                    } else if let Some(id) =
+                        friend_list(ui, &t, ctx.state, &self.filter, sel_friend)
+                    {
                         self.selected = Some(ChatTarget::Friend(id));
                     }
+                }
+                if dock > 0.0 {
+                    let full = ui.max_rect();
+                    let rect = egui::Rect::from_min_max(
+                        egui::pos2(full.left(), full.bottom() - dock),
+                        full.max,
+                    );
+                    super::friends_voice::voice_dock(
+                        ui,
+                        &t,
+                        ctx.state,
+                        &sender,
+                        &mut actions,
+                        rect,
+                    );
                 }
             });
         if adwaita {
@@ -381,6 +419,7 @@ impl Community {
                             ui.ctx().copy_text(id.to_string());
                             ctx.toast(t!("SteamID copied"));
                         }
+                        super::friends_voice::call_button(ui, t, ctx.state, &client_of(ctx), id);
                     });
                 });
             });

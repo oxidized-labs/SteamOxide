@@ -2738,7 +2738,34 @@ pub(crate) fn friends_drawer(
     w::search(ui, t, &mut app.friend_filter, t!("Search friends"), width);
     ui.add_space(10.0);
     crate::offline_ui::friends_notice(app, ui, t);
-    friend_list(app, ui, t, actions, &list, None);
+    let dock = crate::builtin::friends_voice::dock_height(&app.state);
+    if dock > 0.0 {
+        let full = ui.max_rect();
+        let list_rect = Rect::from_min_max(
+            ui.cursor().min,
+            egui::pos2(
+                full.right(),
+                (full.bottom() - dock).max(ui.cursor().min.y + 40.0),
+            ),
+        );
+        let mut list_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(list_rect)
+                .layout(Layout::top_down(Align::Min)),
+        );
+        friend_list(app, &mut list_ui, t, actions, &list, None);
+        let dock_rect = Rect::from_min_max(egui::pos2(full.left(), full.bottom() - dock), full.max);
+        crate::builtin::friends_voice::voice_dock(
+            ui,
+            t,
+            &app.state,
+            &app.client,
+            actions,
+            dock_rect,
+        );
+    } else {
+        friend_list(app, ui, t, actions, &list, None);
+    }
 }
 
 /// Grouped friend list, shared by the drawer and the Community page.

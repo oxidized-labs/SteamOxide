@@ -577,6 +577,7 @@ pub fn group_view(
     channel_bar(
         ui,
         t,
+        state,
         &g,
         active_chat_id,
         perms.can_create_rename_delete_channel,
@@ -638,6 +639,7 @@ pub fn group_view(
 fn channel_bar(
     ui: &mut Ui,
     t: &Theme,
+    state: &State,
     g: &ChatGroup,
     active_chat_id: ChatRoomId,
     can_manage: bool,
@@ -706,21 +708,49 @@ fn channel_bar(
                         }
                     } else {
                         let n = ch.members_in_voice.len();
+                        let target = model::voice::CallTarget::Room {
+                            group: g.id,
+                            room: ch.id,
+                        };
+                        let here = state
+                            .voice
+                            .call
+                            .as_ref()
+                            .is_some_and(|c| c.target == target);
                         let label = format!("{} {ch_name}", icons::SPEAKER_HIGH);
                         let resp = w::tinted_chip_badge(
                             ui,
                             t,
                             &label,
-                            (n > 0).then_some(t.online),
+                            (here || n > 0).then_some(t.online),
                             (n > 0).then_some((n, false)),
-                            false,
+                            here,
                         );
-                        let tip = if n > 0 {
-                            t!("{n} in voice channel · Voice chat coming next", n = n)
+                        let who: Vec<String> = ch
+                            .members_in_voice
+                            .iter()
+                            .map(|a| state.persona(account_to_steam_id(*a)).display_name())
+                            .filter(|name| !name.is_empty())
+                            .collect();
+                        let tip = if who.is_empty() {
+                            if here {
+                                t!("Leave voice").to_string()
+                            } else {
+                                t!("Join voice").to_string()
+                            }
                         } else {
-                            t!("Voice channel · Voice chat coming next").to_string()
+                            t!("In voice: {names}", names = who.join(", "))
                         };
-                        resp.on_hover_text(tip);
+                        if resp.on_hover_text(tip).clicked() {
+                            client.send(Command::Voice(if here {
+                                model::voice::VoiceOp::Leave
+                            } else {
+                                model::voice::VoiceOp::JoinRoom {
+                                    group: g.id,
+                                    room: ch.id,
+                                }
+                            }));
+                        }
                     }
                 }
                 if can_manage

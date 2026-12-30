@@ -141,7 +141,7 @@ fn arch() -> Result {
 fn check_arch_metadata(meta: &serde_json::Value) -> Result<Vec<String>> {
     const LAYER1: &[&str] = &["model", "vdf", "proto", "i18n"];
     const LAYER2: &[&str] = &[
-        "net", "auth", "depot", "local", "store", "plugins", "client",
+        "net", "auth", "depot", "local", "store", "plugins", "voice", "client",
     ];
     const LAYER3: &[&str] = &["ui", "themes", "video", "extensions"];
     const LAYER4: &[&str] = &[
@@ -527,6 +527,7 @@ mod tests {
             "local",
             "store",
             "plugins",
+            "voice",
             "client",
             "ui",
             "themes",

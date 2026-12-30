@@ -1263,6 +1263,31 @@ fn format_demo_location(country: &str, state: &str, city: &str) -> String {
         .join(", ")
 }
 
+/// `--voice=call|room|ring` (with `--demo`): open on a made-up call for previews.
+pub fn voice_preview(client: &client::Client) -> Vec<Event> {
+    use model::voice::VoiceOp;
+    const BASE: u64 = 76561197960265728;
+    let (me, ferris) = (BASE + 1, BASE + 100);
+    client::voice::demo_people(me, vec![ferris, ferris + 1, ferris + 2]);
+    match std::env::args()
+        .find_map(|a| a.strip_prefix("--voice=").map(String::from))
+        .as_deref()
+    {
+        Some("call") => client.send(client::Command::Voice(VoiceOp::CallFriend(ferris))),
+        Some("room") => {
+            client.send(client::Command::Voice(VoiceOp::JoinRoom {
+                group: 900_001,
+                room: 3,
+            }));
+        }
+        Some("ring") => {
+            return vec![Event::Voice(client::voice::demo_incoming(ferris))];
+        }
+        _ => {}
+    }
+    Vec::new()
+}
+
 /// Start an offline interactive `--demo` session that seeds demo state and
 /// handles profile-edit commands in memory without touching Steam.
 pub fn spawn(
@@ -1311,6 +1336,9 @@ pub fn spawn(
                 }
                 Command::GroupAdmin { group_id, op } => {
                     client::chat_admin::offline(group_id, op, me, &sink);
+                }
+                Command::Voice(op) => {
+                    client::voice::offline(op, &sink);
                 }
                 Command::LoadUserWishlist { steam_id } => {
                     let items = if steam_id == 76561197960265728 + 100 {

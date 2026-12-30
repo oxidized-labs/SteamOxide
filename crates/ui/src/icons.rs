@@ -108,7 +108,12 @@ pub const RESTORE: &str = "\u{E1CC}";
 pub const WINDOW_RESTORE: &str = "\u{E1CE}";
 pub const USER_SWITCH: &str = "\u{E756}";
 pub const QUESTION: &str = "\u{E3E8}";
+pub const MICROPHONE: &str = "\u{E326}";
+pub const MICROPHONE_SLASH: &str = "\u{E328}";
+pub const PHONE: &str = "\u{E3B8}";
+pub const PHONE_DISCONNECT: &str = "\u{E3BC}";
 pub const SPEAKER_HIGH: &str = "\u{E44A}";
+pub const SPEAKER_SLASH: &str = "\u{E45A}";
 pub const SPEAKER_X: &str = "\u{E45C}";
 pub const SIDEBAR: &str = "\u{EC24}";
 
