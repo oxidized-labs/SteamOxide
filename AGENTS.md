@@ -155,8 +155,9 @@ and saved state. Update consumers, fixtures and tests together.
    `feat(library): add a filter for installed games`. See [CONTRIBUTING.md](CONTRIBUTING.md)
    for accepted types and breaking changes.
 3. Submit all changes to `main` through a PR with an English Conventional
-   Commit title. Use **Create a merge commit** to preserve individual commits.
-   Never squash or rebase-merge a PR.
+   Commit title. Use **Squash and merge** (PR title, blank body) so each PR
+   lands as one Conventional Commit and keeps Release Please changelogs free
+   of duplicates. Never create a merge commit or rebase-merge a PR.
 4. Include affected tests and docs in the same PR. Report checks run, failures,
    unverified platforms and remaining risks. Resolve relevant failures before merge.
 5. Leave changelog updates to Release Please. Push tags and publish releases
