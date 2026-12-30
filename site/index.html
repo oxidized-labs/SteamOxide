@@ -170,7 +170,7 @@ p .link { display: inline; min-height: 0; }
 .topbar { position: sticky; top: env(safe-area-inset-top, 0px); z-index: 50; background: var(--chrome); border-bottom: 1px solid var(--border); }
 .topbar .wrap { display: flex; align-items: center; gap: var(--s-2); height: var(--s-16); }
 .brand { display: inline-flex; align-items: center; gap: var(--s-2); min-height: var(--tap); padding-right: var(--s-3); font: 700 var(--t-md)/1 var(--font); }
-.brand svg { width: var(--s-6); height: var(--s-6); }
+.brand img { width: var(--s-6); height: var(--s-6); }
 .brand .caret { font-size: var(--t-xs); color: var(--text-dim); }
 .tabs { display: none; gap: var(--s-1); }
 .topbar .spacer { flex: 1; }
@@ -215,12 +215,12 @@ main { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s-16); p
 .news { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s-4); }
 .news a { display: grid; gap: var(--s-2); align-content: start; border-radius: var(--radius); padding-bottom: var(--s-2); }
 .news .when { font: 700 var(--t-xs)/1 var(--font); color: var(--text-dim); }
-.news img { width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: var(--radius-sm); transition: filter .15s; }
-.news a:hover img { filter: brightness(1.12); }
+.news a > img { width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: var(--radius-sm); transition: filter .15s; }
+.news a:hover > img { filter: brightness(1.12); }
 .news a:hover h3 { color: var(--active); }
 .news h3 { font-size: var(--t-md); line-height: 1.35; transition: color .12s; }
 .news .src { display: flex; align-items: center; gap: var(--s-2); font: 700 var(--t-xs)/1 var(--font); color: var(--text-dim); }
-.news .src svg { width: var(--s-4); height: var(--s-4); }
+.news .src img { width: var(--s-4); height: var(--s-4); }
 @media (min-width: 640px) { .news { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 
 /* ---------- screens ---------- */
@@ -351,22 +351,9 @@ footer { background: var(--chrome); border-top: 1px solid var(--border); }
 <body>
 <a class="skip" href="#main">Skip to content</a>
 
-<svg width="0" height="0" style="position:absolute" aria-hidden="true">
-  <defs>
-    <linearGradient id="logo-fade" gradientUnits="userSpaceOnUse" x1="0" y1="50" x2="0" y2="8">
-      <stop offset="0" stop-color="#DFE3E6" stop-opacity=".85"/>
-      <stop offset="1" stop-color="#DFE3E6" stop-opacity="0"/>
-    </linearGradient>
-    <symbol id="logo" viewBox="0 0 64 64">
-      <path d="M6 46 C18 54 30 50 40 40 C46 34 52 30 58 30 L54 8 C49 9 45 12 40 17 C31 26 21 30 11 25 Z" fill="url(#logo-fade)"/>
-      <path d="M6 46 C18 54 30 50 40 40 C46 34 52 30 58 30" fill="none" stroke="#DFE3E6" stroke-width="5" stroke-linecap="round"/>
-    </symbol>
-  </defs>
-</svg>
-
 <header class="topbar">
   <div class="wrap">
-    <a class="brand" href="#main" aria-label="SteamOxide, back to top"><svg aria-hidden="true"><use href="#logo"/></svg>SteamOxide<i class="i caret" aria-hidden="true">&#xE136;</i></a>
+    <a class="brand" href="#main" aria-label="SteamOxide, back to top"><img src="assets/img/favicon.svg" width="24" height="24" alt="" aria-hidden="true">SteamOxide<i class="i caret" aria-hidden="true">&#xE136;</i></a>
     <nav class="tabs" aria-label="Sections">
       <a class="pill" href="#main"><i class="i" aria-hidden="true">&#xE2C2;</i>Home</a>
       <a class="pill" href="#screens"><i class="i" aria-hidden="true">&#xE2CA;</i>Screens</a>
@@ -412,19 +399,19 @@ footer { background: var(--chrome); border-top: 1px solid var(--border); }
         <span class="when">16 Nov 2026</span>
         <img src="assets/img/news-trailers.webp" width="640" height="360" loading="lazy" alt="">
         <h3>Store trailers play on Linux, with sound, and each game can pick its own Proton</h3>
-        <span class="src"><svg aria-hidden="true"><use href="#logo"/></svg>SteamOxide 0.7.2</span>
+        <span class="src"><img src="assets/img/favicon.svg" width="16" height="16" alt="" aria-hidden="true">SteamOxide 0.7.2</span>
       </a>
       <a href="https://github.com/oxidized-labs/SteamOxide/releases/tag/v0.7.1">
         <span class="when">16 Nov 2026</span>
         <img src="assets/img/news-shaders.webp" width="640" height="360" loading="lazy" alt="">
         <h3>Games use Steam's shader cache, and shaders compile before a game starts</h3>
-        <span class="src"><svg aria-hidden="true"><use href="#logo"/></svg>SteamOxide 0.7.1</span>
+        <span class="src"><img src="assets/img/favicon.svg" width="16" height="16" alt="" aria-hidden="true">SteamOxide 0.7.1</span>
       </a>
       <a href="https://github.com/oxidized-labs/SteamOxide/releases/tag/v0.7.0">
         <span class="when">16 Nov 2026</span>
         <img src="assets/img/news-arch.webp" width="640" height="360" loading="lazy" alt="">
         <h3>An Arch Linux package, and anti-cheat games on the windowless Steam host</h3>
-        <span class="src"><svg aria-hidden="true"><use href="#logo"/></svg>SteamOxide 0.7.0</span>
+        <span class="src"><img src="assets/img/favicon.svg" width="16" height="16" alt="" aria-hidden="true">SteamOxide 0.7.0</span>
       </a>
     </div>
   </section>

@@ -94,7 +94,7 @@ code { font-family: var(--mono); font-size: .88em; background: var(--raised); pa
 .topbar { position: sticky; top: 0; z-index: 50; background: var(--chrome); border-bottom: 1px solid var(--border); }
 .topbar .wrap { display: flex; align-items: center; gap: var(--s-2); height: var(--s-16); }
 .brand { display: inline-flex; align-items: center; gap: var(--s-2); min-height: var(--tap); padding-right: var(--s-3); font: 700 var(--t-md)/1 var(--font); }
-.brand svg { width: var(--s-6); height: var(--s-6); }
+.brand img { width: var(--s-6); height: var(--s-6); }
 .tabs { display: none; gap: var(--s-1); }
 .topbar .spacer { flex: 1; }
 .topbar .btn { min-height: var(--control); padding: 0 var(--s-4); font-size: var(--t-sm); }
