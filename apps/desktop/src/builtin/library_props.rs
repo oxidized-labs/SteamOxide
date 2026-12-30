@@ -2063,16 +2063,6 @@ impl Library {
                 order_dirty = true;
             }
         }
-        if !removed.is_empty() {
-            ws_order.retain(|id| !removed.contains(id));
-            ws_disabled.retain(|id| !removed.contains(id));
-            order_dirty = true;
-        }
-        if order_dirty {
-            let gs = self.games.entry(app).or_default();
-            gs.workshop_order = ws_order;
-            gs.workshop_disabled = ws_disabled;
-        }
         if shown.is_empty() {
             ui.label(w::text(
                 t!("No items match your search."),
@@ -2114,6 +2104,16 @@ impl Library {
             if go || cancel {
                 props.ws_confirm = false;
             }
+        }
+        if !removed.is_empty() {
+            ws_order.retain(|id| !removed.contains(id));
+            ws_disabled.retain(|id| !removed.contains(id));
+            order_dirty = true;
+        }
+        if order_dirty {
+            let gs = self.games.entry(app).or_default();
+            gs.workshop_order = ws_order;
+            gs.workshop_disabled = ws_disabled;
         }
         match removed.len() {
             0 => {}

@@ -3082,3 +3082,9 @@
 "{n} followers" = "Подписчиков: {n}"
 "{n} of the titles so far are hidden because of your preferences." = "Скрыто из-за ваших настроек: {n} из уже загруженных."
 "{n} results match your search." = "Результатов по вашему запросу: {n}."
+
+"Relevance" = "По релевантности"
+"Lowest price" = "Сначала дешёвые"
+"Highest price" = "Сначала дорогие"
+"User Reviews" = "По отзывам"
+"See price in cart" = "Цена в корзине"

@@ -2957,3 +2957,9 @@
 "{n} followers" = "Abonnés : {n}"
 "{n} of the titles so far are hidden because of your preferences." = "{n} des titres jusqu'ici sont masqués à cause de vos préférences."
 "{n} results match your search." = "{n} résultats correspondent à votre recherche."
+
+"Relevance" = "Pertinence"
+"Lowest price" = "Prix croissant"
+"Highest price" = "Prix décroissant"
+"User Reviews" = "Évaluations des utilisateurs"
+"See price in cart" = "Voir le prix dans le panier"

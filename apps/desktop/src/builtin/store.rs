@@ -438,6 +438,7 @@ impl Store {
             self.query = None;
             self.tv_search = None;
             self.tags = None;
+            self.recs = None;
             self.curators.clear();
             self.offers.clear();
             self.products.clear();

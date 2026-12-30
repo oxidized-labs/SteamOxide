@@ -95,6 +95,12 @@ impl Extension for Community {
             Event::ChatGroupRemoved(gid) if self.selected == Some(ChatTarget::Group(*gid)) => {
                 self.selected = None;
             }
+            Event::Hub(client::hub::Response::GroupChanged {
+                group,
+                result: Err(_),
+            }) => {
+                crate::builtin::hub::invite_failed(*group);
+            }
             _ => {}
         }
     }

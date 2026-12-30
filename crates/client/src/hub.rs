@@ -643,6 +643,9 @@ impl Cache {
             Response::TopicCreated { key, result } => {
                 let n = self.topic_created.get(key).map_or(0, |(n, _)| *n) + 1;
                 self.topic_created.insert(key.clone(), (n, result.clone()));
+                if result.is_ok() {
+                    self.topics.clear();
+                }
             }
             Response::GroupChanged { group, result } => {
                 let n = self.group_changed.get(group).map_or(0, |(n, _)| *n) + 1;

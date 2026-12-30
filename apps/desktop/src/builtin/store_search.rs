@@ -27,6 +27,7 @@ pub(super) struct Products {
     filters: Option<Shared<Filters>>,
     pages: Vec<Shared<Results>>,
     cache: HashMap<String, Vec<Shared<Results>>>,
+    expanded_groups: HashSet<String>,
     hide_ignored: bool,
     hide_owned: bool,
     hide_wishlisted: bool,
@@ -135,22 +136,23 @@ impl Store {
                 return;
             }
             ui.label(w::text(t!("Sort by"), 13.0, t.text_dim));
-            let current_sort = SORTS
-                .iter()
-                .find(|(k, _)| *k == self.products.search.sort.as_str())
-                .map(|(_, label)| *label)
-                .unwrap_or("Relevance");
+            let sort_label = |code: &str| match code {
+                "Released_DESC" => t!("Release date"),
+                "Name_ASC" => t!("Name"),
+                "Price_ASC" => t!("Lowest price"),
+                "Price_DESC" => t!("Highest price"),
+                "Reviews_DESC" => t!("User Reviews"),
+                _ => t!("Relevance"),
+            };
+            let current_sort = sort_label(self.products.search.sort.as_str());
             let mut sort_changed = false;
             egui::ComboBox::from_id_salt("store-products-sort")
-                .selected_text(i18n::tr_dyn(current_sort))
+                .selected_text(current_sort)
                 .width(160.0)
                 .show_ui(ui, |ui| {
-                    for (code, label) in SORTS {
+                    for (code, _) in SORTS {
                         if ui
-                            .selectable_label(
-                                self.products.search.sort == code,
-                                i18n::tr_dyn(label),
-                            )
+                            .selectable_label(self.products.search.sort == code, sort_label(code))
                             .clicked()
                         {
                             self.products.search.sort = code.to_string();
@@ -165,7 +167,7 @@ impl Store {
         });
         ui.add_space(12.0);
 
-        let filters = self.ensure_products_filters().and_then(Result::ok);
+        let filters = self.ensure_products_filters();
         let loaded = self.products.pages.len().max(1);
         let mut results = Vec::new();
         let mut total = 0u64;
@@ -186,15 +188,17 @@ impl Store {
         let visible: Vec<&Found> = results
             .iter()
             .filter(|p| {
-                let hide = match p.product {
-                    Product::App(id) => {
-                        (self.products.hide_owned && self.owned.contains(&id))
-                            || (self.products.hide_ignored
-                                && ctx.state.ignored_apps.contains(&id))
-                            || (self.products.hide_wishlisted && wishlisted.contains(&id))
-                    }
-                    _ => false,
-                };
+                let hidden_content = p.descriptors.iter().any(|d| self.hidden.contains(d));
+                let hide = hidden_content
+                    || match p.product {
+                        Product::App(id) => {
+                            (self.products.hide_owned && self.owned.contains(&id))
+                                || (self.products.hide_ignored
+                                    && ctx.state.ignored_apps.contains(&id))
+                                || (self.products.hide_wishlisted && wishlisted.contains(&id))
+                        }
+                        _ => false,
+                    };
                 if hide {
                     left_out += 1;
                 }
@@ -281,51 +285,93 @@ impl Store {
                     w::check(ui, t, &mut self.products.hide_ignored, t!("Ignored"));
                     w::check(ui, t, &mut self.products.hide_wishlisted, t!("Wishlisted"));
                 });
-                if let Some(filters) = &filters {
-                    if !filters.prices.is_empty() {
+                match &filters {
+                    Some(Err(e)) => {
                         ui.add_space(8.0);
                         w::card(t).show(ui, |ui| {
                             ui.set_width(ui.available_width());
-                            ui.label(w::text_semibold(t!("PRICE"), 13.5, t.text));
-                            ui.add_space(4.0);
-                            if w::radio(
+                            ui.label(w::text(e, 12.5, t.danger));
+                            if w::button(
                                 ui,
                                 t,
-                                self.products.search.max_price.is_empty(),
-                                t!("Any price"),
+                                Some(icons::REFRESH),
+                                t!("Retry"),
+                                w::Kind::Secondary,
+                                w::Size::Sm,
                             )
                             .clicked()
                             {
-                                new_max_price = Some(String::new());
+                                self.products.filters = None;
                             }
-                            for (val, label) in &filters.prices {
+                        });
+                    }
+                    Some(Ok(filters)) => {
+                        if !filters.prices.is_empty() {
+                            ui.add_space(8.0);
+                            w::card(t).show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.label(w::text_semibold(t!("PRICE"), 13.5, t.text));
+                                ui.add_space(4.0);
                                 if w::radio(
                                     ui,
                                     t,
-                                    self.products.search.max_price == *val,
-                                    label,
+                                    self.products.search.max_price.is_empty(),
+                                    t!("Any price"),
                                 )
                                 .clicked()
                                 {
-                                    new_max_price = Some(val.clone());
+                                    new_max_price = Some(String::new());
                                 }
-                            }
-                        });
-                    }
-                    for g in &filters.groups {
-                        ui.add_space(8.0);
-                        w::card(t).show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.label(w::text_semibold(&g.title, 13.5, t.text));
-                            ui.add_space(4.0);
-                            for ch in g.choices.iter().take(12) {
-                                let mut on = self.products.search.has(&ch.param, &ch.value);
-                                if w::check(ui, t, &mut on, &ch.label).changed() {
-                                    toggle_pick = Some((ch.param.clone(), ch.value.clone()));
+                                for (val, label) in &filters.prices {
+                                    if w::radio(
+                                        ui,
+                                        t,
+                                        self.products.search.max_price == *val,
+                                        label,
+                                    )
+                                    .clicked()
+                                    {
+                                        new_max_price = Some(val.clone());
+                                    }
                                 }
-                            }
-                        });
+                            });
+                        }
+                        for g in &filters.groups {
+                            ui.add_space(8.0);
+                            let expanded = self.products.expanded_groups.contains(&g.id);
+                            w::card(t).show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.label(w::text_semibold(&g.title, 13.5, t.text));
+                                ui.add_space(4.0);
+                                for (i, ch) in g.choices.iter().enumerate() {
+                                    let mut on = self.products.search.has(&ch.param, &ch.value);
+                                    if !expanded && i >= 12 && !on {
+                                        continue;
+                                    }
+                                    if w::check(ui, t, &mut on, &ch.label).changed() {
+                                        toggle_pick = Some((ch.param.clone(), ch.value.clone()));
+                                    }
+                                }
+                                if g.choices.len() > 12 {
+                                    let label = if expanded {
+                                        t!("Show less")
+                                    } else {
+                                        t!("Show all")
+                                    };
+                                    if w::button(ui, t, None, label, w::Kind::Ghost, w::Size::Sm)
+                                        .clicked()
+                                    {
+                                        if expanded {
+                                            self.products.expanded_groups.remove(&g.id);
+                                        } else {
+                                            self.products.expanded_groups.insert(g.id.clone());
+                                        }
+                                    }
+                                }
+                            });
+                        }
                     }
+                    None => {}
                 }
             });
         });

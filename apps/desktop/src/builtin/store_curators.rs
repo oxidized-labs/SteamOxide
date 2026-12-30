@@ -72,6 +72,7 @@ impl Store {
                                 u.followed.retain(|c| c != clan);
                             }
                         }
+                        ctx.send(Command::LoadStoreUser);
                         ctx.toast(if *follow {
                             t!("Following curator")
                         } else {
@@ -147,6 +148,31 @@ impl Store {
             .user()
             .map(|u| u.followed.clone())
             .unwrap_or_default();
+        if !self.curators.user_requested
+            && let Some(Err(e)) = self.curators.user.as_ref().map(|r| r.as_ref().map_err(Clone::clone))
+        {
+            let mut retry_user = false;
+            ui.horizontal(|ui| {
+                ui.label(w::text(e, 12.5, t.danger));
+                if w::button(
+                    ui,
+                    t,
+                    Some(icons::REFRESH),
+                    t!("Retry"),
+                    w::Kind::Ghost,
+                    w::Size::Sm,
+                )
+                .clicked()
+                {
+                    retry_user = true;
+                }
+            });
+            if retry_user {
+                self.curators.user = None;
+                self.ensure_store_user(ctx);
+            }
+            ui.add_space(8.0);
+        }
         if !followed.is_empty() {
             ui.label(w::text_bold(
                 format!("{}  ·  {}", t!("Following"), followed.len()),
@@ -341,6 +367,18 @@ impl Store {
         }
         if let Some(e) = has_error {
             ui.label(w::text(e, 13.0, t.danger));
+            if w::button(
+                ui,
+                t,
+                Some(icons::REFRESH),
+                t!("Retry"),
+                w::Kind::Secondary,
+                w::Size::Sm,
+            )
+            .clicked()
+            {
+                self.curators.picks.remove(&id);
+            }
         } else if any_loading {
             w::loading(ui, t, &t!("Loading…"));
         } else if (loaded as u64) * (PAGE as u64) < total

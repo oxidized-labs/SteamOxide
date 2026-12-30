@@ -42,15 +42,20 @@ impl Store {
         snapshot(self.offers.pages.get(&(kind, id))?)
     }
 
-    fn part_owned(&self, p: &OfferPart) -> bool {
+    fn part_owned(&self, ctx: &Ctx, p: &OfferPart) -> bool {
         let user = self.curators.user();
         if p.package_id != 0 && user.is_some_and(|u| u.owned_packages.contains(&p.package_id)) {
             return true;
         }
+        // Use account ownership rather than local installs, which can come from another account.
         !p.apps.is_empty()
-            && p.apps
-                .iter()
-                .all(|a| self.owned.contains(a) || user.is_some_and(|u| u.owned_apps.contains(a)))
+            && p.apps.iter().all(|a| {
+                ctx.state
+                    .apps
+                    .as_ref()
+                    .is_some_and(|apps| apps.contains_key(a))
+                    || user.is_some_and(|u| u.owned_apps.contains(a))
+            })
     }
 
     fn offer_links(&mut self, app: AppId) -> Option<Result<Vec<OfferLink>, String>> {
@@ -126,9 +131,9 @@ impl Store {
             }
             Some(Ok(o)) => o,
         };
-        let owned_flags: Vec<bool> = offer.parts.iter().map(|p| self.part_owned(p)).collect();
+        let owned_flags: Vec<bool> = offer.parts.iter().map(|p| self.part_owned(ctx, p)).collect();
         let owned_n = owned_flags.iter().filter(|b| **b).count();
-        let your_price = offer.your_price(|p| self.part_owned(p));
+        let your_price = offer.your_price(|p| self.part_owned(ctx, p));
         let kind_label = match kind {
             OfferKind::Bundle => t!("Bundle"),
             OfferKind::Package => t!("Package"),
@@ -205,11 +210,11 @@ impl Store {
                                         });
                                     }
                                 }
-                                ctx.toast(t!("Added to cart"));
                             }
                         }
                         let price_text = match &your_price {
                             YourPrice::Complete { text, .. } => text.as_str(),
+                            YourPrice::InCart { .. } => t!("See price in cart"),
                             _ => offer.price.as_str(),
                         };
                         if !price_text.is_empty() {

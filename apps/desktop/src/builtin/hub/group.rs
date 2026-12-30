@@ -253,8 +253,7 @@ pub fn answer_invite(id: SteamId, accept: bool) -> Option<Command> {
 }
 
 /// Restores an invite if Steam rejected the answer.
-#[allow(dead_code)]
-pub(super) fn invite_failed(id: SteamId) {
+pub(crate) fn invite_failed(id: SteamId) {
     if let Some(a) = ANSWERED.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
         a.remove(&id);
     }

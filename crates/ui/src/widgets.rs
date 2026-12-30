@@ -479,14 +479,10 @@ fn paint_tile_art(
                         let w = rect.height() * ta;
                         Rect::from_center_size(rect.center(), vec2(w, rect.height()))
                     };
-                    egui::Image::new(sized_url(
-                        url,
-                        fit.size() * ui.ctx().pixels_per_point(),
-                        false,
-                    ))
-                    .fit_to_exact_size(fit.size())
-                    .corner_radius(CornerRadius::ZERO)
-                    .paint_at(ui, fit);
+                    egui::Image::from_texture(tex)
+                        .fit_to_exact_size(fit.size())
+                        .corner_radius(CornerRadius::ZERO)
+                        .paint_at(ui, fit);
                     return true;
                 }
                 let alpha = fade_alpha(ui, url, true);

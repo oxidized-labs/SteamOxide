@@ -173,7 +173,7 @@ impl Extension for Workshop {
             );
             return;
         };
-        if self.items.is_empty() && !self.loading {
+        if self.request == 0 && !self.loading {
             self.query(ctx);
         }
         if self.tags_requested != Some(app) {

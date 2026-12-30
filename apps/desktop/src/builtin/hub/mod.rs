@@ -16,7 +16,7 @@ mod group;
 pub mod post;
 pub mod rich;
 
-pub(crate) use group::{answer_invite, pending_invites};
+pub(crate) use group::{answer_invite, invite_failed, pending_invites};
 
 use client::hub::{self, FileKind, FileQuery, Request};
 use client::{Command, Event, State};

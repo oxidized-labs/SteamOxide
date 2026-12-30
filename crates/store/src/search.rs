@@ -50,7 +50,9 @@ impl Search {
 
     /// As in the page's web address: "term=portal&tags=492%2C19".
     pub fn to_query(&self) -> String {
-        let mut url = Url::parse(SEARCH).expect("a valid address");
+        let Ok(mut url) = Url::parse(SEARCH) else {
+            return String::new();
+        };
         {
             let mut q = url.query_pairs_mut();
             q.append_pair("term", &self.term);
