@@ -24,7 +24,7 @@ harness-engineering practices for multi-developer AI-assisted Rust workspaces.
    upstream `mollie2999/Aurora`, enabling one-time repository-wide formatting and
    strict workspace-wide CI enforcement.
 2. **PR-only `main` with required green CI.** Both developers and their agents
-   land work through squash-merged PRs guarded by a GitHub ruleset on `main`
+   land PRs with merge commits under the GitHub ruleset on `main`
    (required status checks, no blocking peer approval required so neither
    developer stalls the other).
 3. **Single shared source of truth for agents.** `AGENTS.md` (imported by
@@ -103,7 +103,7 @@ One isolated, zero-logic-change PR:
     and `i686-pc-windows-gnu`)
   - `cargo-deny` check
   - Linux installer script tests (`bash -n` + `test_install.py`)
-- Enable a GitHub ruleset on `main`: PR-only (squash-merge), required `PR checks`
+- Enable a GitHub ruleset on `main`: PR-only (merge commits), required `PR checks`
   status check, no blocking human approval required.
 
 ### Wave 4 — Targeted property-based testing (`proptest`)
