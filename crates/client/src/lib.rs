@@ -18,6 +18,7 @@ pub mod collections;
 pub mod community_actions;
 pub mod discovery;
 pub mod download;
+pub mod economy;
 pub mod feed;
 pub mod friends_play;
 pub mod game_inventory;
@@ -32,6 +33,7 @@ mod launch;
 pub mod market;
 mod notify;
 pub mod pads;
+pub mod points;
 pub mod profile_edit;
 pub mod profile_page;
 pub mod read_cache;
@@ -563,8 +565,20 @@ pub enum Command {
         country: String,
         rebuild: bool,
     },
-    /// Load your Steam Points Shop balance.
-    LoadPointsBalance,
+    /// Buying on the Market, buy orders, gems, booster packs and pending gifts.
+    Economy(economy::Request),
+    /// Load your Steam Points balance and eligible games.
+    LoadPoints,
+    /// Load which Points Shop items you own from these games.
+    LoadRewardInventory {
+        apps: Vec<AppId>,
+    },
+    /// Spend points on a Points Shop item at the agreed `cost`. Never retried.
+    RedeemPoints {
+        defid: u32,
+        app_id: AppId,
+        cost: u64,
+    },
     /// Mark a game in your discovery queue as seen ("Next in queue").
     SkipDiscoveryQueueItem {
         app_id: AppId,
@@ -1453,7 +1467,22 @@ impl std::fmt::Debug for Command {
                 .field("country", country)
                 .field("rebuild", rebuild)
                 .finish(),
-            Command::LoadPointsBalance => write!(f, "LoadPointsBalance"),
+            Command::Economy(req) => f.debug_tuple("Economy").field(req).finish(),
+            Command::LoadPoints => write!(f, "LoadPoints"),
+            Command::LoadRewardInventory { apps } => f
+                .debug_struct("LoadRewardInventory")
+                .field("apps", apps)
+                .finish(),
+            Command::RedeemPoints {
+                defid,
+                app_id,
+                cost,
+            } => f
+                .debug_struct("RedeemPoints")
+                .field("defid", defid)
+                .field("app_id", app_id)
+                .field("cost", cost)
+                .finish(),
             Command::SkipDiscoveryQueueItem { app_id } => f
                 .debug_struct("SkipDiscoveryQueueItem")
                 .field("app_id", app_id)
@@ -2221,8 +2250,22 @@ pub enum Event {
     },
     /// Your store discovery queue (app ids, next to see first).
     DiscoveryQueue(Result<Vec<AppId>, String>),
+    /// Market purchases, buy orders, gems, booster packs and pending gifts.
+    Economy(economy::Reply),
     /// Your Steam Points Shop balance.
-    PointsBalance(Result<u64, String>),
+    PointsBalance(Result<i64, String>),
+    /// Games whose plain backgrounds and emoticons you can redeem.
+    RewardEligible(Result<Vec<AppId>, String>),
+    /// Points Shop items you own from `apps`.
+    RewardInventory {
+        apps: Vec<AppId>,
+        result: Result<Vec<points::OwnedReward>, String>,
+    },
+    /// Result of redeeming a Points Shop item (new community item id on success).
+    PointsRedeemed {
+        defid: u32,
+        result: Result<u64, points::RedeemFail>,
+    },
     /// "Not interested" was saved (or reverted if `result.is_err()`).
     AppIgnored {
         app_id: AppId,

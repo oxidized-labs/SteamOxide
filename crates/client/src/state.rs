@@ -40,6 +40,8 @@ pub struct State {
     pub market_prices:
         crate::read_cache::ReadCache<(AppId, String), Result<model::MarketPrice, String>, 128>,
     pub my_listings: Option<Result<model::MyListings, String>>,
+    /// Buying, buy orders, gems, booster packs and pending gifts.
+    pub economy: crate::economy::Book,
     pub profile_edit: Option<Result<model::ProfileEdit, String>>,
     /// Location lists by (country, state).
     pub locations: HashMap<(Option<String>, Option<String>), Vec<(String, String)>>,
@@ -362,9 +364,12 @@ impl State {
             Event::ReviewSaved { .. } => {}
             Event::DiscoveryQueue(_) => {}
             Event::PointsBalance(Ok(pts)) => {
-                self.points_balance = Some(*pts);
+                self.points_balance = Some((*pts).max(0) as u64);
             }
-            Event::PointsBalance(Err(_)) => {}
+            Event::PointsBalance(Err(_))
+            | Event::RewardEligible(_)
+            | Event::RewardInventory { .. }
+            | Event::PointsRedeemed { .. } => {}
             Event::AppIgnored {
                 app_id,
                 ignored,
@@ -532,6 +537,12 @@ impl State {
             Event::ItemListed { .. }
             | Event::ListingCancelled { .. }
             | Event::BuyOrderCancelled { .. } => {}
+            Event::Economy(r) => {
+                if let Some(w) = r.new_wallet() {
+                    self.wallet = Some(w);
+                }
+                self.economy.apply(r);
+            }
             Event::InventoryApps { steam_id, result } => {
                 self.inventory_apps.insert(*steam_id, result.clone());
             }

@@ -13,6 +13,10 @@ use model::{AppId, InventoryItem, Relationship, SteamId, art};
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use ui::{Theme, icons, widgets as w};
 
+#[path = "inventory_economy.rs"]
+mod economy;
+#[path = "inventory_economy_demo.rs"]
+pub(crate) mod economy_demo;
 #[path = "inventory_market.rs"]
 mod market;
 #[path = "inventory_trade.rs"]
@@ -48,6 +52,8 @@ enum View {
     #[default]
     Items,
     Listings,
+    Gems,
+    Gifts,
 }
 
 #[derive(Default)]
@@ -77,6 +83,7 @@ pub struct Inventory {
     sell: Option<market::SellDialog>,
     /// The trade offer being put together.
     trade: Option<trade::TradeDialog>,
+    economy: economy::Economy,
     listings_requested: bool,
 }
 
@@ -106,6 +113,15 @@ impl Extension for Inventory {
             self.view = View::Listings;
             return;
         }
+        if arg == Some("gems") || arg == Some("gifts") {
+            self.owner = None;
+            self.view = if arg == Some("gems") {
+                View::Gems
+            } else {
+                View::Gifts
+            };
+            return;
+        }
         let mut parts = arg.unwrap_or_default().split('/');
         let owner = parts.next().and_then(|s| s.parse().ok());
         let app = parts.next().and_then(|s| s.parse::<AppId>().ok());
@@ -126,6 +142,10 @@ impl Extension for Inventory {
 
     fn page(&mut self, _page: &str, ui: &mut Ui, ctx: &mut Ctx) {
         let t = ctx.theme.clone();
+        self.economy_dialog(ui, &t, ctx);
+        if matches!(self.view, View::Gems | View::Gifts) {
+            return self.economy_page(ui, &t, ctx);
+        }
         let owner = self.owner.filter(|o| *o != 0).unwrap_or(ctx.state.steam_id);
         let mine = owner == ctx.state.steam_id;
         if owner == 0 {
@@ -317,6 +337,16 @@ impl Extension for Inventory {
                     if w::chip(ui, &t, &format!("{}  {}{n}", icons::STOREFRONT, t!("My listings")), self.view == View::Listings).clicked() {
                         self.view = View::Listings;
                         ctx.send(Command::LoadMyListings);
+                    }
+                    if w::chip(ui, &t, &format!("{}  {}", icons::SPARKLE, t!("Gems and booster packs")), false).clicked() {
+                        self.view = View::Gems;
+                    }
+                    let gifts = match &ctx.state.economy.gifts {
+                        Some(Ok(g)) if !g.is_empty() => format!("  {}", g.len()),
+                        _ => String::new(),
+                    };
+                    if w::chip(ui, &t, &format!("{}  {}{gifts}", icons::GIFT, t!("Pending gifts")), false).clicked() {
+                        self.view = View::Gifts;
                     }
                 }
             });
@@ -511,6 +541,13 @@ impl Extension for Inventory {
         if let client::Event::Inventory(inv) = event {
             self.requested
                 .remove(&(inv.steam_id, inv.app_id, inv.context_id));
+        }
+        if matches!(event, Event::LoggedIn { .. } | Event::LoggedOut { .. }) {
+            self.economy = economy::Economy::default();
+            self.listings_requested = false;
+        }
+        if let Event::Economy(r) = event {
+            self.economy_event(r, ctx);
         }
         match event {
             Event::TradeOfferSent { result, .. } => self.trade_sent(ctx, result),
