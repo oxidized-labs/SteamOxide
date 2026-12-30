@@ -24,6 +24,8 @@ pub struct Community {
     add: String,
     remove_confirm: Option<SteamId>,
     players_loaded: bool,
+    /// Steam groups whose metadata was requested for pending invite cards.
+    group_invites_asked: HashSet<SteamId>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -92,6 +94,12 @@ impl Extension for Community {
             }
             Event::ChatGroupRemoved(gid) if self.selected == Some(ChatTarget::Group(*gid)) => {
                 self.selected = None;
+            }
+            Event::Hub(client::hub::Response::GroupChanged {
+                group,
+                result: Err(_),
+            }) => {
+                crate::builtin::hub::invite_failed(*group);
             }
             _ => {}
         }
@@ -1037,7 +1045,8 @@ impl Community {
             |rel: model::Relationship| state.friends.values().filter(|r| **r == rel).count();
         let (friends_n, invites_n) = (
             count(model::Relationship::Friend),
-            count(model::Relationship::RequestRecipient),
+            count(model::Relationship::RequestRecipient)
+                + crate::builtin::hub::pending_invites(state).len(),
         );
         let blocked_n = state
             .friends
@@ -1569,10 +1578,92 @@ impl Community {
         };
         let received = pick(model::Relationship::RequestRecipient);
         let sent = pick(model::Relationship::RequestInitiator);
+        let groups = crate::builtin::hub::pending_invites(ctx.state);
         ui.label(w::text_bold(t!("Invites"), 20.0, t.text));
         ui.add_space(10.0);
-        if received.is_empty() && sent.is_empty() {
+        if received.is_empty() && sent.is_empty() && groups.is_empty() {
             ui.label(w::text(t!("No pending invites."), 13.5, t.text_faint));
+        }
+        if !groups.is_empty() {
+            ui.label(w::text_bold(
+                format!("{}  ·  {}", t!("GROUP INVITES"), groups.len()),
+                11.5,
+                t.text_faint,
+            ));
+            ui.add_space(6.0);
+            for id in &groups {
+                let key = id.to_string();
+                if !ctx.state.hub.groups.contains_key(&key) && self.group_invites_asked.insert(*id)
+                {
+                    ctx.send(Command::Hub(client::hub::Request::Group {
+                        key: key.clone(),
+                    }));
+                }
+                let group = ctx.state.hub.groups.get(&key).and_then(|g| g.as_ref().ok());
+                let name = group
+                    .map(|g| g.name.clone())
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or_else(|| t!("Group").to_string());
+                let avatar = group.map(|g| g.avatar.clone()).unwrap_or_default();
+                egui::Frame::new()
+                    .fill(t.surface)
+                    .corner_radius(CornerRadius::same(4))
+                    .inner_margin(Margin::symmetric(10, 8))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width().min(720.0));
+                        ui.horizontal(|ui| {
+                            let (r, resp) =
+                                ui.allocate_exact_size(vec2(36.0, 36.0), Sense::click());
+                            w::image_or_skeleton(ui, t, r, &avatar, t.corner_small());
+                            let mut open = resp
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .on_hover_text(t!("View group"))
+                                .clicked();
+                            let l = ui.add(
+                                egui::Label::new(w::text_semibold(name, 14.0, t.text))
+                                    .truncate()
+                                    .sense(Sense::click()),
+                            );
+                            open |= l
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .on_hover_text(t!("View group"))
+                                .clicked();
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if w::button(
+                                    ui,
+                                    t,
+                                    Some(icons::X),
+                                    t!("Ignore"),
+                                    w::Kind::Ghost,
+                                    w::Size::Sm,
+                                )
+                                .clicked()
+                                    && let Some(cmd) = crate::builtin::hub::answer_invite(*id, false)
+                                {
+                                    ctx.send(cmd);
+                                }
+                                if w::button(
+                                    ui,
+                                    t,
+                                    Some(icons::CHECK),
+                                    t!("Accept"),
+                                    w::Kind::Primary,
+                                    w::Size::Sm,
+                                )
+                                .clicked()
+                                    && let Some(cmd) = crate::builtin::hub::answer_invite(*id, true)
+                                {
+                                    ctx.send(cmd);
+                                }
+                            });
+                            if open {
+                                ctx.navigate("group", Some(key.clone()));
+                            }
+                        });
+                    });
+                ui.add_space(6.0);
+            }
+            ui.add_space(10.0);
         }
         for (title, list, incoming) in [(t!("RECEIVED"), received, true), (t!("SENT"), sent, false)]
         {

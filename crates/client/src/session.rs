@@ -671,6 +671,7 @@ struct Online {
     me: SteamId,
     account: String,
     friends: HashMap<SteamId, Relationship>,
+    clans: HashMap<SteamId, crate::community_actions::ClanRelationship>,
     personas: HashMap<SteamId, Persona>,
     /// Friends' rich presence as Steam last sent it (for the games we run).
     friend_rich: HashMap<SteamId, Vec<(String, String)>>,
@@ -857,6 +858,7 @@ async fn online(
         me,
         account: account.account_name.clone(),
         friends: HashMap::new(),
+        clans: HashMap::new(),
         personas: HashMap::new(),
         friend_rich: HashMap::new(),
         friend_updates: Default::default(),
@@ -2217,6 +2219,28 @@ async fn online(
                 }),
                 Some(Command::LoadCart) => st.load_cart(sink),
                 Some(Command::CartAdd { package_id, gift, gift_to }) => st.cart_add(package_id, gift, gift_to, sink),
+                Some(Command::AddBundleToCart { bundle_id, gift }) => st.bundle_cart_add(bundle_id, gift, sink),
+                Some(Command::LoadBillingCountry) => st.with_web(sink, move |web, sink| async move {
+                    let cc = match web {
+                        Ok(w) => crate::market::billing_country(&w).await.ok(),
+                        Err(_) => None,
+                    };
+                    sink(Event::BillingCountry(cc));
+                }),
+                Some(Command::LoadStoreUser) => st.with_web(sink, move |web, sink| async move {
+                    let res = match web {
+                        Ok(w) => crate::store_user::load(&w).await,
+                        Err(e) => Err(e),
+                    };
+                    sink(Event::StoreUser(res));
+                }),
+                Some(Command::FollowCurator { clan, follow }) => st.with_web(sink, move |web, sink| async move {
+                    let result = match web {
+                        Ok(w) => crate::store_user::follow(&w, clan, follow).await,
+                        Err(e) => Err(e),
+                    };
+                    sink(Event::CuratorFollowed { clan, follow, result });
+                }),
                 Some(Command::CartModify { line_item_id, gift, gift_to }) => st.cart_modify(line_item_id, gift, gift_to, sink),
                 Some(Command::RequestFreeLicense { app_id }) => {
                     let (conn, sink) = (conn.clone(), sink.clone());
@@ -2637,10 +2661,25 @@ impl Online {
                 let list: CMsgClientFriendsList = p.body()?;
                 if !list.bincremental() {
                     self.friends.clear();
+                    self.clans.clear();
                 }
                 let mut new_ids = Vec::new();
+                let mut clans_changed = !list.bincremental();
                 for f in &list.friends {
                     let id = f.ulfriendid();
+                    if crate::community_actions::is_clan(id) {
+                        use crate::community_actions::ClanRelationship as Clan;
+                        match Clan::from_u32(f.efriendrelationship()) {
+                            Clan::None => {
+                                self.clans.remove(&id);
+                            }
+                            rel => {
+                                self.clans.insert(id, rel);
+                            }
+                        }
+                        clans_changed = true;
+                        continue;
+                    }
                     if !is_individual(id) {
                         continue;
                     }
@@ -2658,6 +2697,11 @@ impl Online {
                 sink(Event::Friends(
                     self.friends.iter().map(|(k, v)| (*k, *v)).collect(),
                 ));
+                if clans_changed {
+                    sink(Event::Clans(
+                        self.clans.iter().map(|(k, v)| (*k, *v)).collect(),
+                    ));
+                }
                 self.cache_dirty = true;
                 if !new_ids.is_empty() {
                     self.conn.send(
@@ -3673,6 +3717,42 @@ impl Online {
             {
                 Ok(r) => sink(Event::Cart(cart_lines(r.cart))),
                 Err(e) => sink(Event::StoreError(e.to_string())),
+            }
+        });
+    }
+
+    fn bundle_cart_add(&self, bundle_id: u32, gift: bool, sink: &Sink) {
+        let (conn, sink, country) = (self.conn.clone(), sink.clone(), self.cart_country());
+        tokio::spawn(async move {
+            use proto::webui::*;
+            let req = CAccountCartAddItemsToCartRequest {
+                user_country: country,
+                items: vec![crate::store_user::bundle_cart_item(bundle_id, gift)],
+                ..Default::default()
+            };
+            match conn
+                .call::<_, CAccountCartAddItemsToCartResponse>("AccountCart.AddItemsToCart#1", &req)
+                .await
+            {
+                Ok(r) => {
+                    let lines = cart_lines(r.cart);
+                    let added = !r.line_item_ids.is_empty()
+                        && lines
+                            .iter()
+                            .any(|l| r.line_item_ids.contains(&l.line_item_id));
+                    if !added {
+                        tracing::warn!(
+                            "cart: bundle {bundle_id} not added (line items {:?})",
+                            r.line_item_ids
+                        );
+                        sink(Event::StoreError(
+                            "Steam didn't add it to your cart. It may not be sold in your region, or gifting it isn't allowed."
+                                .into(),
+                        ));
+                    }
+                    sink(Event::Cart(lines));
+                }
+                Err(e) => sink(Event::StoreError(format!("Couldn't add to cart: {e}"))),
             }
         });
     }
@@ -6314,6 +6394,7 @@ fn cart_lines(cart: Option<proto::webui::AccountCartContents>) -> Vec<model::Car
             .map(|l| model::CartLine {
                 line_item_id: l.line_item_id(),
                 package_id: l.packageid(),
+                bundle_id: l.bundleid(),
                 price: l
                     .price_when_added
                     .as_ref()

@@ -50,6 +50,10 @@ struct GameSettings {
     notes: String,
     /// Steam Cloud turned off for this game (on by default, like Steam).
     cloud_off: bool,
+    /// Player-defined Workshop addon load order (item IDs).
+    workshop_order: Vec<u64>,
+    /// Workshop addons toggled off without unsubscribing.
+    workshop_disabled: BTreeSet<u64>,
 }
 
 impl Default for GameSettings {
@@ -68,6 +72,8 @@ impl Default for GameSettings {
             language: String::new(),
             notes: String::new(),
             cloud_off: false,
+            workshop_order: Vec::new(),
+            workshop_disabled: BTreeSet::new(),
         }
     }
 }

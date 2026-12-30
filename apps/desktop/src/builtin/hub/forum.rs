@@ -1,12 +1,30 @@
-//! Discussions: a game's forums with their topics, and threads with pages.
-//! Reading only; replying and starting topics are left to Steam for now.
+//! Discussions: a game's or group's forums with their topics, starting a new
+//! topic, and threads with pages.
 
-use super::{HubView, Io, View, columns, error, pager, rich};
+use super::{HubView, Io, View, columns, compose, error, pager, rich};
 use client::hub::{self, Request};
 use egui::{Align, Align2, CornerRadius, Layout, Sense, Ui, vec2};
 use i18n::t;
 use model::AppId;
 use ui::{Theme, icons, widgets as w};
+
+#[derive(Clone, Copy)]
+enum Place<'a> {
+    App(AppId),
+    Group(&'a str),
+}
+
+impl Place<'_> {
+    fn view(self, forum: String) -> View {
+        match self {
+            Place::App(app) => View::Forum { app, forum },
+            Place::Group(group) => View::GroupForum {
+                group: group.to_string(),
+                forum,
+            },
+        }
+    }
+}
 
 pub(super) fn forum(
     hv: &mut HubView,
@@ -16,15 +34,55 @@ pub(super) fn forum(
     app: AppId,
     forum: &str,
 ) {
-    let page_key = format!("forum{app}/{forum}");
+    show_forum(hv, ui, t, io, Place::App(app), forum);
+}
+
+pub(super) fn group_forum(
+    hv: &mut HubView,
+    ui: &mut Ui,
+    t: &Theme,
+    io: &mut Io,
+    group: &str,
+    forum: &str,
+) {
+    show_forum(hv, ui, t, io, Place::Group(group), forum);
+}
+
+fn show_forum(
+    hv: &mut HubView,
+    ui: &mut Ui,
+    t: &Theme,
+    io: &mut Io,
+    place: Place<'_>,
+    forum: &str,
+) {
+    let (page_key, key) = match place {
+        Place::App(app) => {
+            let pk = format!("forum{app}/{forum}");
+            let pg = hv.pages.get(&pk).copied().unwrap_or(1);
+            (pk, hub::topics_key(app, forum, pg))
+        }
+        Place::Group(group) => {
+            let pk = format!("groupforum:{group}/{forum}");
+            let pg = hv.pages.get(&pk).copied().unwrap_or(1);
+            (pk, hub::group_topics_key(group, forum, pg))
+        }
+    };
     let page = hv.pages.get(&page_key).copied().unwrap_or(1);
-    let key = hub::topics_key(app, forum, page);
     let lang = io.lang();
-    let req = || Request::Topics {
-        app_id: app,
-        forum: forum.to_string(),
-        page,
-        language: lang.clone(),
+    let req = || match place {
+        Place::App(app) => Request::Topics {
+            app_id: app,
+            forum: forum.to_string(),
+            page,
+            language: lang.clone(),
+        },
+        Place::Group(group) => Request::GroupTopics {
+            group: group.to_string(),
+            forum: forum.to_string(),
+            page,
+            language: lang.clone(),
+        },
     };
     let have = io.state.hub.topics.contains_key(&key);
     hv.ask(io, key.clone(), have, req);
@@ -38,6 +96,11 @@ pub(super) fn forum(
         }
         Some(Ok(d)) => d.clone(),
     };
+    let compose_key = key.split('#').next().unwrap_or(&key).to_string();
+    let writing = hv
+        .compose
+        .as_ref()
+        .is_some_and(|c| c.key == compose_key);
     let side = if io.overlay { 220.0 } else { 280.0 };
     columns(
         ui,
@@ -56,6 +119,23 @@ pub(super) fn forum(
                     t.text,
                 ));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if let Some(form) = &data.new_topic
+                        && form.has_form
+                        && form.can_post
+                        && !form.banned
+                        && !writing
+                        && w::button(
+                            ui,
+                            t,
+                            Some(icons::PLUS),
+                            t!("Start a new discussion"),
+                            w::Kind::Primary,
+                            w::Size::Sm,
+                        )
+                        .clicked()
+                    {
+                        hv.compose = Some(compose::Compose::new(compose_key.clone()));
+                    }
                     let from = (page as u64 - 1) * data.page_size as u64 + 1;
                     let to = (from + data.topics.len() as u64).saturating_sub(1);
                     if data.total > 0 {
@@ -73,6 +153,9 @@ pub(super) fn forum(
                 });
             });
             ui.add_space(6.0);
+            if writing && let Some(form) = &data.new_topic {
+                compose::show(hv, ui, t, io, form);
+            }
             if data.topics.is_empty() {
                 w::empty(
                     ui,
@@ -144,19 +227,18 @@ pub(super) fn forum(
                         .clicked()
                         && !current
                     {
-                        io.go(View::Forum {
-                            app,
-                            forum: f.path.clone(),
-                        });
+                        io.go(place.view(f.path.clone()));
                     }
                 }
             });
-            ui.add_space(10.0);
-            ui.label(w::text(
-                t!("Reading only for now: replying and starting topics happen on Steam."),
-                11.5,
-                t.text_faint,
-            ));
+            if data.new_topic.is_none() {
+                ui.add_space(10.0);
+                ui.label(w::text(
+                    t!("Reading only for now: replying and starting topics happen on Steam."),
+                    11.5,
+                    t.text_faint,
+                ));
+            }
         },
     );
 }

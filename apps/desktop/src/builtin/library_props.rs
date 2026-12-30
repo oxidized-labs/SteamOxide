@@ -60,6 +60,7 @@ pub enum WsSort {
     Updated,
     Name,
     Size,
+    LoadOrder,
 }
 
 fn custom_art_kind_id(kind: &str) -> Option<u8> {
@@ -1730,6 +1731,30 @@ impl Library {
             .and_then(|p| p.workshop.as_ref())
             .and_then(|s| s.lock().unwrap().clone())
             .unwrap_or_default();
+        // Keep load order in sync with installed items.
+        let mut ws_order = self
+            .games
+            .get(&app)
+            .map(|g| g.workshop_order.clone())
+            .unwrap_or_default();
+        let mut ws_disabled = self
+            .games
+            .get(&app)
+            .map(|g| g.workshop_disabled.clone())
+            .unwrap_or_default();
+        let mut order_dirty = false;
+        let installed_ids: Vec<u64> = items.iter().map(|i| i.id).collect();
+        let prev_len = ws_order.len();
+        ws_order.retain(|id| installed_ids.contains(id));
+        if ws_order.len() != prev_len {
+            order_dirty = true;
+        }
+        for &id in &installed_ids {
+            if !ws_order.contains(&id) {
+                ws_order.push(id);
+                order_dirty = true;
+            }
+        }
         let Some(props) = self.props.as_mut() else {
             return;
         };
@@ -1742,7 +1767,18 @@ impl Library {
                 .unwrap_or_else(|| format!("#{id}"))
         };
 
-        // Toolbar: search, sort, select mode.
+        // Toolbar: search, sort, size dropdown, select mode.
+        let sizes = [
+            (0u8, t!("Any size")),
+            (1, t!("Under 100 MB")),
+            (2, t!("100 MB – 1 GB")),
+            (3, t!("Over 1 GB")),
+        ];
+        let size_label = sizes
+            .iter()
+            .find(|(v, _)| *v == props.ws_size)
+            .map(|(_, l)| *l)
+            .unwrap_or_else(|| t!("Any size"));
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
             w::search(ui, t, &mut props.ws_search, &t!("Search your items"), 220.0);
@@ -1754,19 +1790,17 @@ impl Library {
                     (WsSort::Updated, &t!("Recently updated")),
                     (WsSort::Name, &t!("Name")),
                     (WsSort::Size, &t!("Size")),
+                    (WsSort::LoadOrder, &t!("Load order")),
                 ],
             );
-            w::segmented(
-                ui,
-                t,
-                &mut props.ws_size,
-                &[
-                    (0u8, &t!("Any size")),
-                    (1, &t!("Under 100 MB")),
-                    (2, &t!("100 MB – 1 GB")),
-                    (3, &t!("Over 1 GB")),
-                ],
-            );
+            egui::ComboBox::from_id_salt(("ws-size-filter", app))
+                .selected_text(size_label)
+                .width(148.0)
+                .show_ui(ui, |ui| {
+                    for &(val, label) in &sizes {
+                        ui.selectable_value(&mut props.ws_size, val, label);
+                    }
+                });
             let label = if props.ws_selecting {
                 t!("Done")
             } else {
@@ -1799,6 +1833,55 @@ impl Library {
             WsSort::Updated => shown.sort_by_key(|i| std::cmp::Reverse(i.updated)),
             WsSort::Name => shown.sort_by_key(|i| title_of(i.id).to_lowercase()),
             WsSort::Size => shown.sort_by_key(|i| std::cmp::Reverse(i.size)),
+            WsSort::LoadOrder => shown.sort_by_key(|i| {
+                ws_order
+                    .iter()
+                    .position(|id| *id == i.id)
+                    .unwrap_or(usize::MAX)
+            }),
+        }
+        let reordering =
+            props.ws_sort == WsSort::LoadOrder && q.is_empty() && props.ws_size == 0 && !props.ws_selecting;
+        if !props.ws_selecting {
+            let disabled_n = ws_disabled
+                .iter()
+                .filter(|id| installed_ids.contains(id))
+                .count();
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                let hint = if disabled_n > 0 {
+                    t!("{n} disabled", n = disabled_n)
+                } else {
+                    t!("All addons enabled").to_string()
+                };
+                ui.label(w::text(hint, 12.5, t.text_dim));
+                if w::button(
+                    ui,
+                    t,
+                    Some(icons::REFRESH),
+                    t!("Sync order from Steam"),
+                    w::Kind::Ghost,
+                    w::Size::Sm,
+                )
+                .clicked()
+                {
+                    let steam_order = local::manage::workshop_steam_order(g);
+                    if !steam_order.is_empty() {
+                        ws_order = steam_order
+                            .into_iter()
+                            .filter(|id| installed_ids.contains(id))
+                            .collect();
+                        for &id in &installed_ids {
+                            if !ws_order.contains(&id) {
+                                ws_order.push(id);
+                            }
+                        }
+                    } else {
+                        ws_order = installed_ids.clone();
+                    }
+                    order_dirty = true;
+                }
+            });
         }
         // Batch bar.
         if props.ws_selecting {
@@ -1845,9 +1928,11 @@ impl Library {
         }
         ui.add_space(8.0);
         let mut removed: Vec<u64> = Vec::new();
-        for item in &shown {
+        let mut move_req: Option<(u64, i32)> = None;
+        for (row_idx, item) in shown.iter().enumerate() {
             let info = remote.iter().find(|r| r.id == item.id);
             let picked = props.ws_selected.contains(&item.id);
+            let enabled = !ws_disabled.contains(&item.id);
             let frame = w::panel(t).stroke(egui::Stroke::new(
                 1.0,
                 if picked { t.accent } else { t.border },
@@ -1864,6 +1949,16 @@ impl Library {
                                 props.ws_selected.remove(&item.id);
                             }
                         }
+                    } else {
+                        let mut on = enabled;
+                        if w::check(ui, t, &mut on, "").changed() {
+                            if on {
+                                ws_disabled.remove(&item.id);
+                            } else {
+                                ws_disabled.insert(item.id);
+                            }
+                            order_dirty = true;
+                        }
                     }
                     let (r, _) = ui.allocate_exact_size(vec2(64.0, 64.0), Sense::hover());
                     match info.and_then(|i| i.preview.as_deref()) {
@@ -1871,8 +1966,9 @@ impl Library {
                         None => w::placeholder(ui, t, r, "", t.corner_small()),
                     }
                     ui.vertical(|ui| {
+                        let title_color = if enabled { t.text } else { t.text_faint };
                         ui.add(
-                            egui::Label::new(w::text_semibold(title_of(item.id), 14.0, t.text))
+                            egui::Label::new(w::text_semibold(title_of(item.id), 14.0, title_color))
                                 .truncate(),
                         );
                         ui.label(w::text(
@@ -1915,6 +2011,36 @@ impl Library {
                             {
                                 ctx.navigate("workshop_item", Some(item.id.to_string()));
                             }
+                            if reordering {
+                                ui.add_enabled_ui(row_idx + 1 < shown.len(), |ui| {
+                                    if w::icon_button(
+                                        ui,
+                                        t,
+                                        icons::CARET_DOWN,
+                                        t!("Move down"),
+                                        false,
+                                        0,
+                                    )
+                                    .clicked()
+                                    {
+                                        move_req = Some((item.id, 1));
+                                    }
+                                });
+                                ui.add_enabled_ui(row_idx > 0, |ui| {
+                                    if w::icon_button(
+                                        ui,
+                                        t,
+                                        icons::CARET_UP,
+                                        t!("Move up"),
+                                        false,
+                                        0,
+                                    )
+                                    .clicked()
+                                    {
+                                        move_req = Some((item.id, -1));
+                                    }
+                                });
+                            }
                         });
                     }
                 });
@@ -1926,6 +2052,16 @@ impl Library {
                 }
             }
             ui.add_space(6.0);
+        }
+        if let Some((id, delta)) = move_req
+            && let Some(pos) = ws_order.iter().position(|x| *x == id)
+        {
+            let next =
+                (pos as i32 + delta).clamp(0, ws_order.len().saturating_sub(1) as i32) as usize;
+            if next != pos {
+                ws_order.swap(pos, next);
+                order_dirty = true;
+            }
         }
         if shown.is_empty() {
             ui.label(w::text(
@@ -1968,6 +2104,16 @@ impl Library {
             if go || cancel {
                 props.ws_confirm = false;
             }
+        }
+        if !removed.is_empty() {
+            ws_order.retain(|id| !removed.contains(id));
+            ws_disabled.retain(|id| !removed.contains(id));
+            order_dirty = true;
+        }
+        if order_dirty {
+            let gs = self.games.entry(app).or_default();
+            gs.workshop_order = ws_order;
+            gs.workshop_disabled = ws_disabled;
         }
         match removed.len() {
             0 => {}

@@ -3314,7 +3314,11 @@ pub fn toasts(app: &mut SteamApp, ctx: &egui::Context, keyboard_inset: f32) {
                         ui.set_width(320.0);
                         ui.label(w::text_semibold(&toast.title, 14.0, t.text));
                         if !toast.body.is_empty() {
-                            ui.add(egui::Label::new(w::text(&toast.body, 13.0, t.text_dim)).wrap());
+                            ui.add(
+                                egui::Label::new(w::text(&toast.body, 13.0, t.text_dim))
+                                    .wrap()
+                                    .selectable(true),
+                            );
                         }
                         if let Some((err, logs)) = &toast.report_error {
                             ui.add_space(6.0);

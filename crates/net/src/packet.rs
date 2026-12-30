@@ -59,6 +59,20 @@ impl Packet {
         out
     }
 
+    pub fn encode_plain(emsg: u32, steam_id: u64, session_id: i32, body: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(36 + body.len());
+        out.extend_from_slice(&emsg.to_le_bytes());
+        out.push(36); // header size
+        out.extend_from_slice(&2u16.to_le_bytes()); // header version
+        out.extend_from_slice(&u64::MAX.to_le_bytes()); // target job: none
+        out.extend_from_slice(&u64::MAX.to_le_bytes()); // source job: none
+        out.push(239); // header canary
+        out.extend_from_slice(&steam_id.to_le_bytes());
+        out.extend_from_slice(&session_id.to_le_bytes());
+        out.extend_from_slice(body);
+        out
+    }
+
     pub fn body<M: Message + Default>(&self) -> Result<M> {
         Ok(M::decode(self.body.as_slice())?)
     }

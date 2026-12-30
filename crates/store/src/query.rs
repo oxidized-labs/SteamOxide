@@ -161,11 +161,8 @@ impl StoreClient {
             filters["tagids_exclude"] = serde_json::json!(f.exclude_tags);
         }
         let mut price = serde_json::Map::new();
-        if let Some(max) = f.max_price {
-            price.insert("max_price_cents".into(), max.into());
-        }
         if f.only_discounted {
-            price.insert("only_discounted".into(), true.into());
+            price.insert("min_discount_percent".into(), 1.into());
         }
         if f.only_free {
             price.insert("only_free_items".into(), true.into());
@@ -174,11 +171,17 @@ impl StoreClient {
             filters["price_filters"] = price.into();
         }
         if let Some(min) = f.min_review_score {
-            filters["review_score_filter"] = serde_json::json!({ "review_score_min": min });
+            filters["review_score_filter"] = serde_json::json!({ "min_score": min });
         }
+        // IStoreQueryService ignores max_price_cents, so fetch a larger window and filter locally.
+        let fetch_count = if f.max_price.is_some() {
+            count.max(100).min(200)
+        } else {
+            count
+        };
         let input = serde_json::json!({
             "query_name": "SteamOxide",
-            "query": { "start": start, "count": count, "sort": f.sort.id(), "filters": filters },
+            "query": { "start": start, "count": fetch_count, "sort": f.sort.id(), "filters": filters },
             "context": { "language": self.language, "country_code": self.country.to_uppercase() },
             "data_request": { "include_basic_info": true, "include_assets": true, "include_reviews": true, "include_platforms": true, "include_release": true, "include_tag_count": 12 }
         });
@@ -192,16 +195,27 @@ impl StoreClient {
             .metadata
             .map(|m| m.total_matching_records)
             .unwrap_or(0);
-        Ok((
-            resp.response
-                .store_items
-                .into_iter()
-                .filter(|i| i.appid != 0)
-                .map(QueryItem::from)
-                .collect(),
-            total,
-        ))
+        let mut items: Vec<QueryItem> = resp
+            .response
+            .store_items
+            .into_iter()
+            .filter(|i| i.appid != 0)
+            .map(QueryItem::from)
+            .collect();
+        if let Some(max) = f.max_price {
+            items.retain(|i| matches_max_price(i, max));
+            items.truncate(count as usize);
+        }
+        Ok((items, total))
     }
+}
+
+fn matches_max_price(item: &QueryItem, max_cents: u32) -> bool {
+    item.is_free
+        || item
+            .price
+            .final_
+            .is_some_and(|p| p <= u64::from(max_cents))
 }
 
 impl StoreClient {
@@ -582,5 +596,42 @@ mod package_tests {
             (p.id, p.name.as_str(), p.included_appids.clone()),
             (244390, "Rust", vec![252490])
         );
+    }
+
+    #[test]
+    fn matches_max_price_filters_paid_items() {
+        let item = |is_free: bool, final_: Option<u64>| QueryItem {
+            app_id: 1,
+            name: String::new(),
+            header: String::new(),
+            capsule: None,
+            price: Price {
+                initial: final_,
+                final_,
+                discount: 0,
+                currency: "USD".into(),
+            },
+            formatted_price: None,
+            formatted_original: None,
+            package_id: None,
+            giftable: false,
+            review_label: None,
+            review_percent: 0,
+            review_score: 0,
+            review_count: 0,
+            platforms: (true, false, false),
+            released: 0,
+            tags: Vec::new(),
+            coming_soon: false,
+            release_text: String::new(),
+            is_free,
+            demo: None,
+            discount_ends: 0,
+        };
+        assert!(matches_max_price(&item(true, None), 1000));
+        assert!(matches_max_price(&item(false, Some(999)), 1000));
+        assert!(matches_max_price(&item(false, Some(1000)), 1000));
+        assert!(!matches_max_price(&item(false, Some(2799)), 1000));
+        assert!(!matches_max_price(&item(false, None), 1000));
     }
 }

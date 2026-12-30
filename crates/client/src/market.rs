@@ -1100,6 +1100,18 @@ var g_strInventoryLoadURL = "x";</script>"#;
         );
         assert_eq!(next, None);
     }
+
+    #[test]
+    fn parses_billing_country_code() {
+        let nested = serde_json::json!({"data": {"country_code": " AR "}});
+        assert_eq!(super::parse_billing_country(&nested).as_deref(), Some("ar"));
+        let flat = serde_json::json!({"country_code": "TR"});
+        assert_eq!(super::parse_billing_country(&flat).as_deref(), Some("tr"));
+        assert_eq!(
+            super::parse_billing_country(&serde_json::json!({"data": {"country_code": ""}})),
+            None
+        );
+    }
 }
 
 /// Fetch a signed-in Steam web page (for features without an API).
@@ -1112,4 +1124,33 @@ pub async fn page(web: &Web, url: &str) -> Result<String, String> {
         return Err(format!("Steam answered {status}"));
     }
     Ok(body)
+}
+
+/// Read the account's billing country code from Steam's market billing info.
+pub async fn billing_country(web: &Web) -> Result<String, String> {
+    let mut url =
+        reqwest::Url::parse(&format!("{COMMUNITY}/market/actions")).map_err(|e| e.to_string())?;
+    url.query_pairs_mut()
+        .append_pair("q", "QueryUserBillingInfo")
+        .append_pair("qp", "[]");
+    let resp = web
+        .http
+        .get(url)
+        .header("x-valve-request-type", "queryAction")
+        .header("Referer", format!("{COMMUNITY}/market/"))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!("Steam answered {}", resp.status()));
+    }
+    let v: Value = resp.json().await.map_err(|e| e.to_string())?;
+    parse_billing_country(&v).ok_or_else(|| "Steam didn't share your billing country.".into())
+}
+
+/// Extract a lowercase two-letter `country_code` from `QueryUserBillingInfo`.
+pub fn parse_billing_country(v: &Value) -> Option<String> {
+    let data = v.get("data").unwrap_or(v);
+    let cc = data.get("country_code")?.as_str()?.trim();
+    (!cc.is_empty()).then(|| cc.to_ascii_lowercase())
 }
