@@ -415,6 +415,7 @@ fn refresh_real_snapshot(skip: Option<usize>) -> [bool; 4] {
     REAL.lock().unwrap_or_else(|e| e.into_inner()).connected
 }
 
+#[cfg(test)]
 fn real_connected() -> [bool; 4] {
     REAL.lock().unwrap_or_else(|e| e.into_inner()).connected
 }
@@ -446,6 +447,8 @@ pub struct SteamInputPad {
 }
 
 impl SteamInputPad {
+    // Retained for upstream API parity; `input::family_input_type` currently maps families.
+    #[allow(dead_code)]
     pub fn input_type(self) -> i32 {
         match self.family {
             pads_shm::SLOT_FAMILY_XBOX => 3,
@@ -457,6 +460,8 @@ impl SteamInputPad {
 }
 
 /// The four pads as XInput / games see them.
+// Retained for upstream XInput parity; Steam Input callers use `steam_input_pads`.
+#[allow(dead_code)]
 pub fn all() -> [Option<Pad>; 4] {
     let mut pads: [Option<Pad>; 4] =
         std::array::from_fn(|i| XINPUT.as_ref().and_then(|x| real_state(x, i)));

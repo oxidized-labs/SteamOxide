@@ -28,7 +28,10 @@ pub const MATURE: [i32; 3] = [1, 3, 4];
 pub enum Request {
     /// One Workshop item or guide: previews, required items, change notes,
     /// your vote.
-    Item { file_id: u64, language: String },
+    Item {
+        file_id: u64,
+        language: String,
+    },
     /// A page of a game's Workshop items, guides, screenshots, artwork or videos.
     Files(FileQuery),
     /// A page of what someone shared (their screenshots, Workshop items…)
@@ -49,7 +52,10 @@ pub enum Request {
         language: String,
     },
     /// A guide's sections, read from its page.
-    Guide { file_id: u64, language: String },
+    Guide {
+        file_id: u64,
+        language: String,
+    },
     /// Comments under a Workshop item or guide.
     FileComments {
         file_id: u64,
@@ -72,7 +78,10 @@ pub enum Request {
         language: String,
     },
     /// A game's news posts.
-    News { app_id: AppId, count: u32 },
+    News {
+        app_id: AppId,
+        count: u32,
+    },
     /// Someone's achievements in a game (to compare with yours).
     Achievements {
         steam_id: SteamId,
@@ -80,7 +89,10 @@ pub enum Request {
         language: String,
     },
     /// Rate an item or guide up or down.
-    Vote { file_id: u64, up: bool },
+    Vote {
+        file_id: u64,
+        up: bool,
+    },
     /// Add an item or guide to your favorites, or take it out.
     Favorite {
         app_id: AppId,
@@ -89,14 +101,22 @@ pub enum Request {
     },
     /// Your friends' activity feed (`start` = 0 for the newest, else the
     /// `next` time of the page before). Read-only (madonchik123 PR #101).
-    Activity { start: u64, language: String },
+    Activity {
+        start: u64,
+        language: String,
+    },
     /// Steam's community-wide feed of popular or recent posts (madonchik123 PR #101).
     Explore(crate::feed::ExploreQuery),
     /// Post a status for your friends (public to them, under your name),
     /// tagged with a game (`app_id` 0: none). The user starts it (madonchik123 PR #107).
-    PostStatus { text: String, app_id: AppId },
+    PostStatus {
+        text: String,
+        app_id: AppId,
+    },
     /// A Steam group's profile page (`key`: group id64 or vanity URL).
-    Group { key: String },
+    Group {
+        key: String,
+    },
     /// A page of a Steam group's forum. Answered as [`Response::Topics`] with [`group_topics_key`].
     GroupTopics {
         group: String,
@@ -113,10 +133,18 @@ pub enum Request {
         subforum: Option<String>,
     },
     /// Join a group, or request to join.
-    JoinGroup { group: SteamId, key: String },
-    LeaveGroup { group: SteamId },
+    JoinGroup {
+        group: SteamId,
+        key: String,
+    },
+    LeaveGroup {
+        group: SteamId,
+    },
     /// Accept or ignore an invite to a group.
-    AnswerGroupInvite { group: SteamId, accept: bool },
+    AnswerGroupInvite {
+        group: SteamId,
+        accept: bool,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -958,22 +986,22 @@ pub(crate) async fn handle(
                     .filter(|p| p.file_id != 0)
                     .map(|p| p.file_id)
                     .collect();
-                if !ids.is_empty() {
-                    if let Ok(found) = details(&conn, ids, &q.language, false).await {
-                        for d in found.iter().filter(|d| d.result() == 1) {
-                            for p in f
-                                .posts
-                                .iter_mut()
-                                .filter(|p| p.file_id == d.publishedfileid())
-                            {
-                                crate::feed::fill_from_details(
-                                    p,
-                                    d.creator(),
-                                    d.file_type(),
-                                    d.title(),
-                                    d.time_created() as u64,
-                                );
-                            }
+                if !ids.is_empty()
+                    && let Ok(found) = details(&conn, ids, &q.language, false).await
+                {
+                    for d in found.iter().filter(|d| d.result() == 1) {
+                        for p in f
+                            .posts
+                            .iter_mut()
+                            .filter(|p| p.file_id == d.publishedfileid())
+                        {
+                            crate::feed::fill_from_details(
+                                p,
+                                d.creator(),
+                                d.file_type(),
+                                d.title(),
+                                d.time_created() as u64,
+                            );
                         }
                     }
                 }
@@ -1077,8 +1105,11 @@ pub fn group_path(key: &str) -> Option<String> {
 
 async fn group(web: &Web, key: &str) -> Result<Group, String> {
     let path = group_path(key).ok_or("This isn't a Steam group")?;
-    let body =
-        crate::market::page(web, &format!("{COMMUNITY}/{path}/memberslistxml/?xml=1&p=1")).await?;
+    let body = crate::market::page(
+        web,
+        &format!("{COMMUNITY}/{path}/memberslistxml/?xml=1&p=1"),
+    )
+    .await?;
     let mut g = parse_group(&body)?;
     // Announcements and join kind are optional enhancements.
     let feed = match group_path(&g.url) {
@@ -1196,12 +1227,7 @@ fn rss_time(s: &str) -> u64 {
     t.max(0) as u64
 }
 
-fn group_topics_url(
-    group: &str,
-    forum: &str,
-    page: u32,
-    language: &str,
-) -> Result<String, String> {
+fn group_topics_url(group: &str, forum: &str, page: u32, language: &str) -> Result<String, String> {
     let base = group_path(group).ok_or("not a forum")?;
     let path = if forum.is_empty() {
         "discussions/"
@@ -1217,9 +1243,11 @@ fn group_topics_url(
     {
         return Err("not a forum".to_string());
     }
-    let mut url =
-        crate::market::validate_steam_url(&format!("{COMMUNITY}/{base}/{path}"), "steamcommunity.com")
-            .map_err(|_| "not a forum".to_string())?;
+    let mut url = crate::market::validate_steam_url(
+        &format!("{COMMUNITY}/{base}/{path}"),
+        "steamcommunity.com",
+    )
+    .map_err(|_| "not a forum".to_string())?;
     url.query_pairs_mut()
         .append_pair("fp", &page.max(1).to_string())
         .append_pair("l", language);
@@ -1353,7 +1381,7 @@ async fn files(conn: &Connection, q: &FileQuery) -> Result<FilePage, String> {
     let items = r
         .publishedfiledetails
         .iter()
-        .filter(|d| d.result() == 1 || d.result == None)
+        .filter(|d| d.result() == 1 || d.result.is_none())
         .map(entry)
         .filter(|e| q.mature || !e.mature)
         .collect();
@@ -1491,16 +1519,16 @@ async fn item(
             })
             .collect();
     }
-    if let Some(r) = vote {
-        if let Some(s) = r.summaries.first() {
-            it.my_vote = if s.vote_for() {
-                Some(true)
-            } else if s.vote_against() {
-                Some(false)
-            } else {
-                None
-            };
-        }
+    if let Some(r) = vote
+        && let Some(s) = r.summaries.first()
+    {
+        it.my_vote = if s.vote_for() {
+            Some(true)
+        } else if s.vote_against() {
+            Some(false)
+        } else {
+            None
+        };
     }
     Ok(it)
 }

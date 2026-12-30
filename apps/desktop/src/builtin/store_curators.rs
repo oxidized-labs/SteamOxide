@@ -149,7 +149,11 @@ impl Store {
             .map(|u| u.followed.clone())
             .unwrap_or_default();
         if !self.curators.user_requested
-            && let Some(Err(e)) = self.curators.user.as_ref().map(|r| r.as_ref().map_err(Clone::clone))
+            && let Some(Err(e)) = self
+                .curators
+                .user
+                .as_ref()
+                .map(|r| r.as_ref().map_err(Clone::clone))
         {
             let mut retry_user = false;
             ui.horizontal(|ui| {
@@ -234,15 +238,30 @@ impl Store {
         }
         if let Some(e) = has_error {
             ui.label(w::text(e, 13.0, t.danger));
-            if w::button(ui, t, Some(icons::REFRESH), t!("Retry"), w::Kind::Secondary, w::Size::Sm)
-                .clicked()
+            if w::button(
+                ui,
+                t,
+                Some(icons::REFRESH),
+                t!("Retry"),
+                w::Kind::Secondary,
+                w::Size::Sm,
+            )
+            .clicked()
             {
                 self.curators.top.clear();
             }
         } else if any_loading {
-            w::loading(ui, t, &t!("Loading…"));
+            w::loading(ui, t, t!("Loading…"));
         } else if (loaded as u64) * (PAGE as u64) < total
-            && w::button(ui, t, None, t!("Load more"), w::Kind::Secondary, w::Size::Md).clicked()
+            && w::button(
+                ui,
+                t,
+                None,
+                t!("Load more"),
+                w::Kind::Secondary,
+                w::Size::Md,
+            )
+            .clicked()
         {
             let _ = self.curator_top_page(loaded);
         }
@@ -267,7 +286,7 @@ impl Store {
         }
         ui.add_space(10.0);
         let c = match self.curator_info(id) {
-            None => return w::loading(ui, t, &t!("Loading…")),
+            None => return w::loading(ui, t, t!("Loading…")),
             Some(Err(e)) => {
                 ui.label(w::text(e, 13.5, t.danger));
                 if w::button(
@@ -300,9 +319,7 @@ impl Store {
                 ui.vertical(|ui| {
                     ui.label(w::text_bold(&c.name, 22.0, t.text));
                     if !c.description.is_empty() {
-                        ui.add(
-                            egui::Label::new(w::text(&c.description, 13.5, t.text_dim)).wrap(),
-                        );
+                        ui.add(egui::Label::new(w::text(&c.description, 13.5, t.text_dim)).wrap());
                     }
                     ui.label(w::text(
                         format!(
@@ -380,9 +397,17 @@ impl Store {
                 self.curators.picks.remove(&id);
             }
         } else if any_loading {
-            w::loading(ui, t, &t!("Loading…"));
+            w::loading(ui, t, t!("Loading…"));
         } else if (loaded as u64) * (PAGE as u64) < total
-            && w::button(ui, t, None, t!("Load more"), w::Kind::Secondary, w::Size::Md).clicked()
+            && w::button(
+                ui,
+                t,
+                None,
+                t!("Load more"),
+                w::Kind::Secondary,
+                w::Size::Md,
+            )
+            .clicked()
         {
             let _ = self.curator_picks_page(id, loaded);
         }
@@ -448,10 +473,7 @@ fn curator_row(ui: &mut Ui, t: &Theme, c: &Curator) -> bool {
                 ui.vertical(|ui| {
                     ui.label(w::text_semibold(&c.name, 15.0, t.text));
                     if !c.description.is_empty() {
-                        ui.add(
-                            Label::new(w::text(&c.description, 12.5, t.text_dim))
-                                .truncate(),
-                        );
+                        ui.add(Label::new(w::text(&c.description, 12.5, t.text_dim)).truncate());
                     }
                     ui.label(w::text(
                         format!(
@@ -465,7 +487,10 @@ fn curator_row(ui: &mut Ui, t: &Theme, c: &Curator) -> bool {
                 });
             });
         });
-    let hit = resp.response.interact(Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+    let hit = resp
+        .response
+        .interact(Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand);
     if hit.clicked() {
         clicked = true;
     }

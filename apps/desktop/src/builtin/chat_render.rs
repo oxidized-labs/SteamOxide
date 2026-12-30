@@ -139,9 +139,9 @@ pub fn render_message_text(
             .stroke(Stroke::new(1.0, t.border))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    let (bar, _) =
-                        ui.allocate_exact_size(vec2(3.0, 14.0), Sense::hover());
-                    ui.painter().rect_filled(bar, CornerRadius::same(1), t.accent);
+                    let (bar, _) = ui.allocate_exact_size(vec2(3.0, 14.0), Sense::hover());
+                    ui.painter()
+                        .rect_filled(bar, CornerRadius::same(1), t.accent);
                     if !author.is_empty() {
                         ui.label(w::text_semibold(&author, 12.0, t.accent_text()));
                     } else {
@@ -228,10 +228,9 @@ pub fn render_message_text(
         .strip_prefix('[')
         .and_then(|s| s.strip_suffix(']'))
         .and_then(model::chat::sticker_name)
+        && !text.contains(' ')
     {
-        if !text.contains(' ') {
-            return super::emoticons::sticker_block(ui, t, name, 128.0);
-        }
+        return super::emoticons::sticker_block(ui, t, name, 128.0);
     }
 
     // Inline `:emoticon:` tokens render with real Steam Economy images.
@@ -282,42 +281,42 @@ pub fn render_message_text(
         })
         .inner;
 
-    if !link_spans.is_empty() {
-        if let Some(pos) = resp.hover_pos() {
-            let mut hit_job = job;
-            hit_job.wrap.max_width = ui.available_width().max(resp.rect.width()).max(1.0);
-            let full_text = hit_job.text.clone();
-            let galley = ui.painter().layout_job(hit_job);
-            let c = galley.cursor_from_pos(pos - resp.rect.min);
-            let hovered_url = full_text
-                .char_indices()
-                .nth(c.index.0)
-                .and_then(|(byte, _)| {
-                    link_spans
-                        .iter()
-                        .find(|(range, _)| range.contains(&byte))
-                        .map(|(_, u)| u.clone())
-                });
-            if let Some(url) = hovered_url {
-                let no_drag =
-                    ui.input(
-                        |i| match (i.pointer.press_origin(), i.pointer.interact_pos()) {
-                            (Some(a), Some(b)) => a.distance(b) <= 4.0,
-                            _ => true,
-                        },
-                    );
-                let link_resp = resp
-                    .clone()
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .on_hover_text(&url);
-                if no_drag
-                    && link_resp.clicked()
-                    && let Some(url) = links::validate_http_url(&url)
-                {
-                    ui.ctx().open_url(egui::OpenUrl::new_tab(url.as_str()));
-                }
-                return link_resp;
+    if !link_spans.is_empty()
+        && let Some(pos) = resp.hover_pos()
+    {
+        let mut hit_job = job;
+        hit_job.wrap.max_width = ui.available_width().max(resp.rect.width()).max(1.0);
+        let full_text = hit_job.text.clone();
+        let galley = ui.painter().layout_job(hit_job);
+        let c = galley.cursor_from_pos(pos - resp.rect.min);
+        let hovered_url = full_text
+            .char_indices()
+            .nth(c.index.0)
+            .and_then(|(byte, _)| {
+                link_spans
+                    .iter()
+                    .find(|(range, _)| range.contains(&byte))
+                    .map(|(_, u)| u.clone())
+            });
+        if let Some(url) = hovered_url {
+            let no_drag =
+                ui.input(
+                    |i| match (i.pointer.press_origin(), i.pointer.interact_pos()) {
+                        (Some(a), Some(b)) => a.distance(b) <= 4.0,
+                        _ => true,
+                    },
+                );
+            let link_resp = resp
+                .clone()
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(&url);
+            if no_drag
+                && link_resp.clicked()
+                && let Some(url) = links::validate_http_url(&url)
+            {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(url.as_str()));
             }
+            return link_resp;
         }
     }
     resp
@@ -398,7 +397,10 @@ pub fn render_reactions(
                 super::emoticons::sticker_cell(ui, t, icon_rect, &rx.reaction);
             } else if model::chat::emoticon_name(&rx.reaction).is_some()
                 && rx.reaction.is_ascii()
-                && rx.reaction.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+                && rx
+                    .reaction
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
             {
                 super::emoticons::cell(ui, t, icon_rect, &rx.reaction);
             } else {
@@ -415,7 +417,11 @@ pub fn render_reactions(
                 Align2::LEFT_CENTER,
                 rx.count.to_string(),
                 w::font(12.0),
-                if rx.reacted { t.accent_text() } else { t.text_dim },
+                if rx.reacted {
+                    t.accent_text()
+                } else {
+                    t.text_dim
+                },
             );
             if resp
                 .on_hover_text(&rx.reaction)
@@ -437,7 +443,10 @@ pub fn emoticon_picker(
 ) -> Option<(String, bool)> {
     let tab_id = egui::Id::unique("chat-emote-picker-tab");
     let query_id = egui::Id::unique("chat-emote-picker-query");
-    let mut stickers = ui.ctx().data(|d| d.get_temp::<bool>(tab_id)).unwrap_or(false);
+    let mut stickers = ui
+        .ctx()
+        .data(|d| d.get_temp::<bool>(tab_id))
+        .unwrap_or(false);
     let mut query = ui
         .ctx()
         .data(|d| d.get_temp::<String>(query_id))
@@ -462,7 +471,8 @@ pub fn emoticon_picker(
         )
         .changed()
     {
-        ui.ctx().data_mut(|d| d.insert_temp(query_id, query.clone()));
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(query_id, query.clone()));
     }
     let q = query.trim().to_ascii_lowercase();
     ui.separator();
@@ -481,9 +491,11 @@ pub fn emoticon_picker(
                 } else {
                     ui.horizontal_wrapped(|ui| {
                         for s in items {
-                            let (r, resp) = ui.allocate_exact_size(vec2(52.0, 52.0), Sense::click());
+                            let (r, resp) =
+                                ui.allocate_exact_size(vec2(52.0, 52.0), Sense::click());
                             if resp.hovered() {
-                                ui.painter().rect_filled(r, t.corner_small(), t.surface_hover);
+                                ui.painter()
+                                    .rect_filled(r, t.corner_small(), t.surface_hover);
                             }
                             super::emoticons::sticker_cell(ui, t, r.shrink(4.0), &s.name);
                             if resp
@@ -508,9 +520,11 @@ pub fn emoticon_picker(
                 } else {
                     ui.horizontal_wrapped(|ui| {
                         for e in items {
-                            let (r, resp) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::click());
+                            let (r, resp) =
+                                ui.allocate_exact_size(vec2(30.0, 30.0), Sense::click());
                             if resp.hovered() {
-                                ui.painter().rect_filled(r, t.corner_small(), t.surface_hover);
+                                ui.painter()
+                                    .rect_filled(r, t.corner_small(), t.surface_hover);
                             }
                             super::emoticons::cell(ui, t, r.shrink(3.0), &e.name);
                             if resp
@@ -740,67 +754,67 @@ pub fn render_media(ui: &mut Ui, t: &Theme, text: &str, media: &[ChatMedia]) {
                 }
             }
             ChatMediaKind::Video => {
-                if let Some(id) = model::chat::youtube_id_from_url(&m.url) {
-                    if links::valid_youtube_id(&id).is_some() {
-                        ui.add_space(4.0);
-                        let thumb = format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg");
-                        let wdt = ui.available_width().min(320.0);
-                        let hgt = (wdt * 9.0 / 16.0).round();
-                        let (rect, resp) = ui.allocate_exact_size(vec2(wdt, hgt), Sense::click());
-                        w::image_or_skeleton(ui, t, rect, &thumb, t.corner_small());
-                        let hover = resp.hovered();
-                        ui.painter().circle_filled(
-                            rect.center(),
-                            22.0,
-                            if hover {
-                                t.accent
-                            } else {
-                                Color32::from_black_alpha(180)
-                            },
-                        );
-                        ui.painter().text(
-                            rect.center(),
-                            Align2::CENTER_CENTER,
-                            icons::PLAY,
-                            w::font(18.0),
-                            Color32::WHITE,
-                        );
-                        if resp
-                            .clone()
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .on_hover_text(&m.url)
-                            .clicked()
-                        {
-                            links::open_youtube(&id);
-                        }
-                        media_context_menu(resp, &m.url);
+                if let Some(id) = model::chat::youtube_id_from_url(&m.url)
+                    && links::valid_youtube_id(&id).is_some()
+                {
+                    ui.add_space(4.0);
+                    let thumb = format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg");
+                    let wdt = ui.available_width().min(320.0);
+                    let hgt = (wdt * 9.0 / 16.0).round();
+                    let (rect, resp) = ui.allocate_exact_size(vec2(wdt, hgt), Sense::click());
+                    w::image_or_skeleton(ui, t, rect, &thumb, t.corner_small());
+                    let hover = resp.hovered();
+                    ui.painter().circle_filled(
+                        rect.center(),
+                        22.0,
+                        if hover {
+                            t.accent
+                        } else {
+                            Color32::from_black_alpha(180)
+                        },
+                    );
+                    ui.painter().text(
+                        rect.center(),
+                        Align2::CENTER_CENTER,
+                        icons::PLAY,
+                        w::font(18.0),
+                        Color32::WHITE,
+                    );
+                    if resp
+                        .clone()
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text(&m.url)
+                        .clicked()
+                    {
+                        links::open_youtube(&id);
                     }
+                    media_context_menu(resp, &m.url);
                 }
             }
             ChatMediaKind::Link => {
-                if let Some(label) = m.label.as_deref().filter(|l| !l.trim().is_empty()) {
-                    if !text.contains(&m.url) {
-                        ui.add_space(3.0);
-                        let chip = ui
-                            .add(
-                                egui::Button::new(w::text(
-                                    format!("{}  {label}", icons::LINK),
-                                    12.5,
-                                    t.accent_text(),
-                                ))
-                                .fill(t.surface)
-                                .stroke(Stroke::new(1.0, t.border))
-                                .corner_radius(t.corner_small()),
-                            )
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .on_hover_text(&m.url);
-                        if chip.clicked() {
-                            if let Some(url) = links::validate_http_url(&m.url) {
-                                ui.ctx().open_url(egui::OpenUrl::new_tab(url.as_str()));
-                            }
-                        }
-                        media_context_menu(chip, &m.url);
+                if let Some(label) = m.label.as_deref().filter(|l| !l.trim().is_empty())
+                    && !text.contains(&m.url)
+                {
+                    ui.add_space(3.0);
+                    let chip = ui
+                        .add(
+                            egui::Button::new(w::text(
+                                format!("{}  {label}", icons::LINK),
+                                12.5,
+                                t.accent_text(),
+                            ))
+                            .fill(t.surface)
+                            .stroke(Stroke::new(1.0, t.border))
+                            .corner_radius(t.corner_small()),
+                        )
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text(&m.url);
+                    if chip.clicked()
+                        && let Some(url) = links::validate_http_url(&m.url)
+                    {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(url.as_str()));
                     }
+                    media_context_menu(chip, &m.url);
                 }
             }
         }

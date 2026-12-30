@@ -4,6 +4,7 @@ description = "High-level Steam session: login, presence, friends, owned library
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 
 [dependencies]
 tempfile = "3"
@@ -41,3 +42,6 @@ tracing-subscriber.workspace = true
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 rustix = { version = "1", features = ["fs"] }
+
+[lints]
+workspace = true

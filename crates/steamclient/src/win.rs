@@ -172,7 +172,7 @@ pub fn caller_module() -> Option<Option<String>> {
             std::ptr::null_mut(),
         )
     } as usize;
-    let ours = module_of(caller_module as usize);
+    let ours = module_of(caller_module as *const () as usize);
     frames[..n.min(frames.len())]
         .iter()
         .map(|&f| module_of(f as usize))

@@ -285,8 +285,6 @@ pub struct BigPicture {
     pub(crate) bar_hide: f32,
     /// When the screenshot viewer last changed picture, and which way.
     shot_since: (f64, f32),
-    /// The on-screen key pressed last, and when (it pops).
-    pub(crate) key_pop: Option<(Id, f64)>,
     /// Mouse wheel turned in the screenshot viewer, not yet a flip.
     shot_wheel: f32,
     /// Chat: whose conversation is open, whether it sticks to the newest
@@ -798,26 +796,34 @@ pub fn poll(app: &mut SteamApp, ctx: &egui::Context, visible: bool) -> bool {
                                 app.overlay.pad_focus = 0;
                             }
                             Press::Move(Dir::Up) => {
-                                if let Some(s) = &mut app.overlay.ingame && !app.overlay.pad_mode {
+                                if let Some(s) = &mut app.overlay.ingame
+                                    && !app.overlay.pad_mode
+                                {
                                     s.pad_step(0);
                                 } else {
                                     app.overlay.pad_focus = app.overlay.pad_focus.saturating_sub(1);
                                 }
                             }
                             Press::Move(Dir::Right) => {
-                                if let Some(s) = &mut app.overlay.ingame && !app.overlay.pad_mode {
+                                if let Some(s) = &mut app.overlay.ingame
+                                    && !app.overlay.pad_mode
+                                {
                                     s.pad_step(1);
                                 }
                             }
                             Press::Move(Dir::Down) => {
-                                if let Some(s) = &mut app.overlay.ingame && !app.overlay.pad_mode {
+                                if let Some(s) = &mut app.overlay.ingame
+                                    && !app.overlay.pad_mode
+                                {
                                     s.pad_step(2);
                                 } else {
                                     app.overlay.pad_focus = app.overlay.pad_focus.saturating_add(1);
                                 }
                             }
                             Press::Move(Dir::Left) => {
-                                if let Some(s) = &mut app.overlay.ingame && !app.overlay.pad_mode {
+                                if let Some(s) = &mut app.overlay.ingame
+                                    && !app.overlay.pad_mode
+                                {
                                     s.pad_step(3);
                                 }
                             }
@@ -1194,9 +1200,7 @@ impl BigPicture {
                     Press::A if typing && from_keys && prof_typing => {
                         self.profile.close_osk(&page);
                     }
-                    Press::A if typing && from_keys && plugin_typing => {
-                        self.plugins.submit = true
-                    }
+                    Press::A if typing && from_keys && plugin_typing => self.plugins.submit = true,
                     Press::A
                         if typing && from_keys && !chat && self.query.trim() != self.submitted =>
                     {
@@ -1512,10 +1516,10 @@ impl BigPicture {
                     f.app.state.steam_id,
                     &f.app.client,
                     visible_h,
-                ) {
-                    if outcome.changed && page == Page::Search {
-                        self.query_changed = now;
-                    }
+                ) && outcome.changed
+                    && page == Page::Search
+                {
+                    self.query_changed = now;
                 }
                 if !self.osk_open() || action == osk::OverlayAction::Submit {
                     break;
@@ -1523,7 +1527,7 @@ impl BigPicture {
             }
         } else {
             let mut hint_ui = ui.new_child(egui::UiBuilder::new().max_rect(screen));
-            self.hint_bar(&mut hint_ui, &mut f, screen);
+            self.hint_bar(&mut hint_ui, &f, screen);
         }
         if !self.active {
             return;
@@ -1584,26 +1588,24 @@ impl BigPicture {
             Page::ProfileEdit => Some(f.app.state.steam_id),
             _ => None,
         };
-        if let Some(pid) = profile_id {
-            if let Some(bg_url) = f
+        if let Some(pid) = profile_id
+            && let Some(bg_url) = f
                 .app
                 .state
                 .profiles
                 .get(&pid)
                 .and_then(|i| i.background.as_deref())
-            {
-                if w::paint_cover(ui, screen, bg_url, egui::CornerRadius::ZERO) {
-                    p.rect_filled(screen, 0.0, t.bg.gamma_multiply(0.58));
-                    w::gradient(
-                        &p,
-                        screen,
-                        t.bg.gamma_multiply(0.25),
-                        t.bg.gamma_multiply(0.88),
-                        false,
-                    );
-                    return;
-                }
-            }
+            && w::paint_cover(ui, screen, bg_url, egui::CornerRadius::ZERO)
+        {
+            p.rect_filled(screen, 0.0, t.bg.gamma_multiply(0.58));
+            w::gradient(
+                &p,
+                screen,
+                t.bg.gamma_multiply(0.25),
+                t.bg.gamma_multiply(0.88),
+                false,
+            );
+            return;
         }
 
         if let Page::Game(id) | Page::GameManage(id) = self.page() {
@@ -1758,7 +1760,9 @@ impl BigPicture {
                 pos2(rx - 22.0 * s, bar.center().y),
                 vec2(44.0 * s, 44.0 * s),
             );
-            let sv_hit = self.focus.item(ui, top_saver_id(), sv_r, screen, Place::Bar);
+            let sv_hit = self
+                .focus
+                .item(ui, top_saver_id(), sv_r, screen, Place::Bar);
             p.circle_filled(
                 sv_r.center(),
                 22.0 * s,
@@ -2406,14 +2410,13 @@ fn apply_field_overlay_action(
     if outcome.request_paste {
         ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
     }
-    if outcome.tab_dir != 0 && *page == Page::ProfileEdit {
-        if bp.profile.cycle_edit_field(outcome.tab_dir) {
-            if let Some(new_id) = typing_target_id(bp, page)
-                && let Some((osk, new_field)) = split_osk_field(bp, page)
-            {
-                osk.sync_target(new_id, new_field);
-            }
-        }
+    if outcome.tab_dir != 0
+        && *page == Page::ProfileEdit
+        && bp.profile.cycle_edit_field(outcome.tab_dir)
+        && let Some(new_id) = typing_target_id(bp, page)
+        && let Some((osk, new_field)) = split_osk_field(bp, page)
+    {
+        osk.sync_target(new_id, new_field);
     }
     if outcome.scroll_page != 0 {
         if matches!(page, Page::Chat(_)) {
@@ -2691,8 +2694,12 @@ mod layout_tests {
         // Offline and charging indicators, a running-game pill, and the full
         // set of interactive icons leave a narrow, off-center tab strip.
         let free = egui::Rangef::new(260.0, 790.0);
-        let (start, fit, gap, widths) =
-            fit_tabs(free, 640.0, 0.92 * 1.35, &[105.0, 150.0, 118.0, 170.0, 96.0]);
+        let (start, fit, gap, widths) = fit_tabs(
+            free,
+            640.0,
+            0.92 * 1.35,
+            &[105.0, 150.0, 118.0, 170.0, 96.0],
+        );
         let end = start + widths.iter().sum::<f32>() + gap * 4.0;
         assert!(start >= free.min && end <= free.max + 0.01);
         assert!((0.6..1.0).contains(&fit));

@@ -2,10 +2,10 @@
 //! events, timers, web requests, buttons on game pages, items in friends'
 //! menus, the plugin manager in Settings, and the permission prompt.
 
-use i18n::t;
 use client::{Command, Event};
 use egui::{Align, Layout, Sense, Ui, vec2};
 use extensions::{Ctx, Extension, Manifest, PageSpec};
+use i18n::t;
 use model::{AppId, Persona, PersonaState, SteamId, art};
 use plugins::{HostEvent, Permission, Plugin, Request, Snapshot, Widget};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -45,7 +45,10 @@ impl reqwest::dns::Resolve for PublicOnly {
     fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
         let host = name.as_str().to_string();
         Box::pin(async move {
-            let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host.as_str(), 0)).await?.filter(|a| !plugins::blocked_ip(a.ip())).collect();
+            let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host.as_str(), 0))
+                .await?
+                .filter(|a| !plugins::blocked_ip(a.ip()))
+                .collect();
             if addrs.is_empty() {
                 return Err(format!("'{host}' is on your own computer or network").into());
             }
@@ -59,7 +62,13 @@ const MAX_BODY: usize = 1024 * 1024;
 const MAX_ROW_DEPTH: usize = 8;
 
 /// Hosts any plugin may show images from (Steam's own image servers).
-const STEAM_IMAGES: [&str; 5] = ["steamstatic.com", "steampowered.com", "steamusercontent.com", "steamcommunity.com", "akamaihd.net"];
+const STEAM_IMAGES: [&str; 5] = [
+    "steamstatic.com",
+    "steampowered.com",
+    "steamusercontent.com",
+    "steamcommunity.com",
+    "akamaihd.net",
+];
 
 pub struct Plugins {
     dir: PathBuf,
@@ -139,22 +148,40 @@ struct StoreCache {
 
 impl StoreCache {
     /// Keep at most `max` entries, dropping the oldest.
-    fn trim<K: Clone + Eq + std::hash::Hash, V>(map: &mut HashMap<K, (std::time::Instant, V)>, max: usize) {
+    fn trim<K: Clone + Eq + std::hash::Hash, V>(
+        map: &mut HashMap<K, (std::time::Instant, V)>,
+        max: usize,
+    ) {
         while map.len() > max {
-            let Some(oldest) = map.iter().min_by_key(|(_, (at, _))| *at).map(|(k, _)| k.clone()) else { break };
+            let Some(oldest) = map
+                .iter()
+                .min_by_key(|(_, (at, _))| *at)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
             map.remove(&oldest);
         }
     }
 }
 
 fn store_price(p: &store::Price, text: Option<String>) -> plugins::StorePrice {
-    plugins::StorePrice { initial: p.initial, final_: p.final_, discount: p.discount, currency: p.currency.clone(), text }
+    plugins::StorePrice {
+        initial: p.initial,
+        final_: p.final_,
+        discount: p.discount,
+        currency: p.currency.clone(),
+        text,
+    }
 }
 
 fn store_app(d: store::Details) -> plugins::StoreApp {
     plugins::StoreApp {
         app_id: d.app_id,
-        price: d.price.as_ref().map(|p| store_price(p, d.price_text.clone())),
+        price: d
+            .price
+            .as_ref()
+            .map(|p| store_price(p, d.price_text.clone())),
         name: d.name,
         kind: d.kind,
         short_description: d.short_description,
@@ -242,7 +269,11 @@ impl Plugins {
     pub fn new(rt: tokio::runtime::Handle, egui: egui::Context) -> Self {
         let base = client::store::config_dir();
         let http = reqwest::Client::builder()
-            .user_agent(concat!("SteamOxide/", env!("CARGO_PKG_VERSION"), " (plugin)"))
+            .user_agent(concat!(
+                "SteamOxide/",
+                env!("CARGO_PKG_VERSION"),
+                " (plugin)"
+            ))
             .timeout(std::time::Duration::from_secs(plugins::MAX_TIMEOUT))
             .redirect(reqwest::redirect::Policy::none())
             // Through a proxy the names would be looked up there, unchecked.
@@ -284,12 +315,19 @@ impl Plugins {
         let next = self
             .next_tick
             .iter()
-            .filter(|(id, _)| self.list.iter().any(|p| p.manifest.id == **id && p.is_running()))
+            .filter(|(id, _)| {
+                self.list
+                    .iter()
+                    .any(|p| p.manifest.id == **id && p.is_running())
+            })
             .map(|(_, &t)| t)
             .chain(self.list.iter().filter_map(|p| p.next_timer()))
             .min();
         if let Some(next) = next {
-            self.egui.request_repaint_after(std::time::Duration::from_secs(next.saturating_sub(now).max(1)));
+            self.egui
+                .request_repaint_after(std::time::Duration::from_secs(
+                    next.saturating_sub(now).max(1),
+                ));
         }
     }
 
@@ -318,13 +356,27 @@ impl Plugins {
     /// Hosts a plugin may load `Widget::Image` URLs from: empty unless `network` is approved.
     fn image_hosts(&self, p: &Plugin) -> Vec<String> {
         let net_ok = p.manifest.permissions.contains(&Permission::Network)
-            && self.enabled.get(&p.manifest.id).is_some_and(|a| a.contains(&Permission::Network));
-        if net_ok { p.manifest.hosts.clone() } else { Vec::new() }
+            && self
+                .enabled
+                .get(&p.manifest.id)
+                .is_some_and(|a| a.contains(&Permission::Network));
+        if net_ok {
+            p.manifest.hosts.clone()
+        } else {
+            Vec::new()
+        }
     }
 
     /// Whether a running plugin has this permission.
     fn granted(&self, perm: Permission) -> bool {
-        self.list.iter().any(|p| p.is_running() && self.enabled.get(&p.manifest.id).is_some_and(|a| a.contains(&perm)) && p.manifest.permissions.contains(&perm))
+        self.list.iter().any(|p| {
+            p.is_running()
+                && self
+                    .enabled
+                    .get(&p.manifest.id)
+                    .is_some_and(|a| a.contains(&perm))
+                && p.manifest.permissions.contains(&perm)
+        })
     }
 
     /// True the first time `key` is asked for in a few minutes.
@@ -362,9 +414,12 @@ impl Plugins {
         // `--demo --enable-plugin=<id>`: run a plugin in the demo (previews
         // and screenshots; the demo saves nothing, so it's never kept).
         if std::env::args().any(|a| a == "--demo") {
-            for id in std::env::args().filter_map(|a| a.strip_prefix("--enable-plugin=").map(String::from)) {
+            for id in std::env::args()
+                .filter_map(|a| a.strip_prefix("--enable-plugin=").map(String::from))
+            {
                 if let Some(p) = self.list.iter().find(|p| p.manifest.id == id) {
-                    self.enabled.insert(id, p.manifest.permissions.iter().copied().collect());
+                    self.enabled
+                        .insert(id, p.manifest.permissions.iter().copied().collect());
                 }
             }
         }
@@ -382,7 +437,9 @@ impl Plugins {
     }
 
     fn start(&mut self, id: &str) {
-        let Some(approved) = self.enabled.get(id).cloned() else { return };
+        let Some(approved) = self.enabled.get(id).cloned() else {
+            return;
+        };
         if let Some(i) = self.list.iter().position(|p| p.manifest.id == id) {
             self.stop_plugin(i);
         }
@@ -420,24 +477,60 @@ impl Plugins {
                 Request::SendMessage(to, text) => ctx.send(Command::SendMessage { to, text }),
                 Request::Launch(app_id) => {
                     if let Some(g) = ctx.local.games.iter().find(|g| g.app_id == app_id) {
-                        ctx.send(Command::Launch { app_id, install_dir: g.install_dir.clone(), args: client::LaunchArgs::default() });
+                        ctx.send(Command::Launch {
+                            app_id,
+                            install_dir: g.install_dir.clone(),
+                            args: client::LaunchArgs::default(),
+                        });
                     }
                 }
                 Request::Navigate(page, arg) => ctx.navigate(&page, arg),
                 Request::Copy(text) => self.egui.copy_text(text),
-                Request::Http { id, method, url, body, headers, timeout } => self.fetch(p.manifest.id.clone(), id, method, url, body, headers, timeout),
+                Request::Http {
+                    id,
+                    method,
+                    url,
+                    body,
+                    headers,
+                    timeout,
+                } => self.fetch(
+                    p.manifest.id.clone(),
+                    id,
+                    method,
+                    url,
+                    body,
+                    headers,
+                    timeout,
+                ),
                 Request::HttpCancel(id) => {
-                    if let Some(task) = self.requests.lock().unwrap().remove(&(p.manifest.id.clone(), id)) {
+                    if let Some(task) = self
+                        .requests
+                        .lock()
+                        .unwrap()
+                        .remove(&(p.manifest.id.clone(), id))
+                    {
                         task.abort();
                     }
                 }
                 // shortcut: SteamOxide client lacks trade offer listing/responding commands yet.
                 Request::LoadTrades | Request::RespondTrade(_, _) => {}
-                Request::ReviewTrade(_) | Request::ProposeTrade { .. } => ctx.navigate("inventory", None),
+                Request::ReviewTrade(_) | Request::ProposeTrade { .. } => {
+                    ctx.navigate("inventory", None)
+                }
                 Request::LoadInventory(app_id, context_id) => {
                     let steam_id = ctx.state.steam_id;
-                    if !ctx.state.inventories.contains_key(&(steam_id, app_id, context_id)) && self.ask_once(format!("inv:{app_id}:{context_id}")) {
-                        ctx.send(Command::LoadInventory { steam_id, app_id, context_id, language: i18n::language().steam_name().to_string() });
+                    if !ctx
+                        .state
+                        .inventories
+                        .contains_key(&(steam_id, app_id, context_id))
+                        && self.ask_once(format!("inv:{app_id}:{context_id}"))
+                    {
+                        ctx.send(Command::LoadInventory {
+                            steam_id,
+                            app_id,
+                            context_id,
+                            language: i18n::language().steam_name().to_string(),
+                        });
                     }
                 }
                 Request::Prices(app_id, names) => {
@@ -445,12 +538,22 @@ impl Plugins {
                     let country = ctx.state.country.clone();
                     for hash_name in names {
                         if self.ask_once(format!("price:{app_id}:{hash_name}")) {
-                            ctx.send(Command::MarketPrice { app_id, hash_name, currency, country: country.clone(), full: false });
+                            ctx.send(Command::MarketPrice {
+                                app_id,
+                                hash_name,
+                                currency,
+                                country: country.clone(),
+                                full: false,
+                            });
                         }
                     }
                 }
-                Request::StoreDetails(app_id) => self.store_lookup(ctx, format!("app:{app_id}"), StoreLookup::Details(app_id)),
-                Request::StoreSearch(term) => self.store_lookup(ctx, format!("search:{term}"), StoreLookup::Search(term)),
+                Request::StoreDetails(app_id) => {
+                    self.store_lookup(ctx, format!("app:{app_id}"), StoreLookup::Details(app_id))
+                }
+                Request::StoreSearch(term) => {
+                    self.store_lookup(ctx, format!("search:{term}"), StoreLookup::Search(term))
+                }
                 Request::PauseDownload(app_id) => ctx.send(Command::PauseDownload { app_id }),
                 Request::ResumeDownload(app_id) => ctx.send(Command::ResumeDownload { app_id }),
                 Request::CancelDownload(app_id) => ctx.send(Command::CancelDownload { app_id }),
@@ -471,24 +574,56 @@ impl Plugins {
                     }
                 }
                 Request::LoadAchievements(app_id) => {
-                    if !ctx.state.achievement_list.contains_key(&app_id) && self.ask_once(format!("ach:{app_id}")) {
-                        ctx.send(Command::LoadAchievements { app_id, language: i18n::language().steam_name().to_string() });
+                    if !ctx.state.achievement_list.contains_key(&app_id)
+                        && self.ask_once(format!("ach:{app_id}"))
+                    {
+                        ctx.send(Command::LoadAchievements {
+                            app_id,
+                            language: i18n::language().steam_name().to_string(),
+                        });
                     }
                 }
                 Request::LoadAchievementProgress(ids) => {
-                    let app_ids: Vec<AppId> = ids.into_iter().filter(|id| !ctx.state.achievements.contains_key(id) && self.ask_once(format!("achp:{id}"))).collect();
+                    let app_ids: Vec<AppId> = ids
+                        .into_iter()
+                        .filter(|id| {
+                            !ctx.state.achievements.contains_key(id)
+                                && self.ask_once(format!("achp:{id}"))
+                        })
+                        .collect();
                     if !app_ids.is_empty() {
                         ctx.send(Command::LoadAchievementProgress { app_ids });
                     }
                 }
-                Request::SetAchievement { app_id, name, unlocked } => {
-                    ctx.send(Command::SetAchievement { app_id, name, unlocked });
+                Request::SetAchievement {
+                    app_id,
+                    name,
+                    unlocked,
+                } => {
+                    ctx.send(Command::SetAchievement {
+                        app_id,
+                        name,
+                        unlocked,
+                    });
                 }
-                Request::ResetStats { app_id, achievements_too } => {
-                    ctx.send(Command::ResetStats { app_id, achievements_too });
+                Request::ResetStats {
+                    app_id,
+                    achievements_too,
+                } => {
+                    ctx.send(Command::ResetStats {
+                        app_id,
+                        achievements_too,
+                    });
                 }
-                Request::IdleStart { app_ids, pause_on_launch } => {
-                    ctx.send(Command::IdleStart { app_ids, duration: None, pause_on_launch });
+                Request::IdleStart {
+                    app_ids,
+                    pause_on_launch,
+                } => {
+                    ctx.send(Command::IdleStart {
+                        app_ids,
+                        duration: None,
+                        pause_on_launch,
+                    });
                 }
                 Request::IdleStop => {
                     ctx.send(Command::IdleStop);
@@ -502,7 +637,11 @@ impl Plugins {
     /// not cached); plugins get an event when it arrives.
     fn store_lookup(&self, ctx: &Ctx, key: String, what: StoreLookup) {
         let country = ctx.state.country.to_lowercase();
-        let country = if country.is_empty() { "us".to_string() } else { country };
+        let country = if country.is_empty() {
+            "us".to_string()
+        } else {
+            country
+        };
         let language = i18n::language().steam_name().to_string();
         let locale = (country.clone(), language.clone());
         {
@@ -513,8 +652,14 @@ impl Plugins {
                 c.searches.clear();
             }
             let cached = match &what {
-                StoreLookup::Details(id) => c.details.get(id).is_some_and(|(at, r)| fresh(at, r.is_ok(), STORE_PAGE_TTL)),
-                StoreLookup::Search(t) => c.searches.get(t).is_some_and(|(at, r)| fresh(at, r.is_ok(), STORE_SEARCH_TTL)),
+                StoreLookup::Details(id) => c
+                    .details
+                    .get(id)
+                    .is_some_and(|(at, r)| fresh(at, r.is_ok(), STORE_PAGE_TTL)),
+                StoreLookup::Search(t) => c
+                    .searches
+                    .get(t)
+                    .is_some_and(|(at, r)| fresh(at, r.is_ok(), STORE_SEARCH_TTL)),
             };
             if cached || !c.loading.insert(key.clone()) {
                 return;
@@ -526,7 +671,11 @@ impl Plugins {
             let now = std::time::Instant::now();
             match what {
                 StoreLookup::Details(id) => {
-                    let r = api.details(id).await.map(store_app).map_err(|e| e.to_string());
+                    let r = api
+                        .details(id)
+                        .await
+                        .map(store_app)
+                        .map_err(|e| e.to_string());
                     let mut c = cache.lock().unwrap();
                     if c.locale == locale {
                         c.details.insert(id, (now, r));
@@ -540,7 +689,18 @@ impl Plugins {
                     let r = api
                         .search(&term)
                         .await
-                        .map(|items| items.into_iter().take(50).map(|i| plugins::StoreHit { app_id: i.app_id, name: i.name, header: i.header, price: store_price(&i.price, None) }).collect())
+                        .map(|items| {
+                            items
+                                .into_iter()
+                                .take(50)
+                                .map(|i| plugins::StoreHit {
+                                    app_id: i.app_id,
+                                    name: i.name,
+                                    header: i.header,
+                                    price: store_price(&i.price, None),
+                                })
+                                .collect()
+                        })
                         .map_err(|e| e.to_string());
                     let mut c = cache.lock().unwrap();
                     if c.locale == locale {
@@ -559,22 +719,44 @@ impl Plugins {
     /// back on a later frame (`tick`).
     // Matches the Request::Http payload fields directly without a single-use wrapper struct.
     #[allow(clippy::too_many_arguments)]
-    fn fetch(&self, plugin: String, id: u64, method: String, url: String, body: String, headers: Vec<(String, String)>, timeout: u64) {
+    fn fetch(
+        &self,
+        plugin: String,
+        id: u64,
+        method: String,
+        url: String,
+        body: String,
+        headers: Vec<(String, String)>,
+        timeout: u64,
+    ) {
         let generation = self.generation;
         let parsed = match validate_fetch_url(&url) {
             Ok(u) => u,
             Err(e) => {
-                self.replies.lock().unwrap().push((generation, plugin, id, 0, e, Vec::new()));
+                self.replies
+                    .lock()
+                    .unwrap()
+                    .push((generation, plugin, id, 0, e, Vec::new()));
                 self.egui.request_repaint();
                 return;
             }
         };
-        let (http, replies, egui, requests) = (self.http.clone(), self.replies.clone(), self.egui.clone(), self.requests.clone());
+        let (http, replies, egui, requests) = (
+            self.http.clone(),
+            self.replies.clone(),
+            self.egui.clone(),
+            self.requests.clone(),
+        );
         let key = (plugin.clone(), id);
         let mut tasks = self.requests.lock().unwrap();
         let task = self.rt.spawn(async move {
-            let method = reqwest::Method::from_bytes(method.as_bytes()).unwrap_or(reqwest::Method::GET);
-            let mut req = http.request(method, parsed).timeout(std::time::Duration::from_secs(timeout.clamp(1, plugins::MAX_TIMEOUT)));
+            let method =
+                reqwest::Method::from_bytes(method.as_bytes()).unwrap_or(reqwest::Method::GET);
+            let mut req = http
+                .request(method, parsed)
+                .timeout(std::time::Duration::from_secs(
+                    timeout.clamp(1, plugins::MAX_TIMEOUT),
+                ));
             for (k, v) in headers {
                 req = req.header(k, v);
             }
@@ -589,7 +771,15 @@ impl Plugins {
                         .iter()
                         .filter(|(k, _)| !matches!(k.as_str(), "set-cookie" | "set-cookie2"))
                         .take(32)
-                        .map(|(k, v)| (k.as_str().to_string(), String::from_utf8_lossy(v.as_bytes()).chars().take(1024).collect()))
+                        .map(|(k, v)| {
+                            (
+                                k.as_str().to_string(),
+                                String::from_utf8_lossy(v.as_bytes())
+                                    .chars()
+                                    .take(1024)
+                                    .collect(),
+                            )
+                        })
                         .collect();
                     let mut buf = Vec::new();
                     let mut read_err = None;
@@ -618,7 +808,10 @@ impl Plugins {
                 Err(e) => (0, e.to_string(), Vec::new()),
             };
             requests.lock().unwrap().remove(&(plugin.clone(), id));
-            replies.lock().unwrap().push((generation, plugin, id, status, text, headers));
+            replies
+                .lock()
+                .unwrap()
+                .push((generation, plugin, id, status, text, headers));
             egui.request_repaint();
         });
         tasks.insert(key, task.abort_handle());
@@ -626,10 +819,10 @@ impl Plugins {
 
     /// The data plugins see (rebuilt at most once a second: the library can be big).
     fn snapshot(&mut self, ctx: &Ctx) -> Snapshot {
-        if let Some((at, s)) = &self.snapshot {
-            if at.elapsed() < std::time::Duration::from_secs(1) {
-                return s.clone();
-            }
+        if let Some((at, s)) = &self.snapshot
+            && at.elapsed() < std::time::Duration::from_secs(1)
+        {
+            return s.clone();
         }
         let wants = Wants {
             trades: self.granted(Permission::TradesRead),
@@ -645,17 +838,22 @@ impl Plugins {
 
 /// Whether a game has achievements (or app info doesn't say).
 fn has_achievements(ctx: &Ctx, app_id: AppId) -> bool {
-    ctx.state.apps.as_ref().and_then(|a| a.get(&app_id)).is_none_or(|a| a.categories.is_empty() || a.categories.contains(&22))
+    ctx.state
+        .apps
+        .as_ref()
+        .and_then(|a| a.get(&app_id))
+        .is_none_or(|a| a.categories.is_empty() || a.categories.contains(&22))
 }
 
 /// Your games for plugins: owned ones with app info, plus what's on disk.
 fn library(ctx: &Ctx) -> Vec<plugins::GameInfo> {
     // Playtime of games that aren't installed comes from your profile's game
     // list, when it has been loaded.
-    let profile: HashMap<AppId, &model::PlayerGame> = match ctx.state.player_games.get(&ctx.state.steam_id) {
-        Some(Ok(list)) => list.iter().map(|g| (g.app_id, g)).collect(),
-        _ => HashMap::new(),
-    };
+    let profile: HashMap<AppId, &model::PlayerGame> =
+        match ctx.state.player_games.get(&ctx.state.steam_id) {
+            Some(Ok(list)) => list.iter().map(|g| (g.app_id, g)).collect(),
+            _ => HashMap::new(),
+        };
     super::entries(ctx.state, ctx.local)
         .into_iter()
         .map(|e| {
@@ -666,18 +864,24 @@ fn library(ctx: &Ctx) -> Vec<plugins::GameInfo> {
                 name: e.name.to_string(),
                 installed: on_disk.is_some(),
                 owned: e.owned.is_some(),
-                playtime_minutes: on_disk.and_then(|g| g.playtime_minutes).or(p.map(|g| g.playtime_minutes)).unwrap_or(0),
+                playtime_minutes: on_disk
+                    .and_then(|g| g.playtime_minutes)
+                    .or(p.map(|g| g.playtime_minutes))
+                    .unwrap_or(0),
                 playtime_2weeks: p.map(|g| g.playtime_2weeks),
-                last_played: on_disk.and_then(|g| g.last_played).or(p.and_then(|g| g.last_played)),
+                last_played: on_disk
+                    .and_then(|g| g.last_played)
+                    .or(p.and_then(|g| g.last_played)),
                 size_on_disk: on_disk.map(|g| g.size_on_disk),
                 last_updated: on_disk.and_then(|g| g.last_updated),
-                update_required: on_disk.is_some_and(|g| g.state == model::InstallState::UpdateRequired),
+                update_required: on_disk
+                    .is_some_and(|g| g.state == model::InstallState::UpdateRequired),
                 kind: e.owned.map(|a| a.kind.clone()).unwrap_or_default(),
                 genres: e.owned.map(|a| a.genres.clone()).unwrap_or_default(),
                 categories: e.owned.map(|a| a.categories.clone()).unwrap_or_default(),
                 deck: e.owned.map(|a| a.deck).unwrap_or(0),
                 // shortcut: SteamOxide OwnedApp has no os_list field.
-            os_list: String::new(),
+                os_list: String::new(),
                 icon: e.owned.and_then(|a| a.icon.clone()),
             }
         })
@@ -685,15 +889,31 @@ fn library(ctx: &Ctx) -> Vec<plugins::GameInfo> {
 }
 
 fn snapshot(ctx: &Ctx, wants: Wants, store: Option<&Mutex<StoreCache>>) -> Snapshot {
-    let Wants { trades, inventory, .. } = wants;
-    let me = ctx.state.me().map(|p| (p.steam_id, ctx.state.persona_name.clone(), p.state.label().to_string()));
+    let Wants {
+        trades, inventory, ..
+    } = wants;
+    let me = ctx.state.me().map(|p| {
+        (
+            p.steam_id,
+            ctx.state.persona_name.clone(),
+            p.state.label().to_string(),
+        )
+    });
     let friends = ctx
         .state
         .friend_list()
         .into_iter()
         .map(|p| {
-            let game = p.game_name.clone().or_else(|| p.game_app_id.and_then(|id| ctx.state.app_name(id).map(String::from)));
-            (p.steam_id, p.name.clone(), p.state.label().to_string(), game)
+            let game = p.game_name.clone().or_else(|| {
+                p.game_app_id
+                    .and_then(|id| ctx.state.app_name(id).map(String::from))
+            });
+            (
+                p.steam_id,
+                p.name.clone(),
+                p.state.label().to_string(),
+                game,
+            )
         })
         .collect();
     let library = Arc::new(library(ctx));
@@ -702,7 +922,12 @@ fn snapshot(ctx: &Ctx, wants: Wants, store: Option<&Mutex<StoreCache>>) -> Snaps
         .state
         .downloads
         .values()
-        .filter(|d| !matches!(d.phase, model::DownloadPhase::Done | model::DownloadPhase::Failed) && !ctx.state.download_queue.contains(&d.app_id))
+        .filter(|d| {
+            !matches!(
+                d.phase,
+                model::DownloadPhase::Done | model::DownloadPhase::Failed
+            ) && !ctx.state.download_queue.contains(&d.app_id)
+        })
         .map(|d| {
             let (done, total) = d.shown();
             plugins::DownloadInfo {
@@ -720,22 +945,40 @@ fn snapshot(ctx: &Ctx, wants: Wants, store: Option<&Mutex<StoreCache>>) -> Snaps
         })
         .collect();
     downloads.sort_by_key(|d| d.app_id);
-    downloads.extend(ctx.state.download_queue.iter().map(|&id| plugins::DownloadInfo {
-        app_id: id,
-        name: name(id),
-        // shortcut: SteamOxide State has no per-app set_aside progress map.
-        progress: 0.0,
-        queued: true,
-        phase: "queued",
-        ..Default::default()
-    }));
+    downloads.extend(
+        ctx.state
+            .download_queue
+            .iter()
+            .map(|&id| plugins::DownloadInfo {
+                app_id: id,
+                name: name(id),
+                // shortcut: SteamOxide State has no per-app set_aside progress map.
+                progress: 0.0,
+                queued: true,
+                phase: "queued",
+                ..Default::default()
+            }),
+    );
     let wishlist: Vec<(u32, u64)> = ctx.state.wishlist.clone().unwrap_or_default();
     let (store, searches, app_names) = match (wants.store, store) {
         (true, Some(cache)) => {
             let c = cache.lock().unwrap();
-            let store = c.details.iter().filter(|(_, (at, r))| fresh(at, r.is_ok(), STORE_PAGE_TTL)).map(|(id, (_, r))| (*id, r.clone())).collect();
-            let searches = c.searches.iter().filter(|(_, (at, r))| fresh(at, r.is_ok(), STORE_SEARCH_TTL)).map(|(k, (_, r))| (k.clone(), r.clone())).collect();
-            let names = wishlist.iter().filter_map(|(id, _)| ctx.state.app_name(*id).map(|n| (*id, n.to_string()))).collect();
+            let store = c
+                .details
+                .iter()
+                .filter(|(_, (at, r))| fresh(at, r.is_ok(), STORE_PAGE_TTL))
+                .map(|(id, (_, r))| (*id, r.clone()))
+                .collect();
+            let searches = c
+                .searches
+                .iter()
+                .filter(|(_, (at, r))| fresh(at, r.is_ok(), STORE_SEARCH_TTL))
+                .map(|(k, (_, r))| (k.clone(), r.clone()))
+                .collect();
+            let names = wishlist
+                .iter()
+                .filter_map(|(id, _)| ctx.state.app_name(*id).map(|n| (*id, n.to_string())))
+                .collect();
             (store, searches, names)
         }
         _ => Default::default(),
@@ -748,7 +991,12 @@ fn snapshot(ctx: &Ctx, wants: Wants, store: Option<&Mutex<StoreCache>>) -> Snaps
     let me_id = ctx.state.steam_id;
     let (inv, prices) = if inventory || trades.iter().len() > 0 {
         let inv = if inventory {
-            ctx.state.inventories.iter().filter(|((o, _, _), _)| *o == me_id).map(|((_, a, c), i)| ((*a, *c), i.items.clone())).collect()
+            ctx.state
+                .inventories
+                .iter()
+                .filter(|((o, _, _), _)| *o == me_id)
+                .map(|((_, a, c), i)| ((*a, *c), i.items.clone()))
+                .collect()
         } else {
             HashMap::new()
         };
@@ -756,15 +1004,30 @@ fn snapshot(ctx: &Ctx, wants: Wants, store: Option<&Mutex<StoreCache>>) -> Snaps
             .state
             .market_prices
             .iter()
-            .filter_map(|(k, v)| v.as_ref().ok().and_then(|p| p.lowest_sell.or_else(|| p.lowest.as_deref().and_then(model::parse_money))).map(|c| (k.clone(), c)))
+            .filter_map(|(k, v)| {
+                v.as_ref()
+                    .ok()
+                    .and_then(|p| {
+                        p.lowest_sell
+                            .or_else(|| p.lowest.as_deref().and_then(model::parse_money))
+                    })
+                    .map(|c| (k.clone(), c))
+            })
             .collect();
         (inv, prices)
     } else {
         (HashMap::new(), HashMap::new())
     };
-    let currency = model::currency(super::inventory::wallet_currency(ctx)).0.to_string();
+    let currency = model::currency(super::inventory::wallet_currency(ctx))
+        .0
+        .to_string();
     let (achievement_progress, achievements) = if wants.achievements {
-        let list = ctx.state.achievement_list.iter().map(|(&k, v)| (k, v.clone())).collect();
+        let list = ctx
+            .state
+            .achievement_list
+            .iter()
+            .map(|(&k, v)| (k, v.clone()))
+            .collect();
         (ctx.state.achievements.clone(), list)
     } else {
         Default::default()
@@ -812,7 +1075,14 @@ impl Extension for Plugins {
             .filter(|p| p.is_running())
             .filter_map(|p| {
                 let page = p.manifest.page.as_ref()?;
-                Some(PageSpec::new(format!("plugin:{}", p.manifest.id), page.title.clone(), icons::by_name(&page.icon)).order(200))
+                Some(
+                    PageSpec::new(
+                        format!("plugin:{}", p.manifest.id),
+                        page.title.clone(),
+                        icons::by_name(&page.icon),
+                    )
+                    .order(200),
+                )
             })
             .collect()
     }
@@ -825,22 +1095,40 @@ impl Extension for Plugins {
             Event::GameStarted { app_id } => {
                 host_events.push(HostEvent::GameStarted { app_id: *app_id });
                 // The list before playing, to see what's new when it closes.
-                if self.granted(Permission::AchievementsRead) && !self.achievement_watch.knows(*app_id) && has_achievements(ctx, *app_id) {
-                    ctx.send(Command::LoadAchievements { app_id: *app_id, language: i18n::language().steam_name().to_string() });
+                if self.granted(Permission::AchievementsRead)
+                    && !self.achievement_watch.knows(*app_id)
+                    && has_achievements(ctx, *app_id)
+                {
+                    ctx.send(Command::LoadAchievements {
+                        app_id: *app_id,
+                        language: i18n::language().steam_name().to_string(),
+                    });
                 }
             }
             Event::GameStopped { app_id } => {
                 host_events.push(HostEvent::GameStopped { app_id: *app_id });
-                if self.granted(Permission::AchievementsRead) && self.achievement_watch.knows(*app_id) {
-                    ctx.send(Command::LoadAchievements { app_id: *app_id, language: i18n::language().steam_name().to_string() });
+                if self.granted(Permission::AchievementsRead)
+                    && self.achievement_watch.knows(*app_id)
+                {
+                    ctx.send(Command::LoadAchievements {
+                        app_id: *app_id,
+                        language: i18n::language().steam_name().to_string(),
+                    });
                 }
             }
-            Event::Achievements { app_id, result: Ok(list) } if self.granted(Permission::AchievementsRead) => {
+            Event::Achievements {
+                app_id,
+                result: Ok(list),
+            } if self.granted(Permission::AchievementsRead) => {
                 host_events.extend(self.achievement_watch.update(*app_id, list));
             }
             Event::DownloadFinished { app_id, result } => {
                 self.download_watch.forget(*app_id);
-                host_events.push(HostEvent::DownloadFinished { app_id: *app_id, ok: result.is_ok(), error: result.clone().err() });
+                host_events.push(HostEvent::DownloadFinished {
+                    app_id: *app_id,
+                    ok: result.is_ok(),
+                    error: result.clone().err(),
+                });
             }
             Event::Download(d) => host_events.extend(self.download_watch.update(d)),
             Event::Wishlist(list) => {
@@ -850,21 +1138,34 @@ impl Extension for Plugins {
                 }
             }
             Event::Message(m) if m.from != ctx.state.steam_id => {
-                host_events.push(HostEvent::Message { steam_id: m.from, name: ctx.state.persona(m.from).name, text: m.text.clone() });
+                host_events.push(HostEvent::Message {
+                    steam_id: m.from,
+                    name: ctx.state.persona(m.from).name,
+                    text: m.text.clone(),
+                });
             }
             Event::Personas(list) => {
                 for p in list.iter().filter(|p| p.steam_id != ctx.state.steam_id) {
                     let online = p.state != PersonaState::Offline;
                     let now = (online, p.game_app_id, p.game_name.clone());
-                    let Some(prev) = self.seen.insert(p.steam_id, now.clone()) else { continue };
+                    let Some(prev) = self.seen.insert(p.steam_id, now.clone()) else {
+                        continue;
+                    };
                     let (steam_id, name) = (p.steam_id, p.name.clone());
                     if !prev.0 && online {
                         host_events.push(HostEvent::FriendOnline { steam_id, name });
                     } else if prev.0 && !online {
                         host_events.push(HostEvent::FriendOffline { steam_id, name });
                     } else if (prev.1, &prev.2) != (now.1, &now.2) {
-                        let game = now.2.clone().or_else(|| now.1.and_then(|id| ctx.state.app_name(id).map(String::from)));
-                        host_events.push(HostEvent::FriendGame { steam_id, name, game });
+                        let game = now.2.clone().or_else(|| {
+                            now.1
+                                .and_then(|id| ctx.state.app_name(id).map(String::from))
+                        });
+                        host_events.push(HostEvent::FriendGame {
+                            steam_id,
+                            name,
+                            game,
+                        });
                     }
                 }
             }
@@ -893,20 +1194,49 @@ impl Extension for Plugins {
         }
         // Answers to web requests.
         let replies = std::mem::take(&mut *self.replies.lock().unwrap());
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
         let due: Vec<usize> = (0..self.list.len())
             .filter(|&i| {
                 let p = &self.list[i];
-                p.is_running() && p.manifest.tick.is_some() && self.next_tick.get(&p.manifest.id).is_none_or(|t| now >= *t)
+                p.is_running()
+                    && p.manifest.tick.is_some()
+                    && self.next_tick.get(&p.manifest.id).is_none_or(|t| now >= *t)
             })
             .collect();
         // Installs and uninstalls (the disk scan changes the local list).
-        if self.granted(Permission::LibraryRead) && self.installed_checked.is_none_or(|t| t.elapsed() > std::time::Duration::from_secs(2)) {
+        if self.granted(Permission::LibraryRead)
+            && self
+                .installed_checked
+                .is_none_or(|t| t.elapsed() > std::time::Duration::from_secs(2))
+        {
             self.installed_checked = Some(std::time::Instant::now());
-            let now_installed: HashMap<AppId, String> = ctx.local.games.iter().map(|g| (g.app_id, g.name.clone())).collect();
+            let now_installed: HashMap<AppId, String> = ctx
+                .local
+                .games
+                .iter()
+                .map(|g| (g.app_id, g.name.clone()))
+                .collect();
             if let Some(before) = self.installed_seen.replace(now_installed.clone()) {
-                let mut events: Vec<HostEvent> = now_installed.iter().filter(|(id, _)| !before.contains_key(id)).map(|(id, name)| HostEvent::GameInstalled { app_id: *id, name: name.clone() }).collect();
-                events.extend(before.iter().filter(|(id, _)| !now_installed.contains_key(id)).map(|(id, name)| HostEvent::GameUninstalled { app_id: *id, name: name.clone() }));
+                let mut events: Vec<HostEvent> = now_installed
+                    .iter()
+                    .filter(|(id, _)| !before.contains_key(id))
+                    .map(|(id, name)| HostEvent::GameInstalled {
+                        app_id: *id,
+                        name: name.clone(),
+                    })
+                    .collect();
+                events.extend(
+                    before
+                        .iter()
+                        .filter(|(id, _)| !now_installed.contains_key(id))
+                        .map(|(id, name)| HostEvent::GameUninstalled {
+                            app_id: *id,
+                            name: name.clone(),
+                        }),
+                );
                 if !events.is_empty() {
                     self.snapshot = None;
                     let snap = self.snapshot(ctx);
@@ -923,7 +1253,9 @@ impl Extension for Plugins {
             }
         }
         // Plugin timers that are due.
-        let timers: Vec<usize> = (0..self.list.len()).filter(|&i| self.list[i].next_timer().is_some_and(|t| t <= now)).collect();
+        let timers: Vec<usize> = (0..self.list.len())
+            .filter(|&i| self.list[i].next_timer().is_some_and(|t| t <= now))
+            .collect();
         if !timers.is_empty() {
             let snap = self.snapshot(ctx);
             for i in timers {
@@ -963,7 +1295,11 @@ impl Extension for Plugins {
             if reply_gen != generation {
                 continue;
             }
-            if let Some(i) = self.list.iter().position(|p| p.manifest.id == plugin && p.is_running()) {
+            if let Some(i) = self
+                .list
+                .iter()
+                .position(|p| p.manifest.id == plugin && p.is_running())
+            {
                 self.list[i].set_snapshot(snap.clone());
                 self.list[i].http_done(id, status, body, headers);
                 self.handle(i, ctx);
@@ -972,7 +1308,8 @@ impl Extension for Plugins {
         for i in due {
             self.list[i].set_snapshot(snap.clone());
             if let Some(next) = self.list[i].tick(now) {
-                self.next_tick.insert(self.list[i].manifest.id.clone(), next);
+                self.next_tick
+                    .insert(self.list[i].manifest.id.clone(), next);
             }
             self.handle(i, ctx);
         }
@@ -988,7 +1325,18 @@ impl Extension for Plugins {
             let snap = self.snapshot(ctx);
             self.list[i].set_snapshot(snap);
             for item in self.list[i].game_actions(app_id) {
-                let r = w::button(ui, &t, Some(icons::PLUGS), &item.text, w::Kind::Secondary, w::Size::Md).on_hover_text(t!("From the {name} plugin", name = self.list[i].manifest.name));
+                let r = w::button(
+                    ui,
+                    &t,
+                    Some(icons::PLUGS),
+                    &item.text,
+                    w::Kind::Secondary,
+                    w::Size::Md,
+                )
+                .on_hover_text(t!(
+                    "From the {name} plugin",
+                    name = self.list[i].manifest.name
+                ));
                 if r.clicked() {
                     self.list[i].game_action(&item.id, app_id);
                 }
@@ -1020,32 +1368,54 @@ impl Extension for Plugins {
         let t = ctx.theme.clone();
         let id = page.trim_start_matches("plugin:").to_string();
         let snap = self.snapshot(ctx);
-        let Some(idx) = self.list.iter().position(|p| p.manifest.id == id) else { return };
+        let Some(idx) = self.list.iter().position(|p| p.manifest.id == id) else {
+            return;
+        };
         self.list[idx].set_snapshot(snap);
         let widgets = self.list[idx].page();
         let mut events = Vec::new();
         let hosts = self.image_hosts(&self.list[idx]);
         let mut inputs = std::mem::take(&mut self.inputs);
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            ui.add_space(26.0);
-            w::centered(ui, 900.0, 32.0, |ui| {
-                let p = &self.list[idx];
-                // Who made this and what it can do, always visible.
-                ui.horizontal(|ui| {
-                    w::pill(ui, t!("PLUGIN"), t.accent, t.accent.gamma_multiply(0.15));
-                    ui.label(w::text(t!("{name} {version} by {author}", name = p.manifest.name, version = p.manifest.version, author = if p.manifest.author.is_empty() { t!("an unknown author") } else { &p.manifest.author }), 12.5, t.text_faint));
-                    for perm in &p.manifest.permissions {
-                        w::pill(ui, perm.key(), t.text_dim, t.raised);
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.add_space(26.0);
+                w::centered(ui, 900.0, 32.0, |ui| {
+                    let p = &self.list[idx];
+                    // Who made this and what it can do, always visible.
+                    ui.horizontal(|ui| {
+                        w::pill(ui, t!("PLUGIN"), t.accent, t.accent.gamma_multiply(0.15));
+                        ui.label(w::text(
+                            t!(
+                                "{name} {version} by {author}",
+                                name = p.manifest.name,
+                                version = p.manifest.version,
+                                author = if p.manifest.author.is_empty() {
+                                    t!("an unknown author")
+                                } else {
+                                    &p.manifest.author
+                                }
+                            ),
+                            12.5,
+                            t.text_faint,
+                        ));
+                        for perm in &p.manifest.permissions {
+                            w::pill(ui, perm.key(), t.text_dim, t.raised);
+                        }
+                    });
+                    if let Some(e) = &p.error {
+                        ui.label(w::text(format!("{}  {e}", icons::WARNING), 13.0, t.danger));
                     }
+                    ui.add_space(10.0);
+                    let mut r = Render {
+                        plugin: &id,
+                        hosts: &hosts,
+                        inputs: &mut inputs,
+                        events: &mut events,
+                    };
+                    render(ui, &t, ctx, &widgets, &mut r, 0);
                 });
-                if let Some(e) = &p.error {
-                    ui.label(w::text(format!("{}  {e}", icons::WARNING), 13.0, t.danger));
-                }
-                ui.add_space(10.0);
-                let mut r = Render { plugin: &id, hosts: &hosts, inputs: &mut inputs, events: &mut events };
-                render(ui, &t, ctx, &widgets, &mut r, 0);
             });
-        });
         self.inputs = inputs;
         for e in events {
             dispatch(&mut self.list[idx], e);
@@ -1057,10 +1427,28 @@ impl Extension for Plugins {
         self.ensure_loaded();
         let t = ctx.theme.clone();
         ui.horizontal(|ui| {
-            if w::button(ui, &t, Some(icons::FOLDER), t!("Open plugins folder"), w::Kind::Secondary, w::Size::Sm).clicked() {
+            if w::button(
+                ui,
+                &t,
+                Some(icons::FOLDER),
+                t!("Open plugins folder"),
+                w::Kind::Secondary,
+                w::Size::Sm,
+            )
+            .clicked()
+            {
                 local::open_folder(&self.dir);
             }
-            if w::button(ui, &t, Some(icons::REFRESH), t!("Reload"), w::Kind::Secondary, w::Size::Sm).clicked() {
+            if w::button(
+                ui,
+                &t,
+                Some(icons::REFRESH),
+                t!("Reload"),
+                w::Kind::Secondary,
+                w::Size::Sm,
+            )
+            .clicked()
+            {
                 self.loaded = false;
                 self.ensure_loaded();
                 ctx.toast(t!("Plugins reloaded"));
@@ -1081,7 +1469,11 @@ impl Extension for Plugins {
                             ui.label(w::text_semibold(&m.name, 15.5, t.text));
                             ui.label(w::text(format!("v{}", m.version), 12.0, t.text_faint));
                             if !m.author.is_empty() {
-                                ui.label(w::text(t!("by {author}", author = m.author), 12.0, t.text_faint));
+                                ui.label(w::text(
+                                    t!("by {author}", author = m.author),
+                                    12.0,
+                                    t.text_faint,
+                                ));
                             }
                         });
                         ui.add(egui::Label::new(w::text(&m.description, 13.0, t.text_dim)).wrap());
@@ -1099,12 +1491,20 @@ impl Extension for Plugins {
                         ui.label(w::text(t!("No permissions"), 12.0, t.text_faint));
                     }
                     for perm in &m.permissions {
-                        let (fg, bg) = if perm.sensitive() { (t.away, t.away.gamma_multiply(0.15)) } else { (t.text_dim, t.raised) };
+                        let (fg, bg) = if perm.sensitive() {
+                            (t.away, t.away.gamma_multiply(0.15))
+                        } else {
+                            (t.text_dim, t.raised)
+                        };
                         w::pill(ui, perm.key(), fg, bg);
                     }
                 });
                 if m.permissions.contains(&Permission::Network) && !m.hosts.is_empty() {
-                    ui.label(w::text(t!("Connects to: {hosts}", hosts = m.hosts.join(", ")), 12.0, t.text_faint));
+                    ui.label(w::text(
+                        t!("Connects to: {hosts}", hosts = m.hosts.join(", ")),
+                        12.0,
+                        t.text_faint,
+                    ));
                 }
                 if let Some(e) = &p.error {
                     ui.add_space(4.0);
@@ -1113,14 +1513,27 @@ impl Extension for Plugins {
                 let logs = p.logs();
                 if !logs.is_empty() {
                     let open = self.show_logs.as_deref() == Some(&m.id);
-                    if ui.link(w::text(if open { t!("Hide log") } else { t!("Show log") }, 12.5, t.text_dim)).clicked() {
+                    if ui
+                        .link(w::text(
+                            if open { t!("Hide log") } else { t!("Show log") },
+                            12.5,
+                            t.text_dim,
+                        ))
+                        .clicked()
+                    {
                         self.show_logs = if open { None } else { Some(m.id.clone()) };
                     }
                     if open {
                         w::panel(&t).show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             for l in logs.iter().rev().take(30) {
-                                let color = if l.starts_with("error:") { t.danger } else if l.starts_with("warning:") { t.away } else { t.text_dim };
+                                let color = if l.starts_with("error:") {
+                                    t.danger
+                                } else if l.starts_with("warning:") {
+                                    t.away
+                                } else {
+                                    t.text_dim
+                                };
                                 ui.label(w::text(l, 12.0, color).monospace());
                             }
                         });
@@ -1132,13 +1545,33 @@ impl Extension for Plugins {
         for (path, e) in &self.broken {
             w::card(&t).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(w::text_semibold(path.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default(), 15.0, t.text));
-                ui.label(w::text(format!("{}  {}", icons::WARNING, t!("Can't load: {error}", error = e)), 12.5, t.danger));
+                ui.label(w::text_semibold(
+                    path.file_name()
+                        .map(|f| f.to_string_lossy().to_string())
+                        .unwrap_or_default(),
+                    15.0,
+                    t.text,
+                ));
+                ui.label(w::text(
+                    format!(
+                        "{}  {}",
+                        icons::WARNING,
+                        t!("Can't load: {error}", error = e)
+                    ),
+                    12.5,
+                    t.danger,
+                ));
             });
             ui.add_space(8.0);
         }
         if self.list.is_empty() && self.broken.is_empty() {
-            w::empty(ui, &t, icons::PLUGS, t!("No plugins installed"), t!("Drop a plugin folder into the plugins folder and press Reload."));
+            w::empty(
+                ui,
+                &t,
+                icons::PLUGS,
+                t!("No plugins installed"),
+                t!("Drop a plugin folder into the plugins folder and press Reload."),
+            );
         }
 
         match toggle_req {
@@ -1185,17 +1618,30 @@ impl Plugins {
             .filter(|p| p.in_bigpicture())
             .filter_map(|p| {
                 let page = p.manifest.page.as_ref()?;
-                Some(BigPicturePage { id: p.manifest.id.clone(), title: page.title.clone(), icon: page.icon.clone(), name: p.manifest.name.clone(), description: p.manifest.description.clone() })
+                Some(BigPicturePage {
+                    id: p.manifest.id.clone(),
+                    title: page.title.clone(),
+                    icon: page.icon.clone(),
+                    name: p.manifest.name.clone(),
+                    description: p.manifest.description.clone(),
+                })
             })
             .collect()
     }
 
     /// A Big Picture page's widgets (`None` if the plugin isn't running or
     /// didn't opt in).
-    pub fn bigpicture_page(&mut self, id: &str, ctx: &mut Ctx) -> Option<(PageHeader, Vec<Widget>)> {
+    pub fn bigpicture_page(
+        &mut self,
+        id: &str,
+        ctx: &mut Ctx,
+    ) -> Option<(PageHeader, Vec<Widget>)> {
         self.ensure_loaded();
         let snap = self.snapshot(ctx);
-        let idx = self.list.iter().position(|p| p.manifest.id == id && p.in_bigpicture())?;
+        let idx = self
+            .list
+            .iter()
+            .position(|p| p.manifest.id == id && p.in_bigpicture())?;
         self.list[idx].set_snapshot(snap);
         let widgets = self.list[idx].page_in(plugins::View::BigPicture);
         self.handle(idx, ctx);
@@ -1215,7 +1661,13 @@ impl Plugins {
 
     /// Something done on a plugin page in Big Picture.
     pub fn bigpicture_event(&mut self, id: &str, e: PageEvent, ctx: &mut Ctx) {
-        let Some(idx) = self.list.iter().position(|p| p.manifest.id == id && p.in_bigpicture()) else { return };
+        let Some(idx) = self
+            .list
+            .iter()
+            .position(|p| p.manifest.id == id && p.in_bigpicture())
+        else {
+            return;
+        };
         let snap = self.snapshot(ctx);
         self.list[idx].set_snapshot(snap);
         dispatch(&mut self.list[idx], e);
@@ -1232,15 +1684,32 @@ impl Plugins {
             }
             let snap = self.snapshot(ctx);
             self.list[i].set_snapshot(snap);
-            let (plugin, plugin_name) = (self.list[i].manifest.id.clone(), self.list[i].manifest.name.clone());
-            out.extend(self.list[i].game_actions(app_id).into_iter().map(|m| PluginItem { plugin: plugin.clone(), plugin_name: plugin_name.clone(), id: m.id, text: m.text }));
+            let (plugin, plugin_name) = (
+                self.list[i].manifest.id.clone(),
+                self.list[i].manifest.name.clone(),
+            );
+            out.extend(
+                self.list[i]
+                    .game_actions(app_id)
+                    .into_iter()
+                    .map(|m| PluginItem {
+                        plugin: plugin.clone(),
+                        plugin_name: plugin_name.clone(),
+                        id: m.id,
+                        text: m.text,
+                    }),
+            );
             self.handle(i, ctx);
         }
         out
     }
 
     pub fn game_item_clicked(&mut self, plugin: &str, id: &str, app_id: AppId, ctx: &mut Ctx) {
-        if let Some(i) = self.list.iter().position(|p| p.manifest.id == plugin && p.is_running()) {
+        if let Some(i) = self
+            .list
+            .iter()
+            .position(|p| p.manifest.id == plugin && p.is_running())
+        {
             let snap = self.snapshot(ctx);
             self.list[i].set_snapshot(snap);
             self.list[i].game_action(id, app_id);
@@ -1258,15 +1727,38 @@ impl Plugins {
             }
             let snap = self.snapshot(ctx);
             self.list[i].set_snapshot(snap);
-            let (plugin, plugin_name) = (self.list[i].manifest.id.clone(), self.list[i].manifest.name.clone());
-            out.extend(self.list[i].friend_menu(steam_id).into_iter().map(|m| PluginItem { plugin: plugin.clone(), plugin_name: plugin_name.clone(), id: m.id, text: m.text }));
+            let (plugin, plugin_name) = (
+                self.list[i].manifest.id.clone(),
+                self.list[i].manifest.name.clone(),
+            );
+            out.extend(
+                self.list[i]
+                    .friend_menu(steam_id)
+                    .into_iter()
+                    .map(|m| PluginItem {
+                        plugin: plugin.clone(),
+                        plugin_name: plugin_name.clone(),
+                        id: m.id,
+                        text: m.text,
+                    }),
+            );
             self.handle(i, ctx);
         }
         out
     }
 
-    pub fn friend_item_clicked(&mut self, plugin: &str, id: &str, steam_id: SteamId, ctx: &mut Ctx) {
-        if let Some(i) = self.list.iter().position(|p| p.manifest.id == plugin && p.is_running()) {
+    pub fn friend_item_clicked(
+        &mut self,
+        plugin: &str,
+        id: &str,
+        steam_id: SteamId,
+        ctx: &mut Ctx,
+    ) {
+        if let Some(i) = self
+            .list
+            .iter()
+            .position(|p| p.manifest.id == plugin && p.is_running())
+        {
             let snap = self.snapshot(ctx);
             self.list[i].set_snapshot(snap);
             self.list[i].friend_menu_click(id, steam_id);
@@ -1287,12 +1779,28 @@ pub(crate) fn tone_color(t: &Theme, tone: plugins::Tone) -> egui::Color32 {
 }
 
 /// Draw a chart's values in `rect` (both modes use it).
-pub(crate) fn paint_chart(p: &egui::Painter, rect: egui::Rect, kind: plugins::ChartKind, values: &[f64], color: egui::Color32, guide: egui::Color32, width: f32) {
+pub(crate) fn paint_chart(
+    p: &egui::Painter,
+    rect: egui::Rect,
+    kind: plugins::ChartKind,
+    values: &[f64],
+    color: egui::Color32,
+    guide: egui::Color32,
+    width: f32,
+) {
     if values.is_empty() {
         return;
     }
-    let lo = values.iter().copied().fold(f64::INFINITY, f64::min).min(0.0);
-    let hi = values.iter().copied().fold(f64::NEG_INFINITY, f64::max).max(0.0);
+    let lo = values
+        .iter()
+        .copied()
+        .fold(f64::INFINITY, f64::min)
+        .min(0.0);
+    let hi = values
+        .iter()
+        .copied()
+        .fold(f64::NEG_INFINITY, f64::max)
+        .max(0.0);
     let span = if hi - lo > 0.0 { hi - lo } else { 1.0 };
     let y = |v: f64| rect.bottom() - ((v - lo) / span) as f32 * rect.height();
     p.hline(rect.x_range(), y(0.0), egui::Stroke::new(1.0, guide));
@@ -1302,13 +1810,24 @@ pub(crate) fn paint_chart(p: &egui::Painter, rect: egui::Rect, kind: plugins::Ch
             for (i, v) in values.iter().enumerate() {
                 let x = rect.left() + slot * i as f32;
                 let (a, b) = (y(0.0), y(*v));
-                let bar = egui::Rect::from_min_max(egui::pos2(x + slot * 0.15, a.min(b)), egui::pos2(x + slot * 0.85, a.max(b)));
-                p.rect_filled(bar, egui::CornerRadius::same((slot * 0.15).min(4.0) as u8), color);
+                let bar = egui::Rect::from_min_max(
+                    egui::pos2(x + slot * 0.15, a.min(b)),
+                    egui::pos2(x + slot * 0.85, a.max(b)),
+                );
+                p.rect_filled(
+                    bar,
+                    egui::CornerRadius::same((slot * 0.15).min(4.0) as u8),
+                    color,
+                );
             }
         }
         plugins::ChartKind::Line => {
             let n = values.len().max(2) - 1;
-            let pts: Vec<egui::Pos2> = values.iter().enumerate().map(|(i, v)| egui::pos2(rect.left() + rect.width() * i as f32 / n as f32, y(*v))).collect();
+            let pts: Vec<egui::Pos2> = values
+                .iter()
+                .enumerate()
+                .map(|(i, v)| egui::pos2(rect.left() + rect.width() * i as f32 / n as f32, y(*v)))
+                .collect();
             if pts.len() == 1 {
                 p.circle_filled(pts[0], width * 1.5, color);
             } else {
@@ -1320,37 +1839,75 @@ pub(crate) fn paint_chart(p: &egui::Painter, rect: egui::Rect, kind: plugins::Ch
 
 impl Plugins {
     fn consent_dialog(&mut self, ui: &mut Ui, t: &Theme) {
-        let Some(id) = self.consent.clone() else { return };
+        let Some(id) = self.consent.clone() else {
+            return;
+        };
         let Some(p) = self.list.iter().find(|p| p.manifest.id == id) else {
             self.consent = None;
             return;
         };
-        let (name, perms, hosts) = (p.manifest.name.clone(), p.manifest.permissions.clone(), p.manifest.hosts.clone());
+        let (name, perms, hosts) = (
+            p.manifest.name.clone(),
+            p.manifest.permissions.clone(),
+            p.manifest.hosts.clone(),
+        );
         let network = perms.contains(&Permission::Network);
         let mut decision = None;
         egui::Modal::new(egui::Id::unique(("plugin-consent", &id))).show(ui.ctx(), |ui| {
             ui.set_width(440.0);
             ui.label(w::text(icons::SHIELD, 30.0, t.accent));
-            ui.label(w::text_bold(t!("Enable {name}?", name = name), 20.0, t.text));
+            ui.label(w::text_bold(
+                t!("Enable {name}?", name = name),
+                20.0,
+                t.text,
+            ));
             ui.add_space(4.0);
-            ui.label(w::text(t!("This plugin will be able to:"), 14.0, t.text_dim));
+            ui.label(w::text(
+                t!("This plugin will be able to:"),
+                14.0,
+                t.text_dim,
+            ));
             ui.add_space(6.0);
             if perms.is_empty() {
-                ui.label(w::text(t!("Nothing beyond showing its own page."), 14.0, t.text));
+                ui.label(w::text(
+                    t!("Nothing beyond showing its own page."),
+                    14.0,
+                    t.text,
+                ));
             }
             for perm in &perms {
                 ui.horizontal(|ui| {
                     let c = if perm.sensitive() { t.away } else { t.accent };
-                    ui.label(w::text(if perm.sensitive() { icons::WARNING } else { icons::CHECK }, 14.0, c));
+                    ui.label(w::text(
+                        if perm.sensitive() {
+                            icons::WARNING
+                        } else {
+                            icons::CHECK
+                        },
+                        14.0,
+                        c,
+                    ));
                     ui.label(w::text(i18n::tr_dyn(perm.describe()), 14.0, t.text));
                 });
                 if *perm == Permission::Network {
-                    let list = if hosts.is_empty() { t!("none listed, so nothing").to_string() } else { hosts.join(", ") };
-                    ui.label(w::text(t!("Websites: {hosts}", hosts = list), 12.5, t.text_dim));
+                    let list = if hosts.is_empty() {
+                        t!("none listed, so nothing").to_string()
+                    } else {
+                        hosts.join(", ")
+                    };
+                    ui.label(w::text(
+                        t!("Websites: {hosts}", hosts = list),
+                        12.5,
+                        t.text_dim,
+                    ));
                 }
             }
             ui.add_space(6.0);
-            let limits = if network { t!("It can't read your files or run programs.") } else { t!("It can't read your files, access the network, or run programs.") };
+            let limits = if network {
+                t!("It can't read your files or run programs.")
+            } else {
+                t!("It can't read your files, access the network, or run programs.")
+            };
             ui.label(w::text(limits, 12.5, t.text_faint));
             ui.add_space(14.0);
             ui.horizontal(|ui| {
@@ -1384,16 +1941,23 @@ struct Render<'a> {
 
 /// Images come from Steam's image servers, or the plugin's own hosts.
 pub(crate) fn image_allowed(url: &str, hosts: &[String]) -> bool {
-    let Some(rest) = url.strip_prefix("https://") else { return false };
-    let host = rest.split(['/', '?', '#', ':']).next().unwrap_or_default().to_ascii_lowercase();
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    let host = rest
+        .split(['/', '?', '#', ':'])
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
     if host.contains('@') {
         return false;
     }
     let under = |base: &str| host == base || host.ends_with(&format!(".{base}"));
-    STEAM_IMAGES.iter().any(|b| under(b)) || hosts.iter().any(|h| match h.strip_prefix("*.") {
-        Some(base) => under(base),
-        None => host == *h,
-    })
+    STEAM_IMAGES.iter().any(|b| under(b))
+        || hosts.iter().any(|h| match h.strip_prefix("*.") {
+            Some(base) => under(base),
+            None => host == *h,
+        })
 }
 
 fn render(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, widgets: &[Widget], r: &mut Render, depth: usize) {
@@ -1432,13 +1996,36 @@ fn render(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, widgets: &[Widget], r: &mut Ren
                 }
             }
             Widget::Game(id) => {
-                let name = ctx.state.app_name(*id).map(String::from).or_else(|| ctx.local.games.iter().find(|g| g.app_id == *id).map(|g| g.name.clone())).unwrap_or_else(|| t!("App {id}", id = id));
-                let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width().min(520.0), 90.0), Sense::click());
+                let name = ctx
+                    .state
+                    .app_name(*id)
+                    .map(String::from)
+                    .or_else(|| {
+                        ctx.local
+                            .games
+                            .iter()
+                            .find(|g| g.app_id == *id)
+                            .map(|g| g.name.clone())
+                    })
+                    .unwrap_or_else(|| t!("App {id}", id = id));
+                let (rect, resp) = ui.allocate_exact_size(
+                    vec2(ui.available_width().min(520.0), 90.0),
+                    Sense::click(),
+                );
                 ui.painter().rect_filled(rect, t.corner(), t.surface);
                 let img = egui::Rect::from_min_size(rect.min + vec2(10.0, 10.0), vec2(150.0, 70.0));
                 w::image_or_skeleton(ui, t, img, &art::header(*id), t.corner_small());
-                ui.painter().text(img.right_center() + vec2(16.0, 0.0), egui::Align2::LEFT_CENTER, name, w::font_semibold(16.0), t.text);
-                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                ui.painter().text(
+                    img.right_center() + vec2(16.0, 0.0),
+                    egui::Align2::LEFT_CENTER,
+                    name,
+                    w::font_semibold(16.0),
+                    t.text,
+                );
+                if resp
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
+                {
                     ctx.navigate("library", Some(id.to_string()));
                 }
             }
@@ -1446,7 +2033,14 @@ fn render(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, widgets: &[Widget], r: &mut Ren
                 // What's typed stays until the plugin is told (Enter, or leaving the field).
                 let key = (r.plugin.to_string(), id.clone());
                 let text = r.inputs.entry(key.clone()).or_insert_with(|| value.clone());
-                let resp = ui.add(egui::TextEdit::singleline(text).hint_text(hint.as_str()).desired_width(ui.available_width().min(420.0)).margin(vec2(10.0, 8.0))).with_edit_menu();
+                let resp = ui
+                    .add(
+                        egui::TextEdit::singleline(text)
+                            .hint_text(hint.as_str())
+                            .desired_width(ui.available_width().min(420.0))
+                            .margin(vec2(10.0, 8.0)),
+                    )
+                    .with_edit_menu();
                 if resp.lost_focus() && *text != *value {
                     r.events.push(PageEvent::Input(id.clone(), text.clone()));
                 } else if !resp.has_focus() && *text != *value && !resp.changed() {
@@ -1462,7 +2056,14 @@ fn render(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, widgets: &[Widget], r: &mut Ren
             }
             Widget::Link { text, page, arg } => {
                 if ui.link(w::text(text, 14.0, t.accent)).clicked() {
-                    let allowed = ["store", "library", "community", "profile", "downloads", "settings"];
+                    let allowed = [
+                        "store",
+                        "library",
+                        "community",
+                        "profile",
+                        "downloads",
+                        "settings",
+                    ];
                     if allowed.contains(&page.as_str()) || page.starts_with("plugin:") {
                         ctx.navigate(page, arg.clone());
                     }
@@ -1472,36 +2073,54 @@ fn render(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, widgets: &[Widget], r: &mut Ren
             Widget::Table { columns, rows } => {
                 w::card(t).show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    egui::Grid::new(ui.next_auto_id()).striped(true).spacing(vec2(18.0, 6.0)).show(ui, |ui| {
-                        for c in columns {
-                            ui.label(w::text_semibold(c, 13.0, t.text_dim));
-                        }
-                        if !columns.is_empty() {
-                            ui.end_row();
-                        }
-                        for row in rows {
-                            for cell in row {
-                                ui.label(w::text(cell, 13.5, t.text));
+                    egui::Grid::new(ui.next_auto_id())
+                        .striped(true)
+                        .spacing(vec2(18.0, 6.0))
+                        .show(ui, |ui| {
+                            for c in columns {
+                                ui.label(w::text_semibold(c, 13.0, t.text_dim));
                             }
-                            ui.end_row();
-                        }
-                    });
+                            if !columns.is_empty() {
+                                ui.end_row();
+                            }
+                            for row in rows {
+                                for cell in row {
+                                    ui.label(w::text(cell, 13.5, t.text));
+                                }
+                                ui.end_row();
+                            }
+                        });
                 });
             }
             Widget::Image { url, width, height } => {
-                let (rect, _) = ui.allocate_exact_size(vec2(width.min(ui.available_width()), *height), Sense::hover());
+                let (rect, _) = ui.allocate_exact_size(
+                    vec2(width.min(ui.available_width()), *height),
+                    Sense::hover(),
+                );
                 if image_allowed(url, r.hosts) {
                     w::image_or_skeleton(ui, t, rect, url, t.corner_small());
                 } else {
                     ui.painter().rect_filled(rect, t.corner_small(), t.raised);
-                    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, t!("Image not allowed"), w::font(12.0), t.text_faint);
+                    ui.painter().text(
+                        rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        t!("Image not allowed"),
+                        w::font(12.0),
+                        t.text_faint,
+                    );
                 }
             }
             Widget::Badge { text, tone } => {
                 let c = tone_color(t, *tone);
                 w::pill(ui, text, c, c.gamma_multiply(0.16));
             }
-            Widget::Metric { label, value, change, tone, hint } => {
+            Widget::Metric {
+                label,
+                value,
+                change,
+                tone,
+                hint,
+            } => {
                 w::card(t).show(ui, |ui| {
                     ui.vertical(|ui| {
                         ui.label(w::text(label, 12.5, t.text_dim));
@@ -1551,24 +2170,46 @@ fn render(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, widgets: &[Widget], r: &mut Ren
                     }
                 }
             }
-            Widget::Select { id, label, options, value } => {
+            Widget::Select {
+                id,
+                label,
+                options,
+                value,
+            } => {
                 ui.horizontal(|ui| {
                     if !label.is_empty() {
                         ui.label(w::text(label, 14.0, t.text));
                     }
-                    let shown = options.iter().find(|(v, _)| v == value).map(|o| o.1.clone()).unwrap_or_default();
-                    egui::ComboBox::from_id_salt((r.plugin, "select", id)).selected_text(shown).show_ui(ui, |ui| {
-                        for (v, l) in options {
-                            if ui.selectable_label(v == value, l).clicked() && v != value {
-                                r.events.push(PageEvent::Select(id.clone(), v.clone()));
+                    let shown = options
+                        .iter()
+                        .find(|(v, _)| v == value)
+                        .map(|o| o.1.clone())
+                        .unwrap_or_default();
+                    egui::ComboBox::from_id_salt((r.plugin, "select", id))
+                        .selected_text(shown)
+                        .show_ui(ui, |ui| {
+                            for (v, l) in options {
+                                if ui.selectable_label(v == value, l).clicked() && v != value {
+                                    r.events.push(PageEvent::Select(id.clone(), v.clone()));
+                                }
                             }
-                        }
-                    });
+                        });
                 });
             }
-            Widget::Slider { id, label, min, max, step, value } => {
+            Widget::Slider {
+                id,
+                label,
+                min,
+                max,
+                step,
+                value,
+            } => {
                 let mut v = *value;
-                let resp = ui.add(egui::Slider::new(&mut v, *min..=*max).step_by(*step).text(label.as_str()));
+                let resp = ui.add(
+                    egui::Slider::new(&mut v, *min..=*max)
+                        .step_by(*step)
+                        .text(label.as_str()),
+                );
                 // Tell the plugin once the handle is let go (not on every pixel).
                 if (resp.drag_stopped() || (resp.changed() && !resp.dragged())) && v != *value {
                     r.events.push(PageEvent::Slider(id.clone(), v));
@@ -1586,11 +2227,19 @@ fn render(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, widgets: &[Widget], r: &mut Ren
                 });
             }
             Widget::Avatar { steam_id, size } => {
-                let hash = ctx.state.personas.get(steam_id).and_then(|p| p.avatar_hash.clone());
+                let hash = ctx
+                    .state
+                    .personas
+                    .get(steam_id)
+                    .and_then(|p| p.avatar_hash.clone());
                 w::avatar(ui, t, &art::avatar_full(hash.as_deref()), *size, None);
             }
             Widget::Empty { icon, title, text } => {
-                let icon = if icon.is_empty() { icons::PLUGS } else { icons::by_name(icon) };
+                let icon = if icon.is_empty() {
+                    icons::PLUGS
+                } else {
+                    icons::by_name(icon)
+                };
                 w::empty(ui, t, icon, title, text);
             }
             Widget::Loading(text) => {
@@ -1601,25 +2250,67 @@ fn render(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, widgets: &[Widget], r: &mut Ren
                     }
                 });
             }
-            Widget::Chart { kind, values, labels, height } => {
+            Widget::Chart {
+                kind,
+                values,
+                labels,
+                height,
+            } => {
                 w::card(t).show(ui, |ui| {
-                    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width().min(900.0), *height), Sense::hover());
-                    paint_chart(ui.painter(), rect.shrink(4.0), *kind, values, t.accent, t.border, 2.0);
+                    let (rect, resp) = ui.allocate_exact_size(
+                        vec2(ui.available_width().min(900.0), *height),
+                        Sense::hover(),
+                    );
+                    paint_chart(
+                        ui.painter(),
+                        rect.shrink(4.0),
+                        *kind,
+                        values,
+                        t.accent,
+                        t.border,
+                        2.0,
+                    );
                     // Pointing at a point shows its label and value.
                     if let Some(pos) = resp.hover_pos().filter(|_| !values.is_empty()) {
-                        let i = (((pos.x - rect.left()) / rect.width()) * values.len() as f32).floor().clamp(0.0, values.len() as f32 - 1.0) as usize;
+                        let i = (((pos.x - rect.left()) / rect.width()) * values.len() as f32)
+                            .floor()
+                            .clamp(0.0, values.len() as f32 - 1.0)
+                            as usize;
                         let label = labels.get(i).cloned().unwrap_or_default();
-                        resp.on_hover_text(format!("{label} {}", plugins::format_number(values[i])).trim().to_string());
+                        resp.on_hover_text(
+                            format!("{label} {}", plugins::format_number(values[i]))
+                                .trim()
+                                .to_string(),
+                        );
                     }
                 });
             }
             Widget::Sparkline(values) => {
                 let (rect, _) = ui.allocate_exact_size(vec2(120.0, 32.0), Sense::hover());
-                paint_chart(ui.painter(), rect.shrink(2.0), plugins::ChartKind::Line, values, t.accent, egui::Color32::TRANSPARENT, 1.5);
+                paint_chart(
+                    ui.painter(),
+                    rect.shrink(2.0),
+                    plugins::ChartKind::Line,
+                    values,
+                    t.accent,
+                    egui::Color32::TRANSPARENT,
+                    1.5,
+                );
             }
             Widget::Tooltip { text, item } => {
                 if depth < MAX_ROW_DEPTH {
-                    let resp = ui.scope(|ui| render(ui, t, ctx, std::slice::from_ref(item.as_ref()), r, depth + 1)).response;
+                    let resp = ui
+                        .scope(|ui| {
+                            render(
+                                ui,
+                                t,
+                                ctx,
+                                std::slice::from_ref(item.as_ref()),
+                                r,
+                                depth + 1,
+                            )
+                        })
+                        .response;
                     resp.on_hover_text(text.as_str());
                 }
             }
@@ -1658,13 +2349,36 @@ fn on_http(id, status, body) {
         std::fs::write(dir.join("main.rhai"), script).unwrap();
         let mut p = plugins::Plugin::load(&dir).unwrap();
         // A wishlist of three well-known games.
-        p.set_snapshot(plugins::Snapshot { wishlist: vec![(440, 0), (620, 0), (1145360, 0)], ..Default::default() });
+        p.set_snapshot(plugins::Snapshot {
+            wishlist: vec![(440, 0), (620, 0), (1145360, 0)],
+            ..Default::default()
+        });
         let approved = p.manifest.permissions.iter().copied().collect();
         p.start(&approved, Default::default());
         assert!(p.error.is_none(), "{:?}", p.error);
         let reqs = p.drain();
-        let Some(plugins::Request::Http { id, method, url, body, headers, timeout }) = reqs.into_iter().find(|r| matches!(r, plugins::Request::Http { .. })) else { panic!("no request") };
-        host.fetch("wishlist-sales-live".into(), id, method, url, body, headers, timeout);
+        let Some(plugins::Request::Http {
+            id,
+            method,
+            url,
+            body,
+            headers,
+            timeout,
+        }) = reqs
+            .into_iter()
+            .find(|r| matches!(r, plugins::Request::Http { .. }))
+        else {
+            panic!("no request")
+        };
+        host.fetch(
+            "wishlist-sales-live".into(),
+            id,
+            method,
+            url,
+            body,
+            headers,
+            timeout,
+        );
         let reply = (0..100)
             .find_map(|_| {
                 std::thread::sleep(std::time::Duration::from_millis(200));
@@ -1675,7 +2389,10 @@ fn on_http(id, status, body) {
         p.http_done(reply.2, reply.3, reply.4, reply.5);
         assert!(p.error.is_none(), "{:?}", p.error);
         let saved = p.take_storage().unwrap();
-        assert!(saved.contains_key("checked") && saved.contains_key("sales"), "{saved:?}");
+        assert!(
+            saved.contains_key("checked") && saved.contains_key("sales"),
+            "{saved:?}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1683,7 +2400,9 @@ fn on_http(id, status, body) {
     fn store_cache_keeps_the_newest_and_retries_failures_soon() {
         use std::time::{Duration, Instant};
         let now = Instant::now();
-        let mut m: std::collections::HashMap<u32, (Instant, ())> = (0..10u32).map(|i| (i, (now - Duration::from_secs(100 - i as u64), ()))).collect();
+        let mut m: std::collections::HashMap<u32, (Instant, ())> = (0..10u32)
+            .map(|i| (i, (now - Duration::from_secs(100 - i as u64), ())))
+            .collect();
         super::StoreCache::trim(&mut m, 3);
         let mut left: Vec<u32> = m.keys().copied().collect();
         left.sort();
@@ -1691,7 +2410,10 @@ fn on_http(id, status, body) {
 
         let old = now - Duration::from_secs(120);
         assert!(super::fresh(&old, true, 3600), "a page is good for an hour");
-        assert!(!super::fresh(&old, false, 3600), "a failure is asked again after a minute");
+        assert!(
+            !super::fresh(&old, false, 3600),
+            "a failure is asked again after a minute"
+        );
     }
 
     #[test]
@@ -1704,21 +2426,43 @@ fn on_http(id, status, body) {
 
     #[test]
     fn images_only_from_allowed_hosts() {
-        let hosts = vec!["api.example.com".to_string(), "*.cdn.example.com".to_string()];
-        assert!(super::image_allowed("https://shared.akamai.steamstatic.com/x.jpg", &hosts));
-        assert!(super::image_allowed("https://img.cdn.example.com/a.png", &hosts));
-        assert!(super::image_allowed("https://api.example.com/a.png", &hosts));
-        assert!(!super::image_allowed("http://cdn.cloudflare.steamstatic.com/x.jpg", &hosts));
-        assert!(!super::image_allowed("https://steamstatic.com.evil.com/x.jpg", &hosts));
+        let hosts = vec![
+            "api.example.com".to_string(),
+            "*.cdn.example.com".to_string(),
+        ];
+        assert!(super::image_allowed(
+            "https://shared.akamai.steamstatic.com/x.jpg",
+            &hosts
+        ));
+        assert!(super::image_allowed(
+            "https://img.cdn.example.com/a.png",
+            &hosts
+        ));
+        assert!(super::image_allowed(
+            "https://api.example.com/a.png",
+            &hosts
+        ));
+        assert!(!super::image_allowed(
+            "http://cdn.cloudflare.steamstatic.com/x.jpg",
+            &hosts
+        ));
+        assert!(!super::image_allowed(
+            "https://steamstatic.com.evil.com/x.jpg",
+            &hosts
+        ));
         assert!(!super::image_allowed("https://evil.com/x.jpg", &hosts));
-        assert!(!super::image_allowed("https://img.cdn.example.com/a.png", &[]));
+        assert!(!super::image_allowed(
+            "https://img.cdn.example.com/a.png",
+            &[]
+        ));
         assert!(!super::image_allowed("https://user@evil.com/x.jpg", &hosts));
     }
 
     fn temp_host(rt: &tokio::runtime::Runtime) -> super::Plugins {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let base = std::env::temp_dir().join(format!("sir-desktop-plugins-{}-{n}", std::process::id()));
+        let base =
+            std::env::temp_dir().join(format!("sir-desktop-plugins-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let mut host = super::Plugins::new(rt.handle().clone(), egui::Context::default());
         host.dir = base.join("plugins");
@@ -1736,17 +2480,31 @@ fn on_http(id, status, body) {
         std::fs::create_dir_all(&pdir).unwrap();
         std::fs::write(zdir.join("plugin.toml"), "id = \"zero\"\nname = \"Zero\"\n").unwrap();
         std::fs::write(zdir.join("main.rhai"), "fn on_load() { log(\"ok\"); }").unwrap();
-        std::fs::write(pdir.join("plugin.toml"), "id = \"priv\"\nname = \"Priv\"\npermissions = [\"chat.write\"]\n").unwrap();
-        std::fs::write(pdir.join("main.rhai"), "fn on_load() { log(\"should-not-run\"); }").unwrap();
+        std::fs::write(
+            pdir.join("plugin.toml"),
+            "id = \"priv\"\nname = \"Priv\"\npermissions = [\"chat.write\"]\n",
+        )
+        .unwrap();
+        std::fs::write(
+            pdir.join("main.rhai"),
+            "fn on_load() { log(\"should-not-run\"); }",
+        )
+        .unwrap();
 
         use extensions::Extension;
         host.load("[\"zero\", \"priv\"]");
         host.ensure_loaded();
 
         let zero = host.list.iter().find(|p| p.manifest.id == "zero").unwrap();
-        assert!(zero.is_running(), "0-permission plugin may keep legacy enablement");
+        assert!(
+            zero.is_running(),
+            "0-permission plugin may keep legacy enablement"
+        );
         let priv_p = host.list.iter().find(|p| p.manifest.id == "priv").unwrap();
-        assert!(!priv_p.is_running(), "privileged plugin must not start from legacy BTreeSet JSON");
+        assert!(
+            !priv_p.is_running(),
+            "privileged plugin must not start from legacy BTreeSet JSON"
+        );
         assert!(!host.enabled.contains_key("priv"));
         assert_eq!(host.consent.as_deref(), Some("priv"));
         let _ = std::fs::remove_dir_all(host.dir.parent().unwrap());
@@ -1759,12 +2517,22 @@ fn on_http(id, status, body) {
         let mut host = temp_host(&rt);
         let pdir = host.dir.join("escalate");
         std::fs::create_dir_all(&pdir).unwrap();
-        std::fs::write(pdir.join("plugin.toml"), "id = \"escalate\"\nname = \"Esc\"\npermissions = [\"notifications\"]\n").unwrap();
+        std::fs::write(
+            pdir.join("plugin.toml"),
+            "id = \"escalate\"\nname = \"Esc\"\npermissions = [\"notifications\"]\n",
+        )
+        .unwrap();
         std::fs::write(pdir.join("main.rhai"), "fn on_load() { notify(\"hi\"); }").unwrap();
 
         host.load("{\"escalate\":[\"notifications\"]}");
         host.ensure_loaded();
-        assert!(host.list.iter().find(|p| p.manifest.id == "escalate").unwrap().is_running());
+        assert!(
+            host.list
+                .iter()
+                .find(|p| p.manifest.id == "escalate")
+                .unwrap()
+                .is_running()
+        );
 
         std::fs::write(
             pdir.join("plugin.toml"),
@@ -1775,8 +2543,15 @@ fn on_http(id, status, body) {
         host.consent = None;
         host.ensure_loaded();
 
-        let p = host.list.iter().find(|p| p.manifest.id == "escalate").unwrap();
-        assert!(!p.is_running(), "escalated plugin must stop and require fresh consent");
+        let p = host
+            .list
+            .iter()
+            .find(|p| p.manifest.id == "escalate")
+            .unwrap();
+        assert!(
+            !p.is_running(),
+            "escalated plugin must stop and require fresh consent"
+        );
         assert!(!host.enabled.contains_key("escalate"));
         assert_eq!(host.consent.as_deref(), Some("escalate"));
         let _ = std::fs::remove_dir_all(host.dir.parent().unwrap());
@@ -1791,7 +2566,10 @@ fn on_http(id, status, body) {
             "https://[::ffff:127.0.0.1]/",
             "file:///etc/passwd",
         ] {
-            assert!(super::validate_fetch_url(bad).is_err(), "expected reject for {bad}");
+            assert!(
+                super::validate_fetch_url(bad).is_err(),
+                "expected reject for {bad}"
+            );
         }
         assert!(super::validate_fetch_url("https://api.example.com/data").is_ok());
     }

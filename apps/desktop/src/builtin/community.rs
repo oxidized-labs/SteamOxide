@@ -362,10 +362,10 @@ impl Community {
                             ))
                             .sense(Sense::click()),
                         );
-                        if let Some(game) = p.game_app_id.filter(|_| p.in_game()) {
-                            if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                                ctx.act(crate::shell::game_page(ctx.state, game));
-                            }
+                        if let Some(game) = p.game_app_id.filter(|_| p.in_game())
+                            && r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+                        {
+                            ctx.act(crate::shell::game_page(ctx.state, game));
                         }
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -510,7 +510,8 @@ pub(super) fn chat_attachment_menu(
             t!("Send {name} to this chat?", name = name)
         }
         ChatAttachment::LastScreenshot => {
-            t!("Send your most recent local Steam or SteamOxide screenshot to this chat?").to_string()
+            t!("Send your most recent local Steam or SteamOxide screenshot to this chat?")
+                .to_string()
         }
         ChatAttachment::TradeOfferUrl => {
             t!("Share your Steam trade offer URL with this chat?").to_string()
@@ -779,10 +780,7 @@ fn message(
             ui.horizontal(|ui| {
                 for emoji in ["👍", "❤️", "😂", "😮", "😢", "🔥"] {
                     if ui.small_button(emoji).clicked() {
-                        let already = m
-                            .reactions
-                            .iter()
-                            .any(|r| r.reaction == emoji && r.reacted);
+                        let already = m.reactions.iter().any(|r| r.reaction == emoji && r.reacted);
                         client.send(Command::UpdateFriendReaction {
                             friend: m.friend,
                             timestamp: m.time as u32,
@@ -1069,7 +1067,7 @@ impl Community {
                         |ui| {
                             ui.set_width(220.0);
                             ui.label(w::caption_text(
-                                &t,
+                                t,
                                 &format!("{}  {}", icons::USERS, w::sentence_case(t!("FRIENDS"))),
                             ));
                             ui.add_space(4.0);
@@ -1328,7 +1326,7 @@ impl Community {
             ui,
             t,
             &mut self.search,
-            &t!("Search friends by name or game"),
+            t!("Search friends by name or game"),
             420.0,
         );
         ui.add_space(14.0);
@@ -1520,7 +1518,7 @@ impl Community {
         let code = (ctx.state.steam_id & 0xFFFF_FFFF).to_string();
         w::panel(t).show(ui, |ui| {
             ui.set_width(ui.available_width().min(620.0));
-            ui.label(w::caption_text(&t, t!("YOUR FRIEND CODE")));
+            ui.label(w::caption_text(t, t!("YOUR FRIEND CODE")));
             ui.horizontal(|ui| {
                 ui.label(w::text_bold(&code, 24.0, t.text));
                 if w::button(
@@ -1546,19 +1544,18 @@ impl Community {
         ui.add_space(12.0);
         w::panel(t).show(ui, |ui| {
             ui.set_width(ui.available_width().min(620.0));
-            ui.label(w::caption_text(&t, t!("ADD BY FRIEND CODE OR PROFILE LINK")));
+            ui.label(w::caption_text(t, t!("ADD BY FRIEND CODE OR PROFILE LINK")));
             ui.add_space(4.0);
             let target = parse_friend(&self.add);
             ui.horizontal(|ui| {
                 ui.add(egui::TextEdit::singleline(&mut self.add).hint_text(t!("e.g. 836957442 or steamcommunity.com/profiles/…")).desired_width(380.0).margin(vec2(10.0, 8.0))).with_edit_menu();
                 ui.add_enabled_ui(target.is_some(), |ui| {
-                    if w::button(ui, t, Some(icons::USER_PLUS), t!("Send invite"), w::Kind::Primary, w::Size::Md).clicked() {
-                        if let Some(id) = target {
+                    if w::button(ui, t, Some(icons::USER_PLUS), t!("Send invite"), w::Kind::Primary, w::Size::Md).clicked()
+                        && let Some(id) = target {
                             ctx.send(client::Command::AddFriend { steam_id: id });
                             ctx.toast(t!("Friend invite sent"));
                             self.add.clear();
                         }
-                    }
                 });
             });
             if !self.add.trim().is_empty() && target.is_none() {
@@ -1638,7 +1635,8 @@ impl Community {
                                     w::Size::Sm,
                                 )
                                 .clicked()
-                                    && let Some(cmd) = crate::builtin::hub::answer_invite(*id, false)
+                                    && let Some(cmd) =
+                                        crate::builtin::hub::answer_invite(*id, false)
                                 {
                                     ctx.send(cmd);
                                 }

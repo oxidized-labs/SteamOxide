@@ -64,7 +64,10 @@ impl OverGame {
         let idle = self.watch.get_or_insert_with(Watch::new).idle();
         if let Some(on) = self.on.as_ref() {
             let conn_lost = on.inside && app.overlay.ingame.is_none();
-            if conn_lost || !app.overlay.game_front || app.overlay.open || self.ended() == Some(true)
+            if conn_lost
+                || !app.overlay.game_front
+                || app.overlay.open
+                || self.ended() == Some(true)
             {
                 self.stop();
             }
@@ -106,7 +109,12 @@ impl OverGame {
 
 /// Update over-game screensaver lifecycle state (safe to run from `App::logic`).
 pub fn update(app: &mut SteamApp, ctx: &egui::Context) {
-    let was_standalone = app.bigpicture.over_game.on.as_ref().is_some_and(|on| !on.inside);
+    let was_standalone = app
+        .bigpicture
+        .over_game
+        .on
+        .as_ref()
+        .is_some_and(|on| !on.inside);
     let was_inside = app.bigpicture.over_game.inside();
     let mut og = std::mem::take(&mut app.bigpicture.over_game);
     og.update(app);
@@ -154,7 +162,11 @@ pub fn in_game(app: &mut SteamApp, ui: &mut egui::Ui) {
     let mut og = std::mem::take(&mut app.bigpicture.over_game);
     if og.ended() == Some(false) {
         let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("over-game-saver"));
-        let mut top = ui.new_child(egui::UiBuilder::new().layer_id(layer).max_rect(ui.max_rect()));
+        let mut top = ui.new_child(
+            egui::UiBuilder::new()
+                .layer_id(layer)
+                .max_rect(ui.max_rect()),
+        );
         og.draw(app, &mut top);
     } else {
         ui.ctx().request_repaint();
@@ -183,9 +195,12 @@ mod sound {
         let mut cur_id: Option<String> = None;
         let mut is_muted = false;
         let mut pid_match = false;
-        let flush = |id: &Option<String>, is_muted: bool, pid_match: bool, out: &mut Vec<String>| {
-            if let Some(id) = id {
-                if pid_match && !is_muted {
+        let flush =
+            |id: &Option<String>, is_muted: bool, pid_match: bool, out: &mut Vec<String>| {
+                if let Some(id) = id
+                    && pid_match
+                    && !is_muted
+                {
                     let ok = std::process::Command::new("pactl")
                         .args(["set-sink-input-mute", id, "1"])
                         .status()
@@ -194,8 +209,7 @@ mod sound {
                         out.push(id.clone());
                     }
                 }
-            }
-        };
+            };
         for line in text.lines() {
             let trimmed = line.trim();
             if let Some(rest) = trimmed.strip_prefix("Sink Input #") {
@@ -205,10 +219,10 @@ mod sound {
                 pid_match = false;
             } else if trimmed == "Mute: yes" {
                 is_muted = true;
-            } else if let Some(val) = trimmed.strip_prefix("application.process.id = ") {
-                if val.trim_matches('"') == pid_str {
-                    pid_match = true;
-                }
+            } else if let Some(val) = trimmed.strip_prefix("application.process.id = ")
+                && val.trim_matches('"') == pid_str
+            {
+                pid_match = true;
             }
         }
         flush(&cur_id, is_muted, pid_match, &mut muted);

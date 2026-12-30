@@ -62,11 +62,19 @@ pub enum YourPrice {
     Full,
     OwnAll,
     /// "Complete your collection": only what's missing, about this much.
-    Complete { missing: usize, cents: u64, text: String },
+    Complete {
+        missing: usize,
+        cents: u64,
+        text: String,
+    },
     /// You own some, but it's only sold whole.
-    WholeSet { owned: usize },
+    WholeSet {
+        owned: usize,
+    },
     /// You own some, and only Steam's cart can say what the rest costs.
-    InCart { missing: usize },
+    InCart {
+        missing: usize,
+    },
 }
 
 impl Offer {
@@ -91,9 +99,19 @@ impl Offer {
         }
         let keep = 100 - u64::from(self.bundle_pct.min(100));
         // Steam takes the discount off each item, rounding each one down.
-        let cents: u64 = self.parts.iter().filter(|p| !owned(p)).filter_map(|p| p.cents).map(|c| c * keep / 100).sum();
+        let cents: u64 = self
+            .parts
+            .iter()
+            .filter(|p| !owned(p))
+            .filter_map(|p| p.cents)
+            .map(|c| c * keep / 100)
+            .sum();
         match format_like(&self.price, cents) {
-            Some(text) => YourPrice::Complete { missing, cents, text },
+            Some(text) => YourPrice::Complete {
+                missing,
+                cents,
+                text,
+            },
             None => YourPrice::InCart { missing },
         }
     }
@@ -105,10 +123,20 @@ pub fn format_like(sample: &str, cents: u64) -> Option<String> {
     let start = sample.find(|c: char| c.is_ascii_digit())?;
     let end = sample.rfind(|c: char| c.is_ascii_digit())? + 1;
     let (prefix, number, suffix) = (&sample[..start], &sample[start..end], &sample[end..]);
-    let seps: Vec<(usize, char)> = number.char_indices().filter(|(_, c)| !c.is_ascii_digit()).collect();
-    let decimal = seps.last().filter(|(i, c)| number.len() - i - c.len_utf8() == 2).map(|(_, c)| *c);
+    let seps: Vec<(usize, char)> = number
+        .char_indices()
+        .filter(|(_, c)| !c.is_ascii_digit())
+        .collect();
+    let decimal = seps
+        .last()
+        .filter(|(i, c)| number.len() - i - c.len_utf8() == 2)
+        .map(|(_, c)| *c);
     let group = seps.iter().map(|(_, c)| *c).find(|c| Some(*c) != decimal);
-    let whole = if decimal.is_some() { cents / 100 } else { (cents + 50) / 100 };
+    let whole = if decimal.is_some() {
+        cents / 100
+    } else {
+        (cents + 50) / 100
+    };
     let digits = whole.to_string();
     let mut body = String::new();
     for (i, d) in digits.chars().enumerate() {
@@ -135,13 +163,25 @@ pub struct OfferLink {
 }
 
 impl StoreClient {
-    async fn store_items(&self, ids: serde_json::Value, data: serde_json::Value) -> Result<Vec<RawItem>> {
+    async fn store_items(
+        &self,
+        ids: serde_json::Value,
+        data: serde_json::Value,
+    ) -> Result<Vec<RawItem>> {
         let input = serde_json::json!({
             "ids": ids,
             "context": { "language": self.language, "country_code": self.country.to_uppercase() },
             "data_request": data,
         });
-        let raw: Raw = self.http.get(API).query(&[("input_json", input.to_string())]).send().await?.error_for_status()?.json().await?;
+        let raw: Raw = self
+            .http
+            .get(API)
+            .query(&[("input_json", input.to_string())])
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
         Ok(raw.response.store_items)
     }
 
@@ -153,14 +193,33 @@ impl StoreClient {
                 serde_json::json!({ "include_assets": true, "include_basic_info": true, "include_all_purchase_options": true, "include_included_items": true }),
             )
             .await?;
-        let item = items.into_iter().next().filter(|i| !i.name.is_empty()).ok_or(Error::Unavailable)?;
+        let item = items
+            .into_iter()
+            .next()
+            .filter(|i| !i.name.is_empty())
+            .ok_or(Error::Unavailable)?;
         let mut offer = offer_of(kind, id, item);
         // Included items come without pictures, and newer games' pictures
         // aren't at a fixed address. The page still works if this fails.
-        let apps: Vec<AppId> = offer.parts.iter().filter_map(|p| p.apps.first().copied()).collect();
+        let apps: Vec<AppId> = offer
+            .parts
+            .iter()
+            .filter_map(|p| p.apps.first().copied())
+            .collect();
         for chunk in apps.chunks(100) {
-            let ids: Vec<_> = chunk.iter().map(|a| serde_json::json!({ "appid": a })).collect();
-            let Ok(found) = self.store_items(serde_json::Value::Array(ids), serde_json::json!({ "include_assets": true })).await else { break };
+            let ids: Vec<_> = chunk
+                .iter()
+                .map(|a| serde_json::json!({ "appid": a }))
+                .collect();
+            let Ok(found) = self
+                .store_items(
+                    serde_json::Value::Array(ids),
+                    serde_json::json!({ "include_assets": true }),
+                )
+                .await
+            else {
+                break;
+            };
             apply_art(&mut offer.parts, &found);
         }
         Ok(offer)
@@ -168,15 +227,32 @@ impl StoreClient {
 
     /// The bundles and editions a game is sold in.
     pub async fn offers_for_app(&self, app: AppId) -> Result<Vec<OfferLink>> {
-        let items = self.store_items(serde_json::json!([{ "appid": app }]), serde_json::json!({ "include_all_purchase_options": true })).await?;
-        Ok(items.into_iter().next().map(|i| links_of(&i)).unwrap_or_default())
+        let items = self
+            .store_items(
+                serde_json::json!([{ "appid": app }]),
+                serde_json::json!({ "include_all_purchase_options": true }),
+            )
+            .await?;
+        Ok(items
+            .into_iter()
+            .next()
+            .map(|i| links_of(&i))
+            .unwrap_or_default())
     }
 
     /// Names and art for bundles (cart lines can be bundles):
     /// (bundle id, name, art, first game in it).
     pub async fn bundle_names(&self, ids: &[u32]) -> Result<Vec<(u32, String, String, AppId)>> {
-        let list: Vec<_> = ids.iter().map(|id| serde_json::json!({ "bundleid": id })).collect();
-        let items = self.store_items(serde_json::Value::Array(list), serde_json::json!({ "include_assets": true })).await?;
+        let list: Vec<_> = ids
+            .iter()
+            .map(|id| serde_json::json!({ "bundleid": id }))
+            .collect();
+        let items = self
+            .store_items(
+                serde_json::Value::Array(list),
+                serde_json::json!({ "include_assets": true }),
+            )
+            .await?;
         Ok(items
             .into_iter()
             .map(|i| {
@@ -195,16 +271,26 @@ fn cents(s: &Option<String>) -> Option<u64> {
 fn art_of(i: &RawItem) -> Option<String> {
     let a = i.assets.as_ref()?;
     let file = a.main_capsule.as_deref().or(a.header.as_deref())?;
-    Some(format!("{ASSETS}{}", a.asset_url_format.as_deref()?.replace("${FILENAME}", file)))
+    Some(format!(
+        "{ASSETS}{}",
+        a.asset_url_format.as_deref()?.replace("${FILENAME}", file)
+    ))
 }
 
 /// Each part gets its first game's wide picture, where Steam gave one.
 fn apply_art(parts: &mut [OfferPart], found: &[RawItem]) {
     for p in parts {
-        let Some(first) = p.apps.first() else { continue };
+        let Some(first) = p.apps.first() else {
+            continue;
+        };
         let art = found.iter().find(|i| i.id == *first).and_then(|i| {
             let a = i.assets.as_ref()?;
-            Some(format!("{ASSETS}{}", a.asset_url_format.as_deref()?.replace("${FILENAME}", a.header.as_deref()?)))
+            Some(format!(
+                "{ASSETS}{}",
+                a.asset_url_format
+                    .as_deref()?
+                    .replace("${FILENAME}", a.header.as_deref()?)
+            ))
         });
         if let Some(art) = art {
             p.art = art;
@@ -225,7 +311,10 @@ fn part_of(p: RawPart, in_bundle: bool) -> OfferPart {
     let o = p.best_purchase_option.unwrap_or_default();
     OfferPart {
         package_id: if in_bundle { p.id } else { 0 },
-        art: apps.first().map(|a| model::art::header(*a)).unwrap_or_default(),
+        art: apps
+            .first()
+            .map(|a| model::art::header(*a))
+            .unwrap_or_default(),
         apps,
         name: p.name,
         cents: cents(&o.final_price_in_cents),
@@ -237,20 +326,44 @@ fn part_of(p: RawPart, in_bundle: bool) -> OfferPart {
 /// price here. They aren't separate items: the same games are in a package
 /// that has a price.
 fn sold_parts(parts: Vec<OfferPart>) -> Vec<OfferPart> {
-    let priced: std::collections::HashSet<AppId> = parts.iter().filter(|p| p.cents.is_some()).flat_map(|p| p.apps.iter().copied()).collect();
-    parts.into_iter().filter(|p| p.cents.is_some() || (!p.name.is_empty() && !p.apps.iter().all(|a| priced.contains(a)))).collect()
+    let priced: std::collections::HashSet<AppId> = parts
+        .iter()
+        .filter(|p| p.cents.is_some())
+        .flat_map(|p| p.apps.iter().copied())
+        .collect();
+    parts
+        .into_iter()
+        .filter(|p| {
+            p.cents.is_some() || (!p.name.is_empty() && !p.apps.iter().all(|a| priced.contains(a)))
+        })
+        .collect()
 }
 
 fn offer_of(kind: OfferKind, id: u32, i: RawItem) -> Offer {
-    let art = art_of(&i).unwrap_or_else(|| model::art::header(i.included_appids.first().copied().unwrap_or(0)));
-    let RawIncluded { included_apps, included_packages } = i.included_items;
+    let art = art_of(&i)
+        .unwrap_or_else(|| model::art::header(i.included_appids.first().copied().unwrap_or(0)));
+    let RawIncluded {
+        included_apps,
+        included_packages,
+    } = i.included_items;
     let parts: Vec<OfferPart> = if kind == OfferKind::Bundle && !included_packages.is_empty() {
-        sold_parts(included_packages.into_iter().map(|p| part_of(p, true)).collect())
+        sold_parts(
+            included_packages
+                .into_iter()
+                .map(|p| part_of(p, true))
+                .collect(),
+        )
     } else {
-        included_apps.into_iter().map(|p| part_of(p, false)).collect()
+        included_apps
+            .into_iter()
+            .map(|p| part_of(p, false))
+            .collect()
     };
     let o = i.best_purchase_option.unwrap_or_default();
-    let before_text = o.formatted_price_before_bundle_discount.or(o.formatted_original_price).unwrap_or_default();
+    let before_text = o
+        .formatted_price_before_bundle_discount
+        .or(o.formatted_original_price)
+        .unwrap_or_default();
     Offer {
         kind,
         id,
@@ -262,7 +375,14 @@ fn offer_of(kind: OfferKind, id: u32, i: RawItem) -> Offer {
         before_bundle: cents(&o.price_before_bundle_discount),
         before_text,
         bundle_pct: o.bundle_discount_pct,
-        discount_pct: [o.combined_discount_pct, o.discount_pct, o.bundle_discount_pct].into_iter().find(|d| *d > 0).unwrap_or(0),
+        discount_pct: [
+            o.combined_discount_pct,
+            o.discount_pct,
+            o.bundle_discount_pct,
+        ]
+        .into_iter()
+        .find(|d| *d > 0)
+        .unwrap_or(0),
         as_set: o.must_purchase_as_set,
     }
 }
@@ -276,8 +396,21 @@ fn links_of(i: &RawItem) -> Vec<OfferLink> {
                 (_, Some(p)) if p != 0 => (OfferKind::Package, p),
                 _ => return None,
             };
-            let discount_pct = [o.combined_discount_pct, o.discount_pct, o.bundle_discount_pct].into_iter().find(|d| *d > 0).unwrap_or(0);
-            Some(OfferLink { kind, id, name: o.purchase_option_name.clone(), price: o.formatted_final_price.clone(), discount_pct })
+            let discount_pct = [
+                o.combined_discount_pct,
+                o.discount_pct,
+                o.bundle_discount_pct,
+            ]
+            .into_iter()
+            .find(|d| *d > 0)
+            .unwrap_or(0);
+            Some(OfferLink {
+                kind,
+                id,
+                name: o.purchase_option_name.clone(),
+                price: o.formatted_final_price.clone(),
+                discount_pct,
+            })
         })
         .collect()
 }
@@ -352,12 +485,22 @@ mod tests {
     use super::*;
 
     fn part(id: u32, app: AppId, c: u64) -> OfferPart {
-        OfferPart { package_id: id, apps: vec![app], cents: Some(c), price: format!("${}.{:02}", c / 100, c % 100), ..Default::default() }
+        OfferPart {
+            package_id: id,
+            apps: vec![app],
+            cents: Some(c),
+            price: format!("${}.{:02}", c / 100, c % 100),
+            ..Default::default()
+        }
     }
 
     fn bundle(parts: Vec<OfferPart>, pct: u32, as_set: bool) -> Offer {
         let before: u64 = parts.iter().filter_map(|p| p.cents).sum();
-        let cents: u64 = parts.iter().filter_map(|p| p.cents).map(|c| c * (100 - pct as u64) / 100).sum();
+        let cents: u64 = parts
+            .iter()
+            .filter_map(|p| p.cents)
+            .map(|c| c * (100 - pct as u64) / 100)
+            .sum();
         Offer {
             kind: OfferKind::Bundle,
             id: 1,
@@ -376,10 +519,21 @@ mod tests {
 
     #[test]
     fn complete_your_collection_counts_only_whats_missing() {
-        let b = bundle(vec![part(1, 10, 999), part(2, 20, 1999), part(3, 30, 499)], 10, false);
+        let b = bundle(
+            vec![part(1, 10, 999), part(2, 20, 1999), part(3, 30, 499)],
+            10,
+            false,
+        );
         let your = b.your_price(|p| p.package_id == 2);
         // 999 and 499, 10% off each, each rounded down: 899 + 449.
-        assert_eq!(your, YourPrice::Complete { missing: 2, cents: 1348, text: "$13.48".into() });
+        assert_eq!(
+            your,
+            YourPrice::Complete {
+                missing: 2,
+                cents: 1348,
+                text: "$13.48".into()
+            }
+        );
     }
 
     #[test]
@@ -392,7 +546,10 @@ mod tests {
     #[test]
     fn a_set_is_never_discounted_for_what_you_own() {
         let b = bundle(vec![part(1, 10, 999), part(2, 20, 1999)], 10, true);
-        assert_eq!(b.your_price(|p| p.package_id == 1), YourPrice::WholeSet { owned: 1 });
+        assert_eq!(
+            b.your_price(|p| p.package_id == 1),
+            YourPrice::WholeSet { owned: 1 }
+        );
     }
 
     #[test]
@@ -400,10 +557,16 @@ mod tests {
         // During a sale the parts can differ from Steam's total.
         let mut b = bundle(vec![part(1, 10, 999), part(2, 20, 1999)], 10, false);
         b.before_bundle = Some(5000);
-        assert_eq!(b.your_price(|p| p.package_id == 1), YourPrice::InCart { missing: 1 });
+        assert_eq!(
+            b.your_price(|p| p.package_id == 1),
+            YourPrice::InCart { missing: 1 }
+        );
         let mut c = bundle(vec![part(1, 10, 999), part(2, 20, 1999)], 10, false);
         c.parts[1].cents = None;
-        assert_eq!(c.your_price(|p| p.package_id == 1), YourPrice::InCart { missing: 1 });
+        assert_eq!(
+            c.your_price(|p| p.package_id == 1),
+            YourPrice::InCart { missing: 1 }
+        );
     }
 
     #[test]
@@ -413,7 +576,10 @@ mod tests {
         assert_eq!(format_like("R$403,04", 5).as_deref(), Some("R$0,05"));
         assert_eq!(format_like("5328 руб", 120000).as_deref(), Some("1200 руб"));
         assert_eq!(format_like("¥16,404", 1234500).as_deref(), Some("¥12,345"));
-        assert_eq!(format_like("$1,299.00", 123456).as_deref(), Some("$1,234.56"));
+        assert_eq!(
+            format_like("$1,299.00", 123456).as_deref(),
+            Some("$1,234.56")
+        );
         assert_eq!(format_like("Free", 100), None);
     }
 
@@ -427,11 +593,34 @@ mod tests {
               {"id":37,"appid":240,"name":"Counter-Strike: Source","included_appids":[240],"best_purchase_option":{"packageid":37,"final_price_in_cents":"999","formatted_final_price":"$9.99"}},
               {"id":7877,"appid":620,"name":"Portal 2","included_appids":[620],"best_purchase_option":{"packageid":7877,"final_price_in_cents":"499","formatted_final_price":"$4.99"}}]}}]}}"#;
         let raw: Raw = serde_json::from_str(json).unwrap();
-        let o = offer_of(OfferKind::Bundle, 232, raw.response.store_items.into_iter().next().unwrap());
-        assert_eq!((o.name.as_str(), o.cents, o.before_bundle, o.bundle_pct, o.discount_pct), ("Valve Complete Pack", Some(1348), Some(1498), 10, 10));
-        assert!(o.art.ends_with("steam/bundles/232/x/capsule_616x353.jpg?t=1"));
+        let o = offer_of(
+            OfferKind::Bundle,
+            232,
+            raw.response.store_items.into_iter().next().unwrap(),
+        );
+        assert_eq!(
+            (
+                o.name.as_str(),
+                o.cents,
+                o.before_bundle,
+                o.bundle_pct,
+                o.discount_pct
+            ),
+            ("Valve Complete Pack", Some(1348), Some(1498), 10, 10)
+        );
+        assert!(
+            o.art
+                .ends_with("steam/bundles/232/x/capsule_616x353.jpg?t=1")
+        );
         assert_eq!(o.parts.len(), 2);
-        assert_eq!((o.parts[1].package_id, o.parts[1].apps.as_slice(), o.parts[1].cents), (7877, &[620][..], Some(499)));
+        assert_eq!(
+            (
+                o.parts[1].package_id,
+                o.parts[1].apps.as_slice(),
+                o.parts[1].cents
+            ),
+            (7877, &[620][..], Some(499))
+        );
         assert_eq!(o.before_text, "$14.98");
     }
 
@@ -440,12 +629,18 @@ mod tests {
         let mut unsold = part(9, 10, 0);
         unsold.cents = None;
         unsold.name = "Same game, other region".into();
-        let nameless = OfferPart { package_id: 79, ..Default::default() };
+        let nameless = OfferPart {
+            package_id: 79,
+            ..Default::default()
+        };
         let mut only_here = part(8, 30, 0);
         only_here.cents = None;
         only_here.name = "No priced package has this".into();
         let kept = sold_parts(vec![part(1, 10, 999), unsold, nameless, only_here]);
-        assert_eq!(kept.iter().map(|p| p.package_id).collect::<Vec<_>>(), [1, 8]);
+        assert_eq!(
+            kept.iter().map(|p| p.package_id).collect::<Vec<_>>(),
+            [1, 8]
+        );
     }
 
     #[test]
@@ -462,8 +657,15 @@ mod tests {
     fn a_package_lists_its_games() {
         let json = r#"{"id":7877,"name":"Portal 2","included_appids":[620],"best_purchase_option":{"packageid":7877,"final_price_in_cents":"999","formatted_final_price":"$9.99"},
             "included_items":{"included_apps":[{"appid":620,"id":620,"name":"Portal 2"}]}}"#;
-        let o = offer_of(OfferKind::Package, 7877, serde_json::from_str(json).unwrap());
-        assert_eq!((o.parts.len(), o.parts[0].package_id, o.parts[0].apps[0]), (1, 0, 620));
+        let o = offer_of(
+            OfferKind::Package,
+            7877,
+            serde_json::from_str(json).unwrap(),
+        );
+        assert_eq!(
+            (o.parts.len(), o.parts[0].package_id, o.parts[0].apps[0]),
+            (1, 0, 620)
+        );
         assert_eq!(o.your_price(|_| true), YourPrice::OwnAll);
     }
 
@@ -475,6 +677,9 @@ mod tests {
         let links = links_of(&serde_json::from_str(json).unwrap());
         assert_eq!(links.len(), 2);
         assert_eq!((links[0].kind, links[0].id), (OfferKind::Package, 7877));
-        assert_eq!((links[1].kind, links[1].id, links[1].discount_pct), (OfferKind::Bundle, 234, 25));
+        assert_eq!(
+            (links[1].kind, links[1].id, links[1].discount_pct),
+            (OfferKind::Bundle, 234, 25)
+        );
     }
 }

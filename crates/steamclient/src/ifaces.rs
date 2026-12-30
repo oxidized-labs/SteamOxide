@@ -1014,7 +1014,9 @@ extern "C" fn fr_game_played(_t: This, id: u64, out: *mut u8) -> bool {
     crate::log!("friend {id} plays {game}: lobby {lobby}, server {ip:#x}:{port}");
     if !out.is_null() {
         // SAFETY: `out` is a non-null 24-byte `FriendGameInfo_t` out-buffer from the Steamworks caller.
-        unsafe { std::ptr::copy_nonoverlapping(friend_game_info(game, ip, port, lobby).as_ptr(), out, 24) };
+        unsafe {
+            std::ptr::copy_nonoverlapping(friend_game_info(game, ip, port, lobby).as_ptr(), out, 24)
+        };
     }
     true
 }
@@ -1910,7 +1912,10 @@ mod tests {
         let b = friend_game_info(526870, 0x0A00_0001, 7777, 109775242473528898);
         assert_eq!(b.len(), 24);
         assert_eq!(u64::from_le_bytes(b[0..8].try_into().unwrap()), 526870);
-        assert_eq!(u32::from_le_bytes(b[8..12].try_into().unwrap()), 0x0A00_0001);
+        assert_eq!(
+            u32::from_le_bytes(b[8..12].try_into().unwrap()),
+            0x0A00_0001
+        );
         assert_eq!(u16::from_le_bytes(b[12..14].try_into().unwrap()), 7777);
         assert_eq!(u16::from_le_bytes(b[14..16].try_into().unwrap()), 7777);
         assert_eq!(
@@ -1973,7 +1978,10 @@ mod tests {
             g.session = saved_session;
             out
         };
-        assert_eq!(flags, vec![0x10 | 0x20 | 0x4000 | 0x01, 0x10 | 0x20 | 0x4000 | 0x02]);
+        assert_eq!(
+            flags,
+            vec![0x10 | 0x20 | 0x4000 | 0x01, 0x10 | 0x20 | 0x4000 | 0x02]
+        );
     }
 
     #[test]

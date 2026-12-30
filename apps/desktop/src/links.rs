@@ -147,7 +147,7 @@ pub fn web_action(url: &str) -> Option<extensions::Action> {
 pub fn page_url_menu(ui: &mut egui::Ui, url: &str) {
     let resp = ui.interact(
         ui.max_rect(),
-        ui.id().with("steamoxide-page-url-menu"),
+        ui.scope_id().with("steamoxide-page-url-menu"),
         egui::Sense::click(),
     );
     resp.context_menu(|ui| {
@@ -246,15 +246,14 @@ fn valid_connect_addr(raw: &str) -> Option<String> {
     if host.starts_with('[') && host.ends_with(']') {
         let inner = &host[1..host.len() - 1];
         inner.parse::<std::net::Ipv6Addr>().ok()?;
-    } else if host.parse::<std::net::Ipv4Addr>().is_err() {
-        if !host
+    } else if host.parse::<std::net::Ipv4Addr>().is_err()
+        && (!host
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.'))
             || host.starts_with('.')
-            || host.ends_with('.')
-        {
-            return None;
-        }
+            || host.ends_with('.'))
+    {
+        return None;
     }
     Some(addr.to_string())
 }
@@ -344,13 +343,13 @@ fn write_token_file(path: &Path, token: &str) -> std::io::Result<()> {
         ));
     };
     ensure_private_dir(dir)?;
-    if let Ok(meta) = std::fs::symlink_metadata(path) {
-        if meta.file_type().is_symlink() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "token path is a symlink",
-            ));
-        }
+    if let Ok(meta) = std::fs::symlink_metadata(path)
+        && meta.file_type().is_symlink()
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "token path is a symlink",
+        ));
     }
     let tmp = dir.join(format!(
         ".links-token-{}-{}.tmp",
@@ -611,12 +610,14 @@ pub fn listen(ctx: egui::Context) -> mpsc::Receiver<LinkRequest> {
     rx
 }
 
+#[cfg(windows)]
 fn exe() -> String {
     std::env::current_exe()
         .map(|p| p.display().to_string())
         .unwrap_or_default()
 }
 
+#[cfg(windows)]
 fn config_backup() -> PathBuf {
     client::store::config_dir().join("steam-protocol-backup.txt")
 }
@@ -634,6 +635,7 @@ fn reg(args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+#[cfg(windows)]
 const KEY: &str = r"HKCU\Software\Classes\steam\shell\open\command";
 
 /// The command currently registered for `steam://` links, if any.
@@ -1059,7 +1061,9 @@ mod tests {
     fn recognizes_supported_game_links_for_the_overlay() {
         assert!(is_steamoxide_link("steam://store/620"));
         assert!(is_steamoxide_link("steam://open/downloads"));
-        assert!(is_steamoxide_link("https://store.steampowered.com/app/620/"));
+        assert!(is_steamoxide_link(
+            "https://store.steampowered.com/app/620/"
+        ));
         assert!(!is_steamoxide_link("steam://unknown"));
         assert!(!is_steamoxide_link("https://example.org/"));
     }

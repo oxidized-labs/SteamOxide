@@ -24,26 +24,53 @@ pub struct StoreUser {
 /// of 0 is "recommended" (as Steam's store script reads it).
 pub fn parse_user(v: &Value) -> StoreUser {
     let numbers = |key: &str| -> Vec<u32> {
-        v.get(key).and_then(Value::as_array).map(|a| a.iter().filter_map(|n| n.as_u64().and_then(|n| u32::try_from(n).ok())).collect()).unwrap_or_default()
+        v.get(key)
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(|n| n.as_u64().and_then(|n| u32::try_from(n).ok()))
+                    .collect()
+            })
+            .unwrap_or_default()
     };
-    let mut followed: Vec<u32> = v.get("rgCurators").and_then(Value::as_object).map(|m| m.keys().filter_map(|k| k.parse().ok()).collect()).unwrap_or_default();
+    let mut followed: Vec<u32> = v
+        .get("rgCurators")
+        .and_then(Value::as_object)
+        .map(|m| m.keys().filter_map(|k| k.parse().ok()).collect())
+        .unwrap_or_default();
     followed.sort_unstable();
     let mut recommends = HashMap::new();
     if let Some(apps) = v.get("rgCurations").and_then(Value::as_object) {
         for (app, curators) in apps {
-            let (Ok(app), Some(curators)) = (app.parse::<AppId>(), curators.as_object()) else { continue };
-            let mut who: Vec<u32> = curators.iter().filter(|(_, kind)| kind.as_i64() == Some(0)).filter_map(|(c, _)| c.parse().ok()).collect();
+            let (Ok(app), Some(curators)) = (app.parse::<AppId>(), curators.as_object()) else {
+                continue;
+            };
+            let mut who: Vec<u32> = curators
+                .iter()
+                .filter(|(_, kind)| kind.as_i64() == Some(0))
+                .filter_map(|(c, _)| c.parse().ok())
+                .collect();
             who.sort_unstable();
             if !who.is_empty() {
                 recommends.insert(app, who);
             }
         }
     }
-    StoreUser { followed, recommends, owned_apps: numbers("rgOwnedApps").into_iter().collect(), owned_packages: numbers("rgOwnedPackages").into_iter().collect() }
+    StoreUser {
+        followed,
+        recommends,
+        owned_apps: numbers("rgOwnedApps").into_iter().collect(),
+        owned_packages: numbers("rgOwnedPackages").into_iter().collect(),
+    }
 }
 
 pub async fn load(web: &Web) -> Result<StoreUser, String> {
-    let r = web.http.get(USER_DATA).send().await.map_err(|e| e.to_string())?;
+    let r = web
+        .http
+        .get(USER_DATA)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
     if !r.status().is_success() {
         return Err(format!("Steam answered {}", r.status()));
     }
@@ -53,14 +80,21 @@ pub async fn load(web: &Web) -> Result<StoreUser, String> {
 
 /// The fields of Steam's follow request.
 pub fn follow_fields(session_id: &str, clan: u32, follow: bool) -> [(&'static str, String); 3] {
-    [("clanid", clan.to_string()), ("sessionid", session_id.to_string()), ("follow", if follow { "1" } else { "0" }.to_string())]
+    [
+        ("clanid", clan.to_string()),
+        ("sessionid", session_id.to_string()),
+        ("follow", if follow { "1" } else { "0" }.to_string()),
+    ]
 }
 
 /// Whether Steam took it. A page instead of an answer means it didn't (a
 /// sign-in page, say).
 pub fn follow_answer(body: &str) -> Result<(), String> {
-    let v: Value = serde_json::from_str(body.trim()).map_err(|_| "Steam didn't confirm that.".to_string())?;
-    let Some(s) = v.get("success") else { return Ok(()) };
+    let v: Value =
+        serde_json::from_str(body.trim()).map_err(|_| "Steam didn't confirm that.".to_string())?;
+    let Some(s) = v.get("success") else {
+        return Ok(());
+    };
     let s = s.get("success").unwrap_or(s);
     if s.as_i64() == Some(1) || s.as_bool() == Some(true) {
         Ok(())
@@ -74,7 +108,13 @@ pub async fn follow(web: &Web, clan: u32, follow: bool) -> Result<(), String> {
     for (k, v) in follow_fields(&web.session_id, clan, follow) {
         form = form.text(k, v);
     }
-    let r = web.http.post(FOLLOW).multipart(form).send().await.map_err(|e| e.to_string())?;
+    let r = web
+        .http
+        .post(FOLLOW)
+        .multipart(form)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
     if !r.status().is_success() {
         return Err(format!("Steam answered {}", r.status()));
     }
@@ -82,10 +122,16 @@ pub async fn follow(web: &Web, clan: u32, follow: bool) -> Result<(), String> {
 }
 
 /// A bundle as a cart item.
-pub fn bundle_cart_item(bundle_id: u32, gift: bool) -> proto::webui::CAccountCartAddItemsToCartRequestItemToAdd {
+pub fn bundle_cart_item(
+    bundle_id: u32,
+    gift: bool,
+) -> proto::webui::CAccountCartAddItemsToCartRequestItemToAdd {
     proto::webui::CAccountCartAddItemsToCartRequestItemToAdd {
         bundleid: Some(bundle_id),
-        flags: Some(proto::webui::AccountCartLineItemFlags { is_gift: Some(gift), is_private: None }),
+        flags: Some(proto::webui::AccountCartLineItemFlags {
+            is_gift: Some(gift),
+            is_private: None,
+        }),
         ..Default::default()
     }
 }
@@ -112,13 +158,26 @@ mod tests {
 
     #[test]
     fn steams_empty_maps_are_lists() {
-        assert_eq!(parse_user(&json!({ "rgCurators": [], "rgCurations": [], "rgOwnedApps": [] })), StoreUser::default());
+        assert_eq!(
+            parse_user(&json!({ "rgCurators": [], "rgCurations": [], "rgOwnedApps": [] })),
+            StoreUser::default()
+        );
     }
 
     #[test]
     fn the_follow_request() {
-        assert_eq!(follow_fields("abc", 1850, true), [("clanid", "1850".to_string()), ("sessionid", "abc".to_string()), ("follow", "1".to_string())]);
-        assert_eq!(follow_fields("abc", 1850, false)[2], ("follow", "0".to_string()));
+        assert_eq!(
+            follow_fields("abc", 1850, true),
+            [
+                ("clanid", "1850".to_string()),
+                ("sessionid", "abc".to_string()),
+                ("follow", "1".to_string())
+            ]
+        );
+        assert_eq!(
+            follow_fields("abc", 1850, false)[2],
+            ("follow", "0".to_string())
+        );
     }
 
     #[test]

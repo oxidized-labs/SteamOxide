@@ -163,18 +163,17 @@ fn part_path(p: &Path) -> PathBuf {
 }
 
 pub(crate) fn is_symlink_or_reparse(meta: &fs::Metadata) -> bool {
-    if meta.file_type().is_symlink() {
-        return true;
-    }
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
         const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return true;
-        }
+        meta.file_type().is_symlink()
+            || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
     }
-    false
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
 }
 
 fn is_windows_reserved(seg: &str) -> bool {
@@ -750,9 +749,7 @@ pub async fn update(
         let file = *patched.get(&sources[source].1)?;
         patch::touches(&files[file].changes, at, at + w.chunk.size as u64).then_some(patch::Move {
             from: (file, at),
-            to: files[w.file]
-                .in_place
-                .then_some((w.file, w.chunk.offset)),
+            to: files[w.file].in_place.then_some((w.file, w.chunk.offset)),
             size: w.chunk.size as u64,
         })
     };

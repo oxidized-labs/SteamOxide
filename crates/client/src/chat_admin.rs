@@ -218,7 +218,10 @@ pub fn group_from_state(id: u64, st: &CChatRoomGroupState, me: SteamId) -> ChatG
 }
 
 /// Builds a notification or direct-message preference request for `op`.
-pub fn prefs_request(group: u64, op: &AdminOp) -> Option<CChatRoomSetUserChatGroupPreferencesRequest> {
+pub fn prefs_request(
+    group: u64,
+    op: &AdminOp,
+) -> Option<CChatRoomSetUserChatGroupPreferencesRequest> {
     use c_chat_room_set_user_chat_group_preferences_request::{
         ChatGroupPreferences, ChatRoomPreferences,
     };
@@ -252,7 +255,11 @@ pub fn prefs_request(group: u64, op: &AdminOp) -> Option<CChatRoomSetUserChatGro
 }
 
 /// Builds an invite-link request (`seconds = None` maps to Steam's `0` = never).
-pub fn link_request(group: u64, seconds: Option<u32>, room: u64) -> CChatRoomCreateInviteLinkRequest {
+pub fn link_request(
+    group: u64,
+    seconds: Option<u32>,
+    room: u64,
+) -> CChatRoomCreateInviteLinkRequest {
     CChatRoomCreateInviteLinkRequest {
         chat_group_id: Some(group),
         seconds_valid: Some(seconds.unwrap_or(0)),
@@ -842,7 +849,10 @@ async fn upload_avatar(web: &Web, bytes: &[u8], name: &str) -> Result<Vec<u8>, S
         .await
         .map_err(err)?;
     if begin["success"].as_i64() != Some(1) {
-        return Err(format!("Steam didn't take the picture ({})", begin["success"]));
+        return Err(format!(
+            "Steam didn't take the picture ({})",
+            begin["success"]
+        ));
     }
     let r = &begin["result"];
     if r["use_https"].as_bool() != Some(true) && r["use_https"].as_i64() != Some(1) {

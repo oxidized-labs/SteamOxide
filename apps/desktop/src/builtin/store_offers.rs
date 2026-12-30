@@ -112,7 +112,7 @@ impl Store {
     ) {
         self.ensure_store_user(ctx);
         let offer = match self.offer(kind, id) {
-            None => return w::loading(ui, t, &t!("Loading…")),
+            None => return w::loading(ui, t, t!("Loading…")),
             Some(Err(e)) => {
                 ui.label(w::text(e, 13.5, t.danger));
                 if w::button(
@@ -131,7 +131,11 @@ impl Store {
             }
             Some(Ok(o)) => o,
         };
-        let owned_flags: Vec<bool> = offer.parts.iter().map(|p| self.part_owned(ctx, p)).collect();
+        let owned_flags: Vec<bool> = offer
+            .parts
+            .iter()
+            .map(|p| self.part_owned(ctx, p))
+            .collect();
         let owned_n = owned_flags.iter().filter(|b| **b).count();
         let your_price = offer.your_price(|p| self.part_owned(ctx, p));
         let kind_label = match kind {

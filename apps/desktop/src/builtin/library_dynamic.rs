@@ -1,5 +1,8 @@
 //! Dynamic collections editor backed by Steam's `filterSpec` JSON format.
 
+// Staged helper module for upcoming desktop UI integration (PR #33); exercised by unit tests.
+#![allow(dead_code)]
+
 use client::collections::{DynamicFilter, FEATURES, FilterGroup, GROUP_COUNT, PLAY_STATE, TAGS};
 use egui::Ui;
 use i18n::t;
@@ -96,9 +99,7 @@ pub fn filter_picker(ui: &mut Ui, t: &Theme, ed: &mut DynamicEditor) {
         (TAGS, t!("Genres"), &genres[..], true),
     ] {
         if ed.filter.groups.len() <= group {
-            ed.filter
-                .groups
-                .resize(GROUP_COUNT, FilterGroup::default());
+            ed.filter.groups.resize(GROUP_COUNT, FilterGroup::default());
         }
         if ed.filter.groups[group].options.is_empty() {
             ed.filter.groups[group].accept_union = union_default;

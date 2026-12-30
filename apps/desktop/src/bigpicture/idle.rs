@@ -25,9 +25,9 @@ impl Shared {
     }
 
     fn pad_idle(&self) -> Duration {
-        self.start
-            .elapsed()
-            .saturating_sub(Duration::from_millis(self.last_pad_ms.load(Ordering::Relaxed)))
+        self.start.elapsed().saturating_sub(Duration::from_millis(
+            self.last_pad_ms.load(Ordering::Relaxed),
+        ))
     }
 }
 
@@ -179,10 +179,9 @@ mod linux {
                 &(),
             )
             .await
+            && let Ok(ms) = reply.body().deserialize::<u64>()
         {
-            if let Ok(ms) = reply.body().deserialize::<u64>() {
-                return Some(ms);
-            }
+            return Some(ms);
         }
         if let Ok(reply) = conn
             .call_method(
@@ -193,10 +192,9 @@ mod linux {
                 &(),
             )
             .await
+            && let Ok(ms) = reply.body().deserialize::<u32>()
         {
-            if let Ok(ms) = reply.body().deserialize::<u32>() {
-                return Some(u64::from(ms));
-            }
+            return Some(u64::from(ms));
         }
         None
     }

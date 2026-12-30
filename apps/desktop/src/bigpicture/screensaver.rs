@@ -353,7 +353,8 @@ impl Screensaver {
                 self.coming = None;
             }
         }
-        ui.ctx().request_repaint_after(Duration::from_secs_f64(wait));
+        ui.ctx()
+            .request_repaint_after(Duration::from_secs_f64(wait));
     }
 
     fn pick(&mut self, app: &mut SteamApp, actions: &mut Vec<Action>) -> Option<Slide> {
@@ -372,15 +373,6 @@ impl Screensaver {
             .find(|i| allowed[*i] && self.shown.as_ref() != Some(&self.slides[*i]))?;
         self.next = at + 1;
         Some(self.slides[at].clone())
-    }
-}
-
-fn file_uri(path: &Path) -> String {
-    let s = path.to_string_lossy().replace('\\', "/");
-    if s.starts_with('/') {
-        format!("file://{s}")
-    } else {
-        format!("file:///{s}")
     }
 }
 
@@ -445,9 +437,7 @@ fn draw(
         });
         if let Some(tex) = entry {
             let uv = cover_uv(tex.size_vec2(), screen.size());
-            egui::Image::from_texture(&*tex)
-                .uv(uv)
-                .paint_at(&c, screen);
+            egui::Image::from_texture(&*tex).uv(uv).paint_at(&c, screen);
             true
         } else {
             false
@@ -461,7 +451,8 @@ fn draw(
     }
     if let Some(name) = app.state.app_name(slide.game) {
         let s = screen.height() / 1080.0;
-        let bottom = Rect::from_min_max(pos2(screen.left(), screen.bottom() - 220.0 * s), screen.max);
+        let bottom =
+            Rect::from_min_max(pos2(screen.left(), screen.bottom() - 220.0 * s), screen.max);
         w::gradient(
             c.painter(),
             bottom,
@@ -516,8 +507,14 @@ fn bounce(distance: f64, room: f64) -> (f64, u64) {
 
 fn bouncing(screen: Rect, size: Vec2, time: f64) -> (Rect, u64) {
     let s = f64::from(screen.height()) / 1080.0;
-    let (x, turns_x) = bounce((200.0 + time * 170.0) * s, f64::from(screen.width() - size.x));
-    let (y, turns_y) = bounce((330.0 + time * 130.0) * s, f64::from(screen.height() - size.y));
+    let (x, turns_x) = bounce(
+        (200.0 + time * 170.0) * s,
+        f64::from(screen.width() - size.x),
+    );
+    let (y, turns_y) = bounce(
+        (330.0 + time * 130.0) * s,
+        f64::from(screen.height() - size.y),
+    );
     (
         Rect::from_min_size(screen.min + vec2(x as f32, y as f32), size),
         turns_x + turns_y,
@@ -604,10 +601,10 @@ mod tests {
         let mut pace = Pace::default();
         assert!((0..100).all(|i| !pace.unpaced(f64::from(i) / 60.0)));
         let mut pace = Pace::default();
-        let unpaced: Vec<bool> = (0..20).map(|i| pace.unpaced(f64::from(i) * 0.0004)).collect();
-        assert!(
-            unpaced[..MEASURED].iter().all(|u| !u) && unpaced[MEASURED..].iter().all(|u| *u)
-        );
+        let unpaced: Vec<bool> = (0..20)
+            .map(|i| pace.unpaced(f64::from(i) * 0.0004))
+            .collect();
+        assert!(unpaced[..MEASURED].iter().all(|u| !u) && unpaced[MEASURED..].iter().all(|u| *u));
     }
 
     #[test]
@@ -641,7 +638,10 @@ mod tests {
         picture.pixels[4 * 8 + 5] = Color32::RED;
         let cut = trimmed(picture);
         assert_eq!(cut.size, [3, 3]);
-        assert_eq!((cut.pixels[0], cut.pixels[8]), (Color32::WHITE, Color32::RED));
+        assert_eq!(
+            (cut.pixels[0], cut.pixels[8]),
+            (Color32::WHITE, Color32::RED)
+        );
     }
 
     #[test]

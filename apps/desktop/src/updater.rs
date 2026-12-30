@@ -202,13 +202,13 @@ fn write_atomic_private(
     use std::io::Write;
     ensure_private_dir(dir)?;
     let dst = dir.join(file_name);
-    if let Ok(meta) = std::fs::symlink_metadata(&dst) {
-        if meta.file_type().is_symlink() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "target is a symlink",
-            ));
-        }
+    if let Ok(meta) = std::fs::symlink_metadata(&dst)
+        && meta.file_type().is_symlink()
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "target is a symlink",
+        ));
     }
     let hex = client::ipc::os_random_hex(8);
     let tmp = dir.join(format!(".{file_name}.{}-{hex}.tmp", std::process::id()));
@@ -241,6 +241,7 @@ fn write_atomic_private(
     Ok(dst)
 }
 
+#[cfg(test)]
 fn stage_installer_in(
     updates_root: &std::path::Path,
     setup_name: &str,
@@ -705,11 +706,11 @@ pub fn tick(app: &mut SteamApp, ctx: &egui::Context) {
         g = state.lock().unwrap();
     }
     // Ready: offer a restart once per version.
-    if let Status::Ready(r, _, _) = &g.status {
-        if g.prompted.as_deref() != Some(&r.version) {
-            g.prompted = Some(r.version.clone());
-            g.open = true;
-        }
+    if let Status::Ready(r, _, _) = &g.status
+        && g.prompted.as_deref() != Some(&r.version)
+    {
+        g.prompted = Some(r.version.clone());
+        g.open = true;
     }
     let open = g.open;
     drop(g);
@@ -743,13 +744,13 @@ fn begin_check(status: &mut Status) -> bool {
 /// Look for a new release; with `manual` the result is always shown.
 pub fn check(ctx: egui::Context, manual: bool) {
     let state = STATE.clone();
-    if let Ok(mut g) = state.lock() {
-        if !begin_check(&mut g.status) {
-            if manual {
-                g.open = true;
-            }
-            return;
+    if let Ok(mut g) = state.lock()
+        && !begin_check(&mut g.status)
+    {
+        if manual {
+            g.open = true;
         }
+        return;
     }
     std::thread::spawn(move || {
         let result = block_on(latest());

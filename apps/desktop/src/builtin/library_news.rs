@@ -138,14 +138,7 @@ impl Library {
         out
     }
 
-    fn featured_card(
-        &mut self,
-        ui: &mut Ui,
-        t: &Theme,
-        id: AppId,
-        index: usize,
-        e: &GameEvent,
-    ) {
+    fn featured_card(&mut self, ui: &mut Ui, t: &Theme, id: AppId, index: usize, e: &GameEvent) {
         let accent = kind_color(t, e.kind);
         let cover = [e.capsule.as_deref(), e.header.as_deref()]
             .into_iter()
@@ -225,8 +218,7 @@ impl Library {
                     let img_h = (img_w * 215.0 / 460.0).round().max(110.0);
                     ui.horizontal_top(|ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
-                        let (img_r, _) =
-                            ui.allocate_exact_size(vec2(img_w, img_h), Sense::hover());
+                        let (img_r, _) = ui.allocate_exact_size(vec2(img_w, img_h), Sense::hover());
                         if let Some(url) = cover {
                             w::image_or_skeleton(
                                 ui,
@@ -250,8 +242,7 @@ impl Library {
                 } else {
                     if let Some(url) = cover {
                         let img_h = (avail * 215.0 / 460.0).round().clamp(110.0, 210.0);
-                        let (img_r, _) =
-                            ui.allocate_exact_size(vec2(avail, img_h), Sense::hover());
+                        let (img_r, _) = ui.allocate_exact_size(vec2(avail, img_h), Sense::hover());
                         w::image_or_skeleton(
                             ui,
                             t,
@@ -303,7 +294,7 @@ impl Library {
 
     /// The updates feed on a game's page.
     pub(super) fn updates_feed(&mut self, ui: &mut Ui, t: &Theme, id: AppId) {
-        ui.label(w::caption_text(&t, t!("UPDATES AND NEWS")));
+        ui.label(w::caption_text(t, t!("UPDATES AND NEWS")));
         ui.add_space(6.0);
         let Some(events) = self.events(id) else {
             for _ in 0..3 {
@@ -339,7 +330,7 @@ impl Library {
                 continue;
             }
             ui.horizontal(|ui| {
-                ui.label(w::caption_text(&t, &date(e.time)));
+                ui.label(w::caption_text(t, &date(e.time)));
                 if self.is_fresh_news(e, now) {
                     let accent = kind_color(t, e.kind);
                     egui::Frame::new()
@@ -478,7 +469,7 @@ impl Library {
                                 11.5,
                                 kind_color(t, e.kind),
                             ));
-                            ui.label(w::caption_text(&t, t!("PUBLISHED")));
+                            ui.label(w::caption_text(t, t!("PUBLISHED")));
                             ui.label(w::text(date(e.time), 12.0, t.text_faint));
                         });
                         ui.add(

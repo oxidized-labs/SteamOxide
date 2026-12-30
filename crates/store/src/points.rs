@@ -55,7 +55,10 @@ impl RewardItem {
     /// (their price depends on what you own) and seasonal badges (priced by
     /// level) stay on Steam's page.
     pub fn redeemable_here(&self) -> bool {
-        self.reward_type == 1 && self.class != class::BADGE && self.cost > 0 && u32::try_from(self.defid).is_ok()
+        self.reward_type == 1
+            && self.class != class::BADGE
+            && self.cost > 0
+            && u32::try_from(self.defid).is_ok()
     }
 
     /// Steam only offers it for games on your eligible list: plain
@@ -129,8 +132,17 @@ impl StoreClient {
     /// Points Shop items of the given kinds (all kinds when empty), from
     /// the given games (any game when empty), `count` at a time from
     /// `cursor` (`None`: the first page).
-    pub async fn reward_items(&self, classes: &[u32], apps: &[AppId], cursor: Option<&str>, count: u32) -> Result<RewardPage> {
-        let mut q: Vec<(String, String)> = vec![("count".into(), count.to_string()), ("language".into(), self.language.clone())];
+    pub async fn reward_items(
+        &self,
+        classes: &[u32],
+        apps: &[AppId],
+        cursor: Option<&str>,
+        count: u32,
+    ) -> Result<RewardPage> {
+        let mut q: Vec<(String, String)> = vec![
+            ("count".into(), count.to_string()),
+            ("language".into(), self.language.clone()),
+        ];
         for (i, c) in classes.iter().enumerate() {
             q.push((format!("community_item_classes[{i}]"), c.to_string()));
         }
@@ -140,7 +152,15 @@ impl StoreClient {
         if let Some(c) = cursor {
             q.push(("cursor".into(), c.to_string()));
         }
-        let raw: Raw = self.http.get(API).query(&q).send().await?.error_for_status()?.json().await?;
+        let raw: Raw = self
+            .http
+            .get(API)
+            .query(&q)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
         Ok(page(raw.response))
     }
 }
@@ -151,16 +171,34 @@ fn page(r: RawResponse) -> RewardPage {
         .into_iter()
         .map(|d| {
             let data = d.community_item_data;
-            let url = |file: &str| if file.is_empty() { String::new() } else { format!("{IMAGES}/{}/{file}", d.appid) };
+            let url = |file: &str| {
+                if file.is_empty() {
+                    String::new()
+                } else {
+                    format!("{IMAGES}/{}/{file}", d.appid)
+                }
+            };
             // AVIF pictures can't be shown here (those items have a video).
             let shown = |file: &String| !file.is_empty() && !file.ends_with(".avif");
-            let file = [&data.item_image_large, &data.item_image_small].into_iter().find(|f| shown(f)).cloned().unwrap_or_default();
-            let gif = [&data.item_image_small, &data.item_image_large].into_iter().find(|f| f.ends_with(".gif")).map(|f| url(f)).unwrap_or_default();
+            let file = [&data.item_image_large, &data.item_image_small]
+                .into_iter()
+                .find(|f| shown(f))
+                .cloned()
+                .unwrap_or_default();
+            let gif = [&data.item_image_small, &data.item_image_large]
+                .into_iter()
+                .find(|f| f.ends_with(".gif"))
+                .map(|f| url(f))
+                .unwrap_or_default();
             RewardItem {
                 defid: d.defid,
                 app_id: d.appid,
                 class: d.community_item_class,
-                name: if data.item_title.is_empty() { data.item_name } else { data.item_title },
+                name: if data.item_title.is_empty() {
+                    data.item_name
+                } else {
+                    data.item_title
+                },
                 description: data.item_description,
                 cost: d.point_cost.parse().unwrap_or(0),
                 image: url(&file),
@@ -172,7 +210,11 @@ fn page(r: RawResponse) -> RewardPage {
             }
         })
         .collect();
-    RewardPage { items, total: r.total_count, next: r.next_cursor.filter(|c| !c.is_empty()) }
+    RewardPage {
+        items,
+        total: r.total_count,
+        next: r.next_cursor.filter(|c| !c.is_empty()),
+    }
 }
 
 #[cfg(test)]
@@ -187,12 +229,22 @@ mod tests {
         assert_eq!(p.total, 158149);
         assert_eq!(p.next.as_deref(), Some("AoJ4"));
         let i = &p.items[0];
-        assert_eq!((i.app_id, i.class, i.cost, i.name.as_str()), (2986370, class::BACKGROUND, 500, "Golden Hour"));
+        assert_eq!(
+            (i.app_id, i.class, i.cost, i.name.as_str()),
+            (2986370, class::BACKGROUND, 500, "Golden Hour")
+        );
         assert!(i.image.ends_with("/2986370/62e7.jpg"));
     }
 
     fn item(reward_type: u32, class: u32, animated: bool) -> RewardItem {
-        RewardItem { defid: 7, cost: 500, reward_type, class, animated, ..Default::default() }
+        RewardItem {
+            defid: 7,
+            cost: 500,
+            reward_type,
+            class,
+            animated,
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -204,7 +256,9 @@ mod tests {
         let p = page(serde_json::from_str::<Raw>(json).unwrap().response);
         let a = &p.items[0];
         assert_eq!((a.reward_type, a.item_type), (1, 3));
-        assert!(a.gif.ends_with("/4197900/a.gif") && a.image.ends_with("/a.jpg") && a.movie.is_empty());
+        assert!(
+            a.gif.ends_with("/4197900/a.gif") && a.image.ends_with("/a.jpg") && a.movie.is_empty()
+        );
         // An AVIF can't be drawn: no picture, but its video plays.
         let b = &p.items[1];
         assert!(b.image.is_empty() && b.movie.ends_with("/3095380/100/m.mp4"));
@@ -217,8 +271,20 @@ mod tests {
         assert!(!item(6, 0, false).redeemable_here());
         assert!(!item(5, 0, false).redeemable_here());
         assert!(!item(1, class::BADGE, false).redeemable_here());
-        assert!(!RewardItem { cost: 0, ..item(1, class::AVATAR, false) }.redeemable_here());
-        assert!(!RewardItem { defid: u64::MAX, ..item(1, class::AVATAR, false) }.redeemable_here());
+        assert!(
+            !RewardItem {
+                cost: 0,
+                ..item(1, class::AVATAR, false)
+            }
+            .redeemable_here()
+        );
+        assert!(
+            !RewardItem {
+                defid: u64::MAX,
+                ..item(1, class::AVATAR, false)
+            }
+            .redeemable_here()
+        );
     }
 
     #[test]

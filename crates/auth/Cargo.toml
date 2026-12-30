@@ -4,6 +4,7 @@ description = "Steam login: RSA-encrypted password, Steam Guard (email/mobile/ap
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 
 [dependencies]
 net.workspace = true
@@ -17,3 +18,6 @@ tracing.workspace = true
 [dev-dependencies]
 tokio.workspace = true
 tracing-subscriber.workspace = true
+
+[lints]
+workspace = true

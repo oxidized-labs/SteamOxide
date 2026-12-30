@@ -60,9 +60,22 @@ pub(crate) fn game_map(g: &GameInfo) -> Dynamic {
         ("capsule", model::art::capsule(id).into()),
         ("hero", model::art::hero(id).into()),
         ("logo", model::art::logo(id).into()),
-        ("icon", g.icon.as_deref().filter(|h| !h.is_empty()).map(|h| Dynamic::from(model::art::icon(id, h))).unwrap_or(Dynamic::UNIT)),
+        (
+            "icon",
+            g.icon
+                .as_deref()
+                .filter(|h| !h.is_empty())
+                .map(|h| Dynamic::from(model::art::icon(id, h)))
+                .unwrap_or(Dynamic::UNIT),
+        ),
     ]);
-    let platforms: Array = g.os_list.split(',').map(str::trim).filter(|s| !s.is_empty()).map(|s| Dynamic::from(s.to_string())).collect();
+    let platforms: Array = g
+        .os_list
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| Dynamic::from(s.to_string()))
+        .collect();
     Dynamic::from_map(map([
         ("app_id", (id as i64).into()),
         ("name", g.name.clone().into()),
@@ -79,66 +92,111 @@ pub(crate) fn game_map(g: &GameInfo) -> Dynamic {
         ("categories", ids(&g.categories)),
         ("deck", deck(g.deck).into()),
         ("platforms", Dynamic::from_array(platforms)),
-        ("store_url", format!("https://store.steampowered.com/app/{id}/").into()),
+        (
+            "store_url",
+            format!("https://store.steampowered.com/app/{id}/").into(),
+        ),
         ("art", Dynamic::from_map(art)),
     ]))
 }
 
 pub(crate) fn register(e: &mut Engine, host: &Arc<Mutex<Host>>) {
     let h = host.clone();
-    e.register_fn("game_info", move |app_id: i64| -> Result<Dynamic, Box<EvalAltResult>> {
-        let h = h.lock().unwrap();
-        h.need(Permission::LibraryRead)?;
-        Ok(h.snapshot.library.iter().find(|g| g.app_id as i64 == app_id).map(game_map).unwrap_or(Dynamic::UNIT))
-    });
+    e.register_fn(
+        "game_info",
+        move |app_id: i64| -> Result<Dynamic, Box<EvalAltResult>> {
+            let h = h.lock().unwrap();
+            h.need(Permission::LibraryRead)?;
+            Ok(h.snapshot
+                .library
+                .iter()
+                .find(|g| g.app_id as i64 == app_id)
+                .map(game_map)
+                .unwrap_or(Dynamic::UNIT))
+        },
+    );
 
     let h = host.clone();
-    e.register_fn("installed_games", move || -> Result<Array, Box<EvalAltResult>> {
-        let h = h.lock().unwrap();
-        h.need(Permission::LibraryRead)?;
-        Ok(h.snapshot.library.iter().filter(|g| g.installed).map(game_map).collect())
-    });
+    e.register_fn(
+        "installed_games",
+        move || -> Result<Array, Box<EvalAltResult>> {
+            let h = h.lock().unwrap();
+            h.need(Permission::LibraryRead)?;
+            Ok(h.snapshot
+                .library
+                .iter()
+                .filter(|g| g.installed)
+                .map(game_map)
+                .collect())
+        },
+    );
 
     let h = host.clone();
-    e.register_fn("recent_games", move |count: i64| -> Result<Array, Box<EvalAltResult>> {
-        let h = h.lock().unwrap();
-        h.need(Permission::LibraryRead)?;
-        let mut played: Vec<&GameInfo> = h.snapshot.library.iter().filter(|g| g.last_played.is_some_and(|t| t > 0)).collect();
-        played.sort_by_key(|g| std::cmp::Reverse(g.last_played));
-        Ok(played.into_iter().take(count.clamp(1, 100) as usize).map(game_map).collect())
-    });
+    e.register_fn(
+        "recent_games",
+        move |count: i64| -> Result<Array, Box<EvalAltResult>> {
+            let h = h.lock().unwrap();
+            h.need(Permission::LibraryRead)?;
+            let mut played: Vec<&GameInfo> = h
+                .snapshot
+                .library
+                .iter()
+                .filter(|g| g.last_played.is_some_and(|t| t > 0))
+                .collect();
+            played.sort_by_key(|g| std::cmp::Reverse(g.last_played));
+            Ok(played
+                .into_iter()
+                .take(count.clamp(1, 100) as usize)
+                .map(game_map)
+                .collect())
+        },
+    );
 
     // SAM-style playing without installing: report one or more games as running on Steam.
     let h = host.clone();
-    e.register_fn("idle_game", move |app_id: i64| -> Result<(), Box<EvalAltResult>> {
-        let mut h = h.lock().unwrap();
-        h.need(Permission::GamesIdle)?;
-        if app_id <= 0 {
-            return Err("invalid app_id".into());
-        }
-        h.push(super::Request::IdleStart { app_ids: vec![app_id as u32], pause_on_launch: false })
-    });
+    e.register_fn(
+        "idle_game",
+        move |app_id: i64| -> Result<(), Box<EvalAltResult>> {
+            let mut h = h.lock().unwrap();
+            h.need(Permission::GamesIdle)?;
+            if app_id <= 0 {
+                return Err("invalid app_id".into());
+            }
+            h.push(super::Request::IdleStart {
+                app_ids: vec![app_id as u32],
+                pause_on_launch: false,
+            })
+        },
+    );
 
     let h = host.clone();
-    e.register_fn("idle_games", move |app_ids: Array| -> Result<(), Box<EvalAltResult>> {
-        let mut h = h.lock().unwrap();
-        h.need(Permission::GamesIdle)?;
-        let mut ids = Vec::new();
-        for v in app_ids {
-            let Some(n) = v.try_cast::<i64>() else { continue };
-            if n > 0 && ids.len() < 32 {
-                let id = n as u32;
-                if !ids.contains(&id) {
-                    ids.push(id);
+    e.register_fn(
+        "idle_games",
+        move |app_ids: Array| -> Result<(), Box<EvalAltResult>> {
+            let mut h = h.lock().unwrap();
+            h.need(Permission::GamesIdle)?;
+            let mut ids = Vec::new();
+            for v in app_ids {
+                let Some(n) = v.try_cast::<i64>() else {
+                    continue;
+                };
+                if n > 0 && ids.len() < 32 {
+                    let id = n as u32;
+                    if !ids.contains(&id) {
+                        ids.push(id);
+                    }
                 }
             }
-        }
-        if ids.is_empty() {
-            h.push(super::Request::IdleStop)
-        } else {
-            h.push(super::Request::IdleStart { app_ids: ids, pause_on_launch: false })
-        }
-    });
+            if ids.is_empty() {
+                h.push(super::Request::IdleStop)
+            } else {
+                h.push(super::Request::IdleStart {
+                    app_ids: ids,
+                    pause_on_launch: false,
+                })
+            }
+        },
+    );
 
     let h = host.clone();
     e.register_fn("idle_stop", move || -> Result<(), Box<EvalAltResult>> {
@@ -148,13 +206,25 @@ pub(crate) fn register(e: &mut Engine, host: &Arc<Mutex<Host>>) {
     });
 
     let h = host.clone();
-    e.register_fn("idling_games", move || -> Result<Array, Box<EvalAltResult>> {
-        let h = h.lock().unwrap();
-        if !h.granted.contains(&Permission::GamesIdle) && !h.granted.contains(&Permission::LibraryRead) {
-            return Err("permission denied: this plugin didn't request 'games.idle' or 'library.read'".into());
-        }
-        Ok(h.snapshot.idling.iter().map(|id| Dynamic::from(*id as i64)).collect())
-    });
+    e.register_fn(
+        "idling_games",
+        move || -> Result<Array, Box<EvalAltResult>> {
+            let h = h.lock().unwrap();
+            if !h.granted.contains(&Permission::GamesIdle)
+                && !h.granted.contains(&Permission::LibraryRead)
+            {
+                return Err(
+                    "permission denied: this plugin didn't request 'games.idle' or 'library.read'"
+                        .into(),
+                );
+            }
+            Ok(h.snapshot
+                .idling
+                .iter()
+                .map(|id| Dynamic::from(*id as i64))
+                .collect())
+        },
+    );
 }
 
 #[cfg(test)]
@@ -166,17 +236,54 @@ mod tests {
 
     fn library() -> Arc<Vec<GameInfo>> {
         Arc::new(vec![
-            GameInfo { app_id: 440, name: "TF2".into(), installed: true, owned: true, playtime_minutes: 90, last_played: Some(200), size_on_disk: Some(5_000), os_list: "windows,linux".into(), deck: 3, genres: vec![1], icon: Some("abc".into()), ..Default::default() },
-            GameInfo { app_id: 620, name: "Portal 2".into(), owned: true, last_played: Some(500), ..Default::default() },
-            GameInfo { app_id: 70, name: "Half-Life".into(), installed: true, owned: true, ..Default::default() },
+            GameInfo {
+                app_id: 440,
+                name: "TF2".into(),
+                installed: true,
+                owned: true,
+                playtime_minutes: 90,
+                last_played: Some(200),
+                size_on_disk: Some(5_000),
+                os_list: "windows,linux".into(),
+                deck: 3,
+                genres: vec![1],
+                icon: Some("abc".into()),
+                ..Default::default()
+            },
+            GameInfo {
+                app_id: 620,
+                name: "Portal 2".into(),
+                owned: true,
+                last_played: Some(500),
+                ..Default::default()
+            },
+            GameInfo {
+                app_id: 70,
+                name: "Half-Life".into(),
+                installed: true,
+                owned: true,
+                ..Default::default()
+            },
         ])
     }
 
     fn run(script: &str, perms: &[Permission]) -> crate::Plugin {
         let keys: Vec<String> = perms.iter().map(|p| format!("\"{}\"", p.key())).collect();
-        let mut p = plugin(&format!("id = \"lib\"\nname = \"L\"\npermissions = [{}]\n", keys.join(", ")), script);
-        p.set_snapshot(Snapshot { library: library(), ..Default::default() });
-        p.start(&perms.iter().copied().collect::<BTreeSet<_>>(), Default::default());
+        let mut p = plugin(
+            &format!(
+                "id = \"lib\"\nname = \"L\"\npermissions = [{}]\n",
+                keys.join(", ")
+            ),
+            script,
+        );
+        p.set_snapshot(Snapshot {
+            library: library(),
+            ..Default::default()
+        });
+        p.start(
+            &perms.iter().copied().collect::<BTreeSet<_>>(),
+            Default::default(),
+        );
         p
     }
 
@@ -193,7 +300,10 @@ mod tests {
         );
         assert!(p.error.is_none(), "{:?}", p.error);
         let s = p.take_storage().unwrap();
-        assert_eq!(s["g"], "TF2 5000 verified [\"windows\", \"linux\"] https://store.steampowered.com/app/440/ true [1]");
+        assert_eq!(
+            s["g"],
+            "TF2 5000 verified [\"windows\", \"linux\"] https://store.steampowered.com/app/440/ true [1]"
+        );
         assert_eq!(s["none"], "true");
         assert_eq!(s["unset"], "true");
     }
@@ -219,21 +329,40 @@ mod tests {
     fn library_calls_need_permission() {
         for call in ["game_info(440)", "installed_games()", "recent_games(3)"] {
             let p = run(&format!("fn on_load() {{ {call}; }}"), &[]);
-            assert!(p.error.as_deref().is_some_and(|e| e.contains("library.read")), "{call}: {:?}", p.error);
+            assert!(
+                p.error
+                    .as_deref()
+                    .is_some_and(|e| e.contains("library.read")),
+                "{call}: {:?}",
+                p.error
+            );
             assert!(p.drain().iter().all(|r| !matches!(r, Request::Notify(_))));
         }
     }
 
     #[test]
     fn api_version_is_there_without_permissions() {
-        let p = run("fn on_load() { if api_version() != 2 { throw \"wrong version\"; } }", &[]);
+        let p = run(
+            "fn on_load() { if api_version() != 2 { throw \"wrong version\"; } }",
+            &[],
+        );
         assert!(p.error.is_none(), "{:?}", p.error);
     }
 
     #[test]
     fn idle_functions_require_permission_and_queue_requests() {
-        let denied = run("fn on_load() { idle_game(440); }", &[Permission::LibraryRead]);
-        assert!(denied.error.as_deref().is_some_and(|e| e.contains("games.idle")), "{:?}", denied.error);
+        let denied = run(
+            "fn on_load() { idle_game(440); }",
+            &[Permission::LibraryRead],
+        );
+        assert!(
+            denied
+                .error
+                .as_deref()
+                .is_some_and(|e| e.contains("games.idle")),
+            "{:?}",
+            denied.error
+        );
 
         let p = run(
             "fn on_load() { idle_game(440); idle_games([620, 730, 620]); idle_stop(); }",
@@ -242,8 +371,12 @@ mod tests {
         assert!(p.error.is_none(), "{:?}", p.error);
         let reqs = p.drain();
         assert_eq!(reqs.len(), 3);
-        assert!(matches!(&reqs[0], Request::IdleStart { app_ids, pause_on_launch: false } if app_ids == &[440]));
-        assert!(matches!(&reqs[1], Request::IdleStart { app_ids, pause_on_launch: false } if app_ids == &[620, 730]));
+        assert!(
+            matches!(&reqs[0], Request::IdleStart { app_ids, pause_on_launch: false } if app_ids == &[440])
+        );
+        assert!(
+            matches!(&reqs[1], Request::IdleStart { app_ids, pause_on_launch: false } if app_ids == &[620, 730])
+        );
         assert!(matches!(&reqs[2], Request::IdleStop));
     }
 }

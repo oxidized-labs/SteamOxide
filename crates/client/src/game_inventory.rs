@@ -410,8 +410,7 @@ async fn digest(conn: &Connection, app_id: AppId, me: u64, refresh_token: &str) 
             )
             .await
             && !tok.access_token().is_empty()
-        {
-            if let Ok(resp) = crate::http()
+            && let Ok(resp) = crate::http()
                 .get("https://api.steampowered.com/IInventoryService/GetItemDefMeta/v1/")
                 .timeout(Duration::from_secs(15))
                 .query(&[
@@ -420,12 +419,11 @@ async fn digest(conn: &Connection, app_id: AppId, me: u64, refresh_token: &str) 
                 ])
                 .send()
                 .await
-                && resp.status().is_success()
-                && let Some(body) = read_bounded(resp, MAX_META_BYTES).await
-                && let Some(d) = parse_web_digest(&body)
-            {
-                return Some(d);
-            }
+            && resp.status().is_success()
+            && let Some(body) = read_bounded(resp, MAX_META_BYTES).await
+            && let Some(d) = parse_web_digest(&body)
+        {
+            return Some(d);
         }
     }
     tracing::info!("item definitions of {app_id}: could not obtain item-def digest");
@@ -582,7 +580,8 @@ mod tests {
             None
         );
 
-        let dir = std::env::temp_dir().join(format!("steamoxide-test-itemdefs-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("steamoxide-test-itemdefs-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let body = r#"[{"itemdefid":42,"name":"Sword"}]"#;
         save_cached_defs(&dir, 480, "deadbeef", body);

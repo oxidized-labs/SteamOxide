@@ -130,7 +130,11 @@ pub fn record_panic(message: &str) {
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let body = format!("{}\n\n--- recent logs ---\n{}", scrub(message), recent_logs());
+    let body = format!(
+        "{}\n\n--- recent logs ---\n{}",
+        scrub(message),
+        recent_logs()
+    );
     let _ = std::fs::write(path, body);
 }
 
@@ -147,17 +151,17 @@ pub fn take_last_crash() -> Option<String> {
 pub fn scrub(input: &str) -> String {
     let mut out = input.to_string();
     for env_key in ["USERPROFILE", "HOME"] {
-        if let Ok(home) = std::env::var(env_key) {
-            if home.len() >= 4 {
-                out = out.replace(&home, "~");
-                let slashed = home.replace('\\', "/");
-                if slashed != home {
-                    out = out.replace(&slashed, "~");
-                }
-                let escaped = home.replace('\\', "\\\\");
-                if escaped != home {
-                    out = out.replace(&escaped, "~");
-                }
+        if let Ok(home) = std::env::var(env_key)
+            && home.len() >= 4
+        {
+            out = out.replace(&home, "~");
+            let slashed = home.replace('\\', "/");
+            if slashed != home {
+                out = out.replace(&slashed, "~");
+            }
+            let escaped = home.replace('\\', "\\\\");
+            if escaped != home {
+                out = out.replace(&escaped, "~");
             }
         }
     }
@@ -231,7 +235,8 @@ fn redact_secret_values(input: &str) -> String {
                 let ws_len = tail.len() - trimmed.len();
                 let val_end = if *key == "authorization" {
                     trimmed.len()
-                } else if let Some(quote) = trimmed.chars().next().filter(|c| *c == '"' || *c == '\'')
+                } else if let Some(quote) =
+                    trimmed.chars().next().filter(|c| *c == '"' || *c == '\'')
                 {
                     trimmed[1..]
                         .find(quote)
@@ -239,7 +244,7 @@ fn redact_secret_values(input: &str) -> String {
                         .unwrap_or(trimmed.len())
                 } else {
                     trimmed
-                        .find(|c: char| matches!(c, ' ' | '\t' | ',' | ';' | '&' | ')' | '}' | ']'))
+                        .find([' ', '\t', ',', ';', '&', ')', '}', ']'])
                         .unwrap_or(trimmed.len())
                 };
                 let kept_tail = &trimmed[val_end..];
@@ -339,7 +344,9 @@ mod tests {
         let home = std::env::var("HOME").ok();
         let raw = match &home {
             Some(h) if h.len() >= 4 => {
-                format!("{h}/games user 76561198012345678 access_token=abcdef123456 cookie: foo=bar")
+                format!(
+                    "{h}/games user 76561198012345678 access_token=abcdef123456 cookie: foo=bar"
+                )
             }
             _ => "user 76561198012345678 access_token=abcdef123456 cookie: foo=bar".to_string(),
         };
@@ -350,11 +357,11 @@ mod tests {
         assert!(!clean.contains("foo=bar"));
         assert!(clean.contains("access_token=[redacted]"));
         assert!(clean.contains("cookie: [redacted]"));
-        if let Some(h) = &home {
-            if h.len() >= 4 {
-                assert!(!clean.contains(h));
-                assert!(clean.contains("~/games"));
-            }
+        if let Some(h) = &home
+            && h.len() >= 4
+        {
+            assert!(!clean.contains(h));
+            assert!(clean.contains("~/games"));
         }
     }
 
@@ -390,10 +397,8 @@ mod tests {
 
     #[test]
     fn read_log_tail_limits_read_to_final_64kib() {
-        let path = std::env::temp_dir().join(format!(
-            "steamoxide-tail-test-{}.log",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("steamoxide-tail-test-{}.log", std::process::id()));
         let mut content = "A".repeat(MAX_STEAMCLIENT_BYTES + 1024);
         content.push_str("\nfinal-line\n");
         std::fs::write(&path, &content).unwrap();

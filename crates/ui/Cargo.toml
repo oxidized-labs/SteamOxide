@@ -4,6 +4,7 @@ description = "Design system: theme tokens, presets and reusable widgets"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 
 [dependencies]
 egui = { workspace = true, features = ["serde"] }
@@ -29,3 +30,6 @@ eframe = { workspace = true, features = ["wgpu_no_default_features"] }
 wgpu = { version = "30", default-features = false, features = ["dx12"] }
 [dev-dependencies]
 image = { workspace = true, features = ["gif"] }
+
+[lints]
+workspace = true

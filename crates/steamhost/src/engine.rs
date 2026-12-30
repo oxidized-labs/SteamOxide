@@ -399,8 +399,8 @@ pub fn serve(root: &Path) -> Result<(), String> {
     let mut lines = std::io::stdin().lock();
     let (account, token, steam_id) = read_credentials(&mut lines)?;
     let persona = read_persona(&mut lines);
-    let forward_profiles =
-        std::env::var_os("STEAMOXIDE_STEAMHOST_PROFILE_FORWARDING").is_some_and(|value| value == "1");
+    let forward_profiles = std::env::var_os("STEAMOXIDE_STEAMHOST_PROFILE_FORWARDING")
+        .is_some_and(|value| value == "1");
     let session = sign_in(root, account, token, steam_id, persona, forward_profiles)?;
     println!("{READY}");
     use std::io::Write;

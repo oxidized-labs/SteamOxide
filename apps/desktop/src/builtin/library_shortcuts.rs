@@ -4,6 +4,9 @@
 //! When no SteamOxide override exists, images placed in Steam's own
 //! `userdata/<account>/config/grid/` directory are used read-only.
 
+// Staged helper module for upcoming desktop UI integration (PR #33); exercised by unit tests.
+#![allow(dead_code)]
+
 use model::AppId;
 use std::path::{Path, PathBuf};
 
@@ -11,7 +14,12 @@ pub const ALL_KINDS: [&str; 5] = ["capsule", "hero", "logo", "header", "icon"];
 const EXTS: [&str; 4] = ["png", "jpg", "jpeg", "webp"];
 
 /// Find a Steam `config/grid/` artwork file for `app` and `kind`.
-pub fn steam_grid_art(steam_root: &Path, account_id: u32, app: AppId, kind: &str) -> Option<PathBuf> {
+pub fn steam_grid_art(
+    steam_root: &Path,
+    account_id: u32,
+    app: AppId,
+    kind: &str,
+) -> Option<PathBuf> {
     if steam_root.as_os_str().is_empty() || account_id == 0 {
         return None;
     }

@@ -1151,7 +1151,10 @@ mod tests {
                 "3193339618" { "controller_type" "controller_xbox360" "enabled_branches" "" }
             }"#,
         );
-        let ids: Vec<u64> = official_list_from_info(&i).into_iter().map(|(_, id, _)| id).collect();
+        let ids: Vec<u64> = official_list_from_info(&i)
+            .into_iter()
+            .map(|(_, id, _)| id)
+            .collect();
         assert_eq!(ids, [3183572740, 3183566696, 3183405103]);
         assert!(official_list_from_info(&sample_app_info("")).is_empty());
     }
@@ -1273,7 +1276,7 @@ mod tests {
             "raw #Title leaked: {labels:?}"
         );
         assert!(
-            !labels.iter().any(|l| *l == "Android Pad"),
+            !labels.contains(&"Android Pad"),
             "mobile template leaked: {labels:?}"
         );
         assert_eq!(

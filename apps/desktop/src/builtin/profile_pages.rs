@@ -418,7 +418,7 @@ impl Profile {
                     ui,
                     t,
                     &mut kind,
-                    &[(false, &t!("Normal")), (true, &t!("Foil"))],
+                    &[(false, t!("Normal")), (true, t!("Foil"))],
                 );
                 if kind != foil {
                     ctx.navigate(

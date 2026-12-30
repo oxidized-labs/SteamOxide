@@ -21,7 +21,7 @@ pub(super) fn show(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, key: &
     let have = io.state.hub.groups.contains_key(key);
     hv.ask(io, format!("group:{key}"), have, req);
     let g = match io.state.hub.groups.get(key) {
-        None => return w::loading(ui, t, &t!("Loading…")),
+        None => return w::loading(ui, t, t!("Loading…")),
         Some(Err(e)) => {
             if error(ui, t, e) {
                 hv.retry(io, req());
@@ -62,8 +62,7 @@ pub(super) fn show(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, key: &
                         ui.label(w::text_bold(&n.title, 15.0, t.text));
                         if !n.contents.is_empty() {
                             ui.add_space(4.0);
-                            if let Some(click) =
-                                rich::show(ui, t, &rich::parse(&n.contents), 13.5)
+                            if let Some(click) = rich::show(ui, t, &rich::parse(&n.contents), 13.5)
                             {
                                 hv.follow(io, click);
                             }
@@ -121,7 +120,7 @@ fn header(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, g: &hub::Group,
                 {
                     crate::links::open_http(&format!("https://steamcommunity.com/{path}"));
                 }
-                let clan = g.id.checked_sub(CLAN_BASE).unwrap_or(0) as u32;
+                let clan = g.id.saturating_sub(CLAN_BASE) as u32;
                 let chat = io
                     .state
                     .chat_groups
@@ -139,7 +138,10 @@ fn header(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, g: &hub::Group,
                     )
                     .clicked()
                 {
-                    io.go(View::Page("community".into(), Some(format!("group:{chat}"))));
+                    io.go(View::Page(
+                        "community".into(),
+                        Some(format!("group:{chat}")),
+                    ));
                 }
                 if w::button(
                     ui,
@@ -170,7 +172,12 @@ fn header(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, g: &hub::Group,
 
 fn members(ui: &mut Ui, t: &Theme, io: &mut Io, g: &hub::Group) {
     let friend = |id: &u64| io.state.friends.get(id) == Some(&Relationship::Friend);
-    let friends: Vec<u64> = g.member_ids.iter().copied().filter(|id| friend(id)).collect();
+    let friends: Vec<u64> = g
+        .member_ids
+        .iter()
+        .copied()
+        .filter(|id| friend(id))
+        .collect();
     let others: Vec<u64> = g
         .member_ids
         .iter()
@@ -187,8 +194,11 @@ fn members(ui: &mut Ui, t: &Theme, io: &mut Io, g: &hub::Group) {
         ui.add_space(6.0);
         for id in ids {
             let p = io.state.persona(*id);
-            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
-            let hover = ui.ctx().animate_bool_with_time(resp.id, resp.hovered(), 0.1);
+            let (r, resp) =
+                ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
+            let hover = ui
+                .ctx()
+                .animate_bool_with_time(resp.id, resp.hovered(), 0.1);
             ui.painter()
                 .rect_filled(r, t.corner_small(), w::mix(t.bg, t.surface_hover, hover));
             let av = egui::Rect::from_min_size(r.min + vec2(4.0, 4.0), vec2(32.0, 32.0));
@@ -207,7 +217,10 @@ fn members(ui: &mut Ui, t: &Theme, io: &mut Io, g: &hub::Group) {
                 galley,
                 t.text,
             );
-            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            if resp
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+            {
                 open = Some(*id);
             }
         }
@@ -249,7 +262,10 @@ pub fn answer_invite(id: SteamId, accept: bool) -> Option<Command> {
         .unwrap_or_else(|e| e.into_inner())
         .get_or_insert_with(Default::default)
         .insert(id);
-    Some(Command::Hub(Request::AnswerGroupInvite { group: id, accept }))
+    Some(Command::Hub(Request::AnswerGroupInvite {
+        group: id,
+        accept,
+    }))
 }
 
 /// Restores an invite if Steam rejected the answer.
@@ -350,8 +366,10 @@ fn membership(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, g: &hub::Gr
             Settled::NotConfirmed => {
                 hv.group_notice.insert(
                     g.id,
-                    t!("Steam took it but hasn't updated your groups yet. Check again in a moment.")
-                        .to_string(),
+                    t!(
+                        "Steam took it but hasn't updated your groups yet. Check again in a moment."
+                    )
+                    .to_string(),
                 );
             }
             Settled::NoAnswer => {
@@ -498,9 +516,17 @@ fn leave_dialog(hv: &mut HubView, ui: &Ui, t: &Theme, io: &mut Io, g: &hub::Grou
     let (mut leave, mut cancel) = (false, false);
     w::modal(ui.ctx(), egui::Id::unique(("leave-steam-group", g.id))).show(ui.ctx(), |ui| {
         ui.set_width((ui.ctx().content_rect().width() - 64.0).clamp(240.0, 420.0));
-        ui.add(egui::Label::new(w::text_bold(t!("Leave {name}?", name = g.name), 16.0, t.text)).wrap());
+        ui.add(
+            egui::Label::new(w::text_bold(
+                t!("Leave {name}?", name = g.name),
+                16.0,
+                t.text,
+            ))
+            .wrap(),
+        );
         let why = if g.join == JoinKind::InviteOnly {
-            t!("This group is by invitation only: you'd need a new invite to come back.").to_string()
+            t!("This group is by invitation only: you'd need a new invite to come back.")
+                .to_string()
         } else if g.join == JoinKind::Request {
             t!("To come back you'd have to ask to join again.").to_string()
         } else {
@@ -613,7 +639,12 @@ mod tests {
         );
         let mut b = busy(Clan::None);
         assert_eq!(
-            settle(&mut b, Clan::None, Some(&(3, Ok(()))), 100.0 + CONFIRM_SECS + 1.0),
+            settle(
+                &mut b,
+                Clan::None,
+                Some(&(3, Ok(()))),
+                100.0 + CONFIRM_SECS + 1.0
+            ),
             Settled::NotConfirmed
         );
         let mut b = busy(Clan::None);

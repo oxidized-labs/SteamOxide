@@ -477,7 +477,7 @@ impl Slot {
         let motors = u64::from(low) | (u64::from(high) << 16);
         let _ = self
             .rumble
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
                 ((current >> 32) as u32 == generation)
                     .then_some((u64::from(generation) << 32) | motors)
             });
@@ -676,7 +676,9 @@ mod win_shm {
     }
 }
 
+// Re-exported for crates/client/src/pads.rs (included via #[path]) and tests.
 #[cfg(windows)]
+#[allow(unused_imports)]
 pub use win_shm::{MappedShm, Shm, open_shm, open_shm_with_error};
 
 #[cfg(not(windows))]

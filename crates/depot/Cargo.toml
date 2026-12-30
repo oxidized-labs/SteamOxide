@@ -4,6 +4,7 @@ description = "Steam content downloader: CDN servers, manifests, chunk decryptio
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 
 [dependencies]
 proto.workspace = true
@@ -23,3 +24,6 @@ sha1 = "0.10"
 lzma-rust2 = { version = "0.25", default-features = false, features = ["std", "optimization"] }
 ruzstd = { version = "0.9", default-features = false, features = ["std"] }
 zip.workspace = true
+
+[lints]
+workspace = true

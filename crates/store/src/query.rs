@@ -175,7 +175,7 @@ impl StoreClient {
         }
         // IStoreQueryService ignores max_price_cents, so fetch a larger window and filter locally.
         let fetch_count = if f.max_price.is_some() {
-            count.max(100).min(200)
+            count.clamp(100, 200)
         } else {
             count
         };
@@ -211,11 +211,7 @@ impl StoreClient {
 }
 
 fn matches_max_price(item: &QueryItem, max_cents: u32) -> bool {
-    item.is_free
-        || item
-            .price
-            .final_
-            .is_some_and(|p| p <= u64::from(max_cents))
+    item.is_free || item.price.final_.is_some_and(|p| p <= u64::from(max_cents))
 }
 
 impl StoreClient {

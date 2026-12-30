@@ -53,13 +53,17 @@ pub(crate) fn host_of(authority: &str) -> String {
 
 /// Refuse local names and blocked addresses written in a URL.
 pub(crate) fn public_host(host: &str) -> Result<(), String> {
-    if host == "localhost" || host.ends_with(".localhost") || host.ends_with(".local") || host.ends_with(".internal") {
+    if host == "localhost"
+        || host.ends_with(".localhost")
+        || host.ends_with(".local")
+        || host.ends_with(".internal")
+    {
         return Err(format!("'{host}' is on your own computer or network"));
     }
-    if let Ok(ip) = host.parse::<IpAddr>() {
-        if blocked_ip(ip) {
-            return Err(format!("'{host}' is on your own computer or network"));
-        }
+    if let Ok(ip) = host.parse::<IpAddr>()
+        && blocked_ip(ip)
+    {
+        return Err(format!("'{host}' is on your own computer or network"));
     }
     Ok(())
 }
@@ -70,7 +74,21 @@ mod tests {
 
     #[test]
     fn local_and_private_addresses_are_blocked() {
-        for ip in ["127.0.0.1", "10.1.2.3", "172.16.0.1", "192.168.1.1", "169.254.169.254", "100.64.0.1", "0.0.0.0", "255.255.255.255", "::1", "fd00::1", "fe80::1", "::ffff:192.168.0.1", "::"] {
+        for ip in [
+            "127.0.0.1",
+            "10.1.2.3",
+            "172.16.0.1",
+            "192.168.1.1",
+            "169.254.169.254",
+            "100.64.0.1",
+            "0.0.0.0",
+            "255.255.255.255",
+            "::1",
+            "fd00::1",
+            "fe80::1",
+            "::ffff:192.168.0.1",
+            "::",
+        ] {
             assert!(blocked_ip(ip.parse().unwrap()), "{ip}");
         }
         for ip in ["8.8.8.8", "23.45.67.89", "100.128.0.1", "2606:4700::1111"] {
@@ -82,7 +100,14 @@ mod tests {
     fn urls_naming_local_hosts_are_refused() {
         assert_eq!(host_of("[::1]:8080"), "::1");
         assert_eq!(host_of("Example.COM.:443"), "example.com");
-        for h in ["localhost", "a.localhost", "printer.local", "10.0.0.1", "::1", "metadata.google.internal"] {
+        for h in [
+            "localhost",
+            "a.localhost",
+            "printer.local",
+            "10.0.0.1",
+            "::1",
+            "metadata.google.internal",
+        ] {
             assert!(public_host(h).is_err(), "{h}");
         }
         assert!(public_host("api.example.com").is_ok());
@@ -92,13 +117,27 @@ mod tests {
     #[test]
     fn listing_a_local_host_does_not_let_a_plugin_reach_it() {
         use crate::tests::plugin;
-        for url in ["https://localhost/x", "https://127.0.0.1/x", "https://192.168.1.10/", "https://[::1]/"] {
+        for url in [
+            "https://localhost/x",
+            "https://127.0.0.1/x",
+            "https://192.168.1.10/",
+            "https://[::1]/",
+        ] {
             let mut p = plugin(
                 "id = \"loc\"\nname = \"L\"\npermissions = [\"network\"]\nhosts = [\"localhost\", \"127.0.0.1\", \"192.168.1.10\", \"::1\"]\n",
                 &format!("fn on_load() {{ http_get(\"{url}\"); }}"),
             );
-            p.start(&std::collections::BTreeSet::from([crate::Permission::Network]), Default::default());
-            assert!(p.error.as_deref().is_some_and(|e| e.contains("own computer")), "{url}: {:?}", p.error);
+            p.start(
+                &std::collections::BTreeSet::from([crate::Permission::Network]),
+                Default::default(),
+            );
+            assert!(
+                p.error
+                    .as_deref()
+                    .is_some_and(|e| e.contains("own computer")),
+                "{url}: {:?}",
+                p.error
+            );
             assert!(p.drain().is_empty());
         }
     }

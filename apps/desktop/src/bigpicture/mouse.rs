@@ -18,17 +18,8 @@ pub fn move_by(dx: i32, dy: i32) {
     }
 }
 
-/// Click the right mouse button at the current cursor position.
-#[cfg(target_os = "linux")]
-pub fn right_click() {
-    // shortcut: requires XTest or Wayland RemoteDesktop portal, deferred until needed.
-}
-
-/// Switch to the next window (`Alt+Tab`).
-#[cfg(target_os = "linux")]
-pub fn alt_tab() {
-    // shortcut: requires XTest or Wayland RemoteDesktop portal, deferred until needed.
-}
+// Linux `right_click` and `alt_tab` are omitted until XTest / Wayland RemoteDesktop
+// portal support is wired in `bigpicture/input.rs` (currently `#[cfg(not(target_os = "linux"))]`).
 
 #[cfg(windows)]
 pub fn move_by(dx: i32, dy: i32) {

@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::ffi::{CString, c_char, c_int, c_uint, c_void};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex};
-use windows::Win32::Foundation::{HMODULE, HWND, RECT};
+use windows::Win32::Foundation::{HMODULE, RECT};
 use windows::Win32::Graphics::Gdi::{HDC, WindowFromDC};
 use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 use windows::core::{BOOL, PCSTR, s, w};
@@ -226,7 +226,7 @@ unsafe fn swap_inner(hdc: *mut c_void) {
         if contexts.len() >= 8 {
             return;
         }
-        let Ok(mut renderer) = (unsafe { GlRenderer::new(key, hwnd, size) }) else {
+        let Ok(mut renderer) = (unsafe { GlRenderer::new(key, size) }) else {
             return;
         };
         renderer.dirty.extend(textures.keys().copied());
@@ -519,7 +519,6 @@ struct GlTex {
 struct GlRenderer {
     dirty: std::collections::HashSet<u64>,
     hglrc: usize,
-    hwnd: HWND,
     size: (u32, u32),
     gl: GlFns,
     program: c_uint,
@@ -598,7 +597,7 @@ impl GlRenderer {
         }
     }
 
-    unsafe fn new(hglrc: usize, hwnd: HWND, size: (u32, u32)) -> Result<Self, String> {
+    unsafe fn new(hglrc: usize, size: (u32, u32)) -> Result<Self, String> {
         unsafe {
             let gl = GlFns::load()?;
             let program = Self::build_program(&gl, VS_330, FS_330)
@@ -622,7 +621,6 @@ impl GlRenderer {
             Ok(Self {
                 dirty: Default::default(),
                 hglrc,
-                hwnd,
                 size,
                 gl,
                 program,

@@ -93,6 +93,11 @@ Run from the repository root. Use [rust-toolchain.toml](rust-toolchain.toml) and
 
 | Task | Command |
 | --- | --- |
+| Full local verification (matches CI) | `cargo xtask check` |
+| Install local git pre-commit hooks | `cargo xtask install-hooks` |
+| Architecture layer check | `cargo xtask arch` |
+| Format check | `cargo fmt --all -- --check` |
+| Lint (warnings denied) | `cargo clippy --locked --workspace --exclude steamclient --exclude installer --all-targets -- -D warnings` |
 | Build Linux runtime targets | `cargo build --locked -p steamoxide -p steamhost -p vk_overlay -p gl_overlay -p html_shim -p html_helper` |
 | Focused crate check (example) | `cargo check --locked -p vdf` |
 | Focused crate tests (example) | `cargo test --locked -p vdf` |
@@ -107,8 +112,10 @@ Run from the repository root. Use [rust-toolchain.toml](rust-toolchain.toml) and
    regression before editing when practical.
 2. After each Rust edit batch, run the focused check above with the affected
    package in place of `vdf`. Run its tests before handoff.
-3. For shared contracts, run the Linux workspace suite. For UI strings, run
-   the translation check. For installer changes, run both installer checks.
+3. Run `cargo xtask check` before handing off multi-crate or shared-contract
+   changes (plus `cargo test --locked -p i18n` for UI strings and installer
+   checks for installer scripts). Local builds deny compiler warnings via
+   `.cargo/config.toml` and `unsafe_op_in_unsafe_fn = "deny"` via `Cargo.toml`.
    Compare coverage with [.github/workflows/ci.yml](.github/workflows/ci.yml).
 
 ## Project skills

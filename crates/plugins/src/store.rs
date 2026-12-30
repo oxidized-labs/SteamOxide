@@ -77,14 +77,21 @@ fn price_map(p: &StorePrice, free: bool) -> Dynamic {
         ("final", opt_u(p.final_)),
         ("discount", (p.discount as i64).into()),
         ("currency", p.currency.clone().into()),
-        ("text", p.text.clone().map(Dynamic::from).unwrap_or(Dynamic::UNIT)),
+        (
+            "text",
+            p.text.clone().map(Dynamic::from).unwrap_or(Dynamic::UNIT),
+        ),
         ("free", free.into()),
     ]))
 }
 
 fn app_map(a: &StoreApp) -> Dynamic {
     let (win, mac, linux) = a.platforms;
-    let platforms: Array = [(win, "windows"), (mac, "macos"), (linux, "linux")].into_iter().filter(|(on, _)| *on).map(|(_, s)| Dynamic::from(s)).collect();
+    let platforms: Array = [(win, "windows"), (mac, "macos"), (linux, "linux")]
+        .into_iter()
+        .filter(|(on, _)| *on)
+        .map(|(_, s)| Dynamic::from(s))
+        .collect();
     Dynamic::from_map(map([
         ("app_id", (a.app_id as i64).into()),
         ("name", a.name.clone().into()),
@@ -97,16 +104,44 @@ fn app_map(a: &StoreApp) -> Dynamic {
         ("release_date", a.release_date.clone().into()),
         ("coming_soon", a.coming_soon.into()),
         ("free", a.is_free.into()),
-        ("price", a.price.as_ref().map(|p| price_map(p, a.is_free)).unwrap_or(Dynamic::UNIT)),
-        ("metacritic", a.metacritic.map(|m| Dynamic::from(m as i64)).unwrap_or(Dynamic::UNIT)),
+        (
+            "price",
+            a.price
+                .as_ref()
+                .map(|p| price_map(p, a.is_free))
+                .unwrap_or(Dynamic::UNIT),
+        ),
+        (
+            "metacritic",
+            a.metacritic
+                .map(|m| Dynamic::from(m as i64))
+                .unwrap_or(Dynamic::UNIT),
+        ),
         ("recommendations", opt_u(a.recommendations)),
         ("platforms", Dynamic::from_array(platforms)),
-        ("website", a.website.clone().map(Dynamic::from).unwrap_or(Dynamic::UNIT)),
+        (
+            "website",
+            a.website
+                .clone()
+                .map(Dynamic::from)
+                .unwrap_or(Dynamic::UNIT),
+        ),
         ("header", a.header.clone().into()),
         ("background", a.background.clone().into()),
-        ("dlc", Dynamic::from_array(a.dlc.iter().map(|d| Dynamic::from(*d as i64)).collect())),
-        ("demo", a.demo.map(|d| Dynamic::from(d as i64)).unwrap_or(Dynamic::UNIT)),
-        ("store_url", format!("https://store.steampowered.com/app/{}/", a.app_id).into()),
+        (
+            "dlc",
+            Dynamic::from_array(a.dlc.iter().map(|d| Dynamic::from(*d as i64)).collect()),
+        ),
+        (
+            "demo",
+            a.demo
+                .map(|d| Dynamic::from(d as i64))
+                .unwrap_or(Dynamic::UNIT),
+        ),
+        (
+            "store_url",
+            format!("https://store.steampowered.com/app/{}/", a.app_id).into(),
+        ),
     ]))
 }
 
@@ -120,7 +155,8 @@ impl Host {
     /// later call).
     fn store_lookup(&mut self, key: String, r: Request) {
         let now = std::time::Instant::now();
-        self.store_asked.retain(|_, t| now.duration_since(*t).as_secs() < 60);
+        self.store_asked
+            .retain(|_, t| now.duration_since(*t).as_secs() < 60);
         if self.store_asked.contains_key(&key) {
             return;
         }
@@ -157,83 +193,115 @@ pub fn search_key(term: &str) -> String {
 
 pub(crate) fn register(e: &mut Engine, host: &Arc<Mutex<Host>>) {
     let h = host.clone();
-    e.register_fn("app_details", move |app_id: i64| -> Result<Dynamic, Box<EvalAltResult>> {
-        let mut h = h.lock().unwrap();
-        h.need(Permission::StoreRead)?;
-        Ok(match h.store_app(app_id as u32) {
-            Some(Ok(a)) => app_map(&a),
-            Some(Err(e)) => error_map(&e),
-            None => Dynamic::UNIT,
-        })
-    });
-
-    let h = host.clone();
-    e.register_fn("store_price", move |app_id: i64| -> Result<Dynamic, Box<EvalAltResult>> {
-        let mut h = h.lock().unwrap();
-        h.need(Permission::StoreRead)?;
-        Ok(match h.store_app(app_id as u32) {
-            Some(Ok(a)) if a.is_free => price_map(&StorePrice { initial: Some(0), final_: Some(0), ..a.price.clone().unwrap_or_default() }, true),
-            Some(Ok(a)) => a.price.as_ref().map(|p| price_map(p, false)).unwrap_or_else(|| error_map("not for sale")),
-            Some(Err(e)) => error_map(&e),
-            None => Dynamic::UNIT,
-        })
-    });
-
-    let h = host.clone();
-    e.register_fn("store_search", move |term: &str| -> Result<Dynamic, Box<EvalAltResult>> {
-        let mut h = h.lock().unwrap();
-        h.need(Permission::StoreRead)?;
-        let key = search_key(term);
-        if key.is_empty() {
-            return Ok(Dynamic::from_array(Array::new()));
-        }
-        Ok(match h.snapshot.searches.get(&key) {
-            Some(Ok(hits)) => Dynamic::from_array(
-                hits.iter()
-                    .map(|x| {
-                        Dynamic::from_map(map([
-                            ("app_id", (x.app_id as i64).into()),
-                            ("name", x.name.clone().into()),
-                            ("header", x.header.clone().into()),
-                            ("price", price_map(&x.price, x.price.final_ == Some(0))),
-                        ]))
-                    })
-                    .collect(),
-            ),
-            Some(Err(e)) => error_map(e),
-            None => {
-                h.store_lookup(format!("search:{key}"), Request::StoreSearch(key.clone()));
-                Dynamic::UNIT
-            }
-        })
-    });
-
-    let h = host.clone();
-    e.register_fn("wishlist_items", move || -> Result<Array, Box<EvalAltResult>> {
-        let h = h.lock().unwrap();
-        h.need(Permission::StoreRead)?;
-        let name = |id: u32| h.snapshot.app_names.get(&id).cloned().unwrap_or_default();
-        Ok(h.snapshot
-            .wishlist
-            .iter()
-            .enumerate()
-            .map(|(i, (id, added))| {
-                Dynamic::from_map(map([
-                    ("app_id", (*id as i64).into()),
-                    ("name", name(*id).into()),
-                    ("added", (*added as i64).into()),
-                    ("rank", (i as i64 + 1).into()),
-                ]))
+    e.register_fn(
+        "app_details",
+        move |app_id: i64| -> Result<Dynamic, Box<EvalAltResult>> {
+            let mut h = h.lock().unwrap();
+            h.need(Permission::StoreRead)?;
+            Ok(match h.store_app(app_id as u32) {
+                Some(Ok(a)) => app_map(&a),
+                Some(Err(e)) => error_map(&e),
+                None => Dynamic::UNIT,
             })
-            .collect())
-    });
+        },
+    );
+
+    let h = host.clone();
+    e.register_fn(
+        "store_price",
+        move |app_id: i64| -> Result<Dynamic, Box<EvalAltResult>> {
+            let mut h = h.lock().unwrap();
+            h.need(Permission::StoreRead)?;
+            Ok(match h.store_app(app_id as u32) {
+                Some(Ok(a)) if a.is_free => price_map(
+                    &StorePrice {
+                        initial: Some(0),
+                        final_: Some(0),
+                        ..a.price.clone().unwrap_or_default()
+                    },
+                    true,
+                ),
+                Some(Ok(a)) => a
+                    .price
+                    .as_ref()
+                    .map(|p| price_map(p, false))
+                    .unwrap_or_else(|| error_map("not for sale")),
+                Some(Err(e)) => error_map(&e),
+                None => Dynamic::UNIT,
+            })
+        },
+    );
+
+    let h = host.clone();
+    e.register_fn(
+        "store_search",
+        move |term: &str| -> Result<Dynamic, Box<EvalAltResult>> {
+            let mut h = h.lock().unwrap();
+            h.need(Permission::StoreRead)?;
+            let key = search_key(term);
+            if key.is_empty() {
+                return Ok(Dynamic::from_array(Array::new()));
+            }
+            Ok(match h.snapshot.searches.get(&key) {
+                Some(Ok(hits)) => Dynamic::from_array(
+                    hits.iter()
+                        .map(|x| {
+                            Dynamic::from_map(map([
+                                ("app_id", (x.app_id as i64).into()),
+                                ("name", x.name.clone().into()),
+                                ("header", x.header.clone().into()),
+                                ("price", price_map(&x.price, x.price.final_ == Some(0))),
+                            ]))
+                        })
+                        .collect(),
+                ),
+                Some(Err(e)) => error_map(e),
+                None => {
+                    h.store_lookup(format!("search:{key}"), Request::StoreSearch(key.clone()));
+                    Dynamic::UNIT
+                }
+            })
+        },
+    );
+
+    let h = host.clone();
+    e.register_fn(
+        "wishlist_items",
+        move || -> Result<Array, Box<EvalAltResult>> {
+            let h = h.lock().unwrap();
+            h.need(Permission::StoreRead)?;
+            let name = |id: u32| h.snapshot.app_names.get(&id).cloned().unwrap_or_default();
+            Ok(h.snapshot
+                .wishlist
+                .iter()
+                .enumerate()
+                .map(|(i, (id, added))| {
+                    Dynamic::from_map(map([
+                        ("app_id", (*id as i64).into()),
+                        ("name", name(*id).into()),
+                        ("added", (*added as i64).into()),
+                        ("rank", (i as i64 + 1).into()),
+                    ]))
+                })
+                .collect())
+        },
+    );
 }
 
 /// Games added to and removed from the wishlist between two lists.
 pub fn wishlist_changes(before: &[u32], after: &[u32]) -> Option<HostEvent> {
-    let added: Vec<u32> = after.iter().copied().filter(|id| !before.contains(id)).collect();
-    let removed: Vec<u32> = before.iter().copied().filter(|id| !after.contains(id)).collect();
-    (!added.is_empty() || !removed.is_empty()).then_some(HostEvent::WishlistChanged { added, removed })
+    let added: Vec<u32> = after
+        .iter()
+        .copied()
+        .filter(|id| !before.contains(id))
+        .collect();
+    let removed: Vec<u32> = before
+        .iter()
+        .copied()
+        .filter(|id| !after.contains(id))
+        .collect();
+    (!added.is_empty() || !removed.is_empty())
+        .then_some(HostEvent::WishlistChanged { added, removed })
 }
 
 #[cfg(test)]
@@ -244,17 +312,51 @@ mod tests {
     use std::collections::{BTreeSet, HashMap};
 
     fn price(cents: u64, discount: u8) -> StorePrice {
-        StorePrice { initial: Some(cents * 100 / (100 - discount as u64)), final_: Some(cents), discount, currency: "USD".into(), text: Some(format!("${}.{:02}", cents / 100, cents % 100)) }
+        StorePrice {
+            initial: Some(cents * 100 / (100 - discount as u64)),
+            final_: Some(cents),
+            discount,
+            currency: "USD".into(),
+            text: Some(format!("${}.{:02}", cents / 100, cents % 100)),
+        }
     }
 
     fn snap() -> Snapshot {
         Snapshot {
             store: Arc::new(HashMap::from([
-                (440, Ok(StoreApp { app_id: 440, name: "TF2".into(), is_free: true, developers: vec!["Valve".into()], platforms: (true, false, true), ..Default::default() })),
-                (620, Ok(StoreApp { app_id: 620, name: "Portal 2".into(), price: Some(price(199, 80)), release_date: "Apr 18, 2011".into(), genres: vec!["Action".into()], ..Default::default() })),
+                (
+                    440,
+                    Ok(StoreApp {
+                        app_id: 440,
+                        name: "TF2".into(),
+                        is_free: true,
+                        developers: vec!["Valve".into()],
+                        platforms: (true, false, true),
+                        ..Default::default()
+                    }),
+                ),
+                (
+                    620,
+                    Ok(StoreApp {
+                        app_id: 620,
+                        name: "Portal 2".into(),
+                        price: Some(price(199, 80)),
+                        release_date: "Apr 18, 2011".into(),
+                        genres: vec!["Action".into()],
+                        ..Default::default()
+                    }),
+                ),
                 (1, Err("not found".into())),
             ])),
-            searches: Arc::new(HashMap::from([("portal".to_string(), Ok(vec![StoreHit { app_id: 620, name: "Portal 2".into(), price: price(199, 80), ..Default::default() }]))])),
+            searches: Arc::new(HashMap::from([(
+                "portal".to_string(),
+                Ok(vec![StoreHit {
+                    app_id: 620,
+                    name: "Portal 2".into(),
+                    price: price(199, 80),
+                    ..Default::default()
+                }]),
+            )])),
             wishlist: vec![(620, 1_600_000_000), (70, 1_700_000_000)],
             app_names: Arc::new(HashMap::from([(620, "Portal 2".to_string())])),
             ..Default::default()
@@ -263,9 +365,18 @@ mod tests {
 
     fn run(script: &str, perms: &[Permission]) -> crate::Plugin {
         let keys: Vec<String> = perms.iter().map(|p| format!("\"{}\"", p.key())).collect();
-        let mut p = plugin(&format!("id = \"st\"\nname = \"S\"\npermissions = [{}]\n", keys.join(", ")), script);
+        let mut p = plugin(
+            &format!(
+                "id = \"st\"\nname = \"S\"\npermissions = [{}]\n",
+                keys.join(", ")
+            ),
+            script,
+        );
         p.set_snapshot(snap());
-        p.start(&perms.iter().copied().collect::<BTreeSet<_>>(), Default::default());
+        p.start(
+            &perms.iter().copied().collect::<BTreeSet<_>>(),
+            Default::default(),
+        );
         p
     }
 
@@ -307,8 +418,18 @@ mod tests {
         );
         assert!(p.error.is_none(), "{:?}", p.error);
         let reqs = p.drain();
-        assert_eq!(reqs.iter().filter(|r| matches!(r, Request::StoreDetails(10))).count(), 1);
-        assert_eq!(reqs.iter().filter(|r| matches!(r, Request::StoreSearch(t) if t == "half life")).count(), 1);
+        assert_eq!(
+            reqs.iter()
+                .filter(|r| matches!(r, Request::StoreDetails(10)))
+                .count(),
+            1
+        );
+        assert_eq!(
+            reqs.iter()
+                .filter(|r| matches!(r, Request::StoreSearch(t) if t == "half life"))
+                .count(),
+            1
+        );
         assert_eq!(reqs.len(), STORE_LOOKUPS_PER_MINUTE, "{reqs:?}");
         assert!(p.logs().iter().any(|l| l.contains("limited")));
     }
@@ -328,9 +449,14 @@ mod tests {
         assert_eq!(s["w"], "Portal 2 1600000000 1 70 2");
         assert_eq!(s["ids"], "[620, 70]");
 
-        assert!(wishlist_changes(&[1, 2], &[2, 1]).is_none(), "a new order isn't a change");
+        assert!(
+            wishlist_changes(&[1, 2], &[2, 1]).is_none(),
+            "a new order isn't a change"
+        );
         let ev = wishlist_changes(&[1, 2], &[2, 3]).unwrap();
-        assert!(matches!(&ev, HostEvent::WishlistChanged { added, removed } if added == &vec![3] && removed == &vec![1]));
+        assert!(
+            matches!(&ev, HostEvent::WishlistChanged { added, removed } if added == &vec![3] && removed == &vec![1])
+        );
         let mut p = run(
             "fn on_event(name, data) { if name == \"wishlist_changed\" { storage_set(name, data.added + \" \" + data.removed); } else { storage_set(name, \"\" + data.app_id); } }",
             &[Permission::StoreRead, Permission::Storage],
@@ -344,9 +470,21 @@ mod tests {
 
     #[test]
     fn store_calls_need_permission() {
-        for call in ["app_details(440)", "store_price(440)", "store_search(\"x\")", "wishlist_items()"] {
-            let p = run(&format!("fn on_load() {{ {call}; }}"), &[Permission::LibraryRead]);
-            assert!(p.error.as_deref().is_some_and(|e| e.contains("store.read")), "{call}: {:?}", p.error);
+        for call in [
+            "app_details(440)",
+            "store_price(440)",
+            "store_search(\"x\")",
+            "wishlist_items()",
+        ] {
+            let p = run(
+                &format!("fn on_load() {{ {call}; }}"),
+                &[Permission::LibraryRead],
+            );
+            assert!(
+                p.error.as_deref().is_some_and(|e| e.contains("store.read")),
+                "{call}: {:?}",
+                p.error
+            );
             assert!(p.drain().is_empty());
         }
     }

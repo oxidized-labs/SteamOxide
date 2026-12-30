@@ -1901,6 +1901,9 @@ impl IdleStatus {
     }
 }
 
+// Events cross the client-to-UI channel by value and are matched across desktop callers.
+// Boxing large variants would churn every match arm.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
 pub enum Event {
     ChatAttachmentFailed(String),
