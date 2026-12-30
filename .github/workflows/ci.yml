@@ -3,7 +3,7 @@ name: CI
 on:
   pull_request:
     branches: [main]
-    types: [opened, edited, synchronize, reopened]
+    types: [opened, synchronize, reopened]
   # Seed the shared cache when dependencies change. PR caches are scoped to one PR.
   push:
     branches: [main]
@@ -18,7 +18,6 @@ on:
 
 permissions:
   contents: read
-  pull-requests: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -26,32 +25,13 @@ env:
 
 jobs:
   test:
-    # A description edit must neither cancel nor replace the required check.
-    name: ${{ github.event.action == 'edited' && !github.event.changes.title && !github.event.changes.base && 'PR description' || 'PR checks' }}
-    if: github.event.action != 'edited' || github.event.changes.title || github.event.changes.base
+    name: PR checks
     concurrency:
       group: ci-${{ github.event.pull_request.number || github.run_id }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     runs-on: ubuntu-22.04
     timeout-minutes: 45
     steps:
-      - uses: amannn/action-semantic-pull-request@v5
-        if: github.event_name == 'pull_request'
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          types: |
-            feat
-            fix
-            perf
-            i18n
-            ui
-            docs
-            chore
-            ci
-            refactor
-            test
-
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
