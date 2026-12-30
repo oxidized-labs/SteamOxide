@@ -2035,6 +2035,9 @@ async fn online(
                 Some(Command::LoadSupportTicket { id, url }) => st.support_ticket(id, url, sink),
                 Some(Command::CancelListing { listing_id }) => st.cancel_listing(listing_id, sink),
                 Some(Command::CancelBuyOrder { order_id }) => st.cancel_buy_order(order_id, sink),
+                Some(Command::Economy(req)) => {
+                    st.with_web(sink, move |web, sink| crate::economy::run(web, req, sink))
+                }
                 Some(Command::LoadPlayerGames { steam_id, language }) => st.load_player_games(steam_id, language, sink),
                 Some(Command::LoadAchievementProgress { app_ids }) => st.load_achievement_progress(app_ids, sink),
                 Some(Command::LoadAchievements { app_id, language }) => st.load_achievements(app_id, language, None, sink),
@@ -2177,14 +2180,30 @@ async fn online(
                     });
                 }
                 Some(Command::LoadDiscoveryQueue { country, rebuild }) => st.load_discovery_queue(country, rebuild, sink),
-                Some(Command::LoadPointsBalance) => {
-                    let conn = conn.clone();
-                    let refresh = st.refresh_token.clone();
-                    let me = st.me;
-                    let sink = sink.clone();
+                Some(Command::LoadPoints) => {
+                    let (conn, sink, me) = (conn.clone(), sink.clone(), st.me);
                     tokio::spawn(async move {
-                        let res = fetch_points_balance(&conn, &refresh, me).await;
-                        sink(Event::PointsBalance(res));
+                        sink(Event::PointsBalance(crate::points::balance(&conn, me).await));
+                        sink(Event::RewardEligible(crate::points::eligible(&conn).await));
+                    });
+                }
+                Some(Command::LoadRewardInventory { apps }) => {
+                    let (conn, sink) = (conn.clone(), sink.clone());
+                    tokio::spawn(async move {
+                        let result = crate::points::inventory(&conn, &apps).await;
+                        sink(Event::RewardInventory { apps, result });
+                    });
+                }
+                Some(Command::RedeemPoints { defid, app_id, cost }) => {
+                    let (conn, sink, me) = (conn.clone(), sink.clone(), st.me);
+                    tokio::spawn(async move {
+                        let result = crate::points::redeem(&conn, defid, cost).await;
+                        sink(Event::PointsRedeemed { defid, result });
+                        // Refresh Steam's balance and ownership after redeeming.
+                        sink(Event::PointsBalance(crate::points::balance(&conn, me).await));
+                        let apps = vec![app_id];
+                        let result = crate::points::inventory(&conn, &apps).await;
+                        sink(Event::RewardInventory { apps, result });
                     });
                 }
                 Some(Command::SkipDiscoveryQueueItem { app_id }) => {
@@ -6478,6 +6497,18 @@ fn econ_item(owner: SteamId, a: &CEconAsset, d: &CEconItemDescription) -> model:
             d.tags.iter().map(|t| (t.category(), t.internal_name())),
             d.market_hash_name(),
         ),
+        owner_actions: d
+            .owner_actions
+            .iter()
+            .map(|x| {
+                (
+                    x.name().to_string(),
+                    x.link()
+                        .replace("%owner_steamid%", &owner.to_string())
+                        .replace("%assetid%", &a.assetid().to_string()),
+                )
+            })
+            .collect(),
     }
 }
 
@@ -6897,50 +6928,4 @@ fn wishlist_in_order(
         .collect();
     crate::wishlist::sort(&mut ranked);
     ranked.into_iter().map(|r| (r.app_id, r.added)).collect()
-}
-
-/// Fetch the signed-in user's Steam Points balance via `ILoyaltyRewardsService/GetSummary/v1/`.
-async fn fetch_points_balance(
-    conn: &net::Connection,
-    refresh_token: &str,
-    me: SteamId,
-) -> Result<u64, String> {
-    if refresh_token.is_empty() || me == 0 {
-        return Err("Not signed in".into());
-    }
-    let token_req = proto::CAuthenticationAccessTokenGenerateForAppRequest {
-        refresh_token: Some(refresh_token.to_string()),
-        steamid: Some(me),
-        ..Default::default()
-    };
-    let tok: proto::CAuthenticationAccessTokenGenerateForAppResponse = conn
-        .call("Authentication.GenerateAccessTokenForApp#1", &token_req)
-        .await
-        .map_err(|e| e.to_string())?;
-    let access = tok.access_token();
-    if access.is_empty() {
-        return Err("No access token".into());
-    }
-    let v: serde_json::Value = crate::http()
-        .get("https://api.steampowered.com/ILoyaltyRewardsService/GetSummary/v1/")
-        .timeout(std::time::Duration::from_secs(12))
-        .query(&[("access_token", access), ("steamid", &me.to_string())])
-        .send()
-        .await
-        .map_err(|e| e.to_string())?
-        .error_for_status()
-        .map_err(|e| e.to_string())?
-        .json()
-        .await
-        .map_err(|e| e.to_string())?;
-    let pts = v
-        .get("response")
-        .and_then(|r| r.get("summary"))
-        .and_then(|s| s.get("points"))
-        .and_then(|p| {
-            p.as_u64()
-                .or_else(|| p.as_str().and_then(|s| s.parse().ok()))
-        })
-        .ok_or_else(|| "Steam didn't return a points balance".to_string())?;
-    Ok(pts)
 }

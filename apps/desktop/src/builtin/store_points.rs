@@ -63,7 +63,7 @@ fn groups() -> Vec<(&'static str, Vec<(Shelf, &'static str)>)> {
     ]
 }
 
-fn kind_name(c: u32) -> &'static str {
+pub(super) fn kind_name(c: u32) -> &'static str {
     match c {
         class::AVATAR => t!("Animated avatar"),
         class::AVATAR_FRAME => t!("Avatar frame"),
@@ -79,7 +79,7 @@ fn kind_name(c: u32) -> &'static str {
     }
 }
 
-fn fmt_points(n: u64) -> String {
+pub(super) fn fmt_points(n: u64) -> String {
     let s = n.to_string();
     let mut out = String::with_capacity(s.len() + s.len() / 3);
     for (i, ch) in s.chars().enumerate() {
@@ -96,7 +96,13 @@ pub(super) struct Points {
     pub shelf: Shelf,
     pages: Vec<Shared<std::sync::Arc<RewardPage>>>,
     key: Option<(Shelf, Vec<AppId>)>,
-    balance_asked: bool,
+    pub(super) wallet: super::redeem::Wallet,
+}
+
+impl Points {
+    pub(super) fn reload(&mut self) {
+        self.key = None;
+    }
 }
 
 impl Store {
@@ -151,11 +157,6 @@ impl Store {
             }
         }
 
-        if !self.points.balance_asked && ctx.state.steam_id != 0 {
-            self.points.balance_asked = true;
-            ctx.send(client::Command::LoadPointsBalance);
-        }
-
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
                 ui.label(w::text_bold(t!("Points Shop"), 22.0, t.text));
@@ -166,6 +167,7 @@ impl Store {
                 ));
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                self.balance_box(ui, t, ctx);
                 if w::button(
                     ui,
                     t,
@@ -174,9 +176,7 @@ impl Store {
                     w::Kind::Secondary,
                     w::Size::Sm,
                 )
-                .on_hover_text(t!(
-                    "Your points balance is on Steam's Points Shop page (opens in your browser)."
-                ))
+                .on_hover_text(t!("Opens in your browser"))
                 .clicked()
                 {
                     let url = match self.points.shelf {
@@ -186,14 +186,6 @@ impl Store {
                         _ => "https://store.steampowered.com/points/shop".into(),
                     };
                     crate::links::open_http(&url);
-                }
-                if let Some(pts) = ctx.state.points_balance {
-                    w::pill(
-                        ui,
-                        &format!("{}  {} {}", icons::SPARKLE, fmt_points(pts), t!("points")),
-                        t.accent,
-                        t.accent.gamma_multiply(0.15),
-                    );
                 }
             });
         });
@@ -270,7 +262,9 @@ impl Store {
                     .iter()
                     .filter_map(|p| p.as_ref()?.as_ref().ok())
                     .flat_map(|p| p.items.iter())
+                    .cloned()
                     .collect();
+                self.wallet_tick(ctx, &items);
                 if items.is_empty() {
                     if pages.iter().any(|p| p.is_none()) {
                         w::loading(ui, t, t!("Loading…"));
@@ -298,11 +292,8 @@ impl Store {
                     ui.horizontal_top(|ui| {
                         ui.spacing_mut().item_spacing.x = gap;
                         for it in row {
-                            if reward_card(ui, t, it, cw).clicked() {
-                                crate::links::open_http(&format!(
-                                    "https://store.steampowered.com/points/shop/app/{}",
-                                    it.app_id
-                                ));
+                            if reward_card(ui, t, it, cw, self.points.wallet.owns(it)).clicked() {
+                                self.points_open_item(it);
                             }
                         }
                     });
@@ -355,7 +346,7 @@ fn list_row(ui: &mut Ui, t: &Theme, label: &str, selected: bool) -> egui::Respon
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-fn reward_card(ui: &mut Ui, t: &Theme, it: &RewardItem, width: f32) -> egui::Response {
+fn reward_card(ui: &mut Ui, t: &Theme, it: &RewardItem, width: f32, owned: bool) -> egui::Response {
     let pad = 10.0;
     let img = (width - pad * 2.0).max(60.0);
     let h = pad * 2.0 + img + 76.0;
@@ -407,8 +398,12 @@ fn reward_card(ui: &mut Ui, t: &Theme, it: &RewardItem, width: f32) -> egui::Res
     );
     b.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 5.0;
-        ui.label(w::text_bold(icons::SPARKLE, 12.5, t.accent));
-        ui.label(w::text_semibold(fmt_points(it.cost), 13.0, t.text));
+        if owned {
+            ui.label(w::text_semibold(format!("{}  {}", icons::CHECK, t!("You own this")), 12.5, t.play));
+        } else {
+            ui.label(w::text_bold(icons::SPARKLE, 12.5, t.accent));
+            ui.label(w::text_semibold(fmt_points(it.cost), 13.0, t.text));
+        }
     });
 
     let resp = if it.description.is_empty() {

@@ -251,6 +251,12 @@ struct AntiCheatNotice {
     skip_cloud: bool,
 }
 
+/// Whether this process was launched with `--demo`.
+pub fn demo() -> bool {
+    static DEMO: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *DEMO.get_or_init(|| std::env::args().any(|a| a == "--demo"))
+}
+
 pub struct SteamApp {
     pub(crate) _rt: tokio::runtime::Runtime,
     pub client: Client,
@@ -432,7 +438,7 @@ impl SteamApp {
             })
         };
 
-        let demo = std::env::args().any(|a| a == "--demo");
+        let demo = demo();
         let (tx, events) = mpsc::channel();
         let repaint = cc.egui_ctx.clone();
         let sink: client::Sink = Arc::new(move |e| {
@@ -441,6 +447,9 @@ impl SteamApp {
             repaint.request_repaint_of(egui::ViewportId::from_hash_of("friends-window"));
         });
         let client = if demo {
+            for e in crate::builtin::inventory::economy_demo::install(sink.clone()) {
+                sink(e);
+            }
             crate::demo::spawn(rt.handle(), &local, sink)
         } else {
             let c = Client::spawn(rt.handle(), sink);

@@ -725,6 +725,9 @@ pub struct InventoryItem {
     /// A trading card: its game, and whether it's foil (for its card set).
     #[serde(default)]
     pub card_set: Option<(AppId, bool)>,
+    /// Owner-only action links Steam attaches (gems, booster packs).
+    #[serde(default)]
+    pub owner_actions: Vec<(String, String)>,
 }
 
 /// What an item sells for on the Community Market, in the wallet currency.
@@ -4027,6 +4030,54 @@ pub struct RecentPlayer {
     pub game_name: String,
     #[serde(default)]
     pub played_at: String,
+}
+
+pub mod economy;
+
+/// One item in a Community Market search result.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct MarketResult {
+    pub app_id: AppId,
+    pub app_name: String,
+    pub name: String,
+    pub hash_name: String,
+    pub icon: String,
+    /// Name color (hex, no #), for rarity.
+    pub color: String,
+    pub listings: u32,
+    /// Lowest price, as Steam formats it in your currency.
+    pub price: String,
+}
+
+/// What happened in a row of your Community Market history.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum HistoryKind {
+    Bought,
+    Sold,
+    Listed,
+    Canceled,
+    #[default]
+    Other,
+}
+
+/// One row of your Community Market history, formatted in your currency and language.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct HistoryRow {
+    pub id: String,
+    pub kind: HistoryKind,
+    pub name: String,
+    pub name_color: Option<String>,
+    pub game: String,
+    /// Full picture link.
+    pub image: String,
+    pub price: String,
+    /// When it happened, and when it was listed.
+    pub acted: String,
+    pub listed: String,
+    /// Who bought or sold it (empty for listings you made or took down).
+    pub other: String,
+    /// Note when nobody else was involved ("Listing created", "Listing canceled").
+    pub note: String,
 }
 
 /// Compare names as lowercase text, with no allocation for ASCII names.

@@ -30,6 +30,8 @@ mod more;
 mod offers;
 #[path = "store_points.rs"]
 mod points;
+#[path = "store_redeem.rs"]
+mod redeem;
 #[path = "store_search.rs"]
 mod products;
 #[path = "store_suggest.rs"]
@@ -747,6 +749,7 @@ impl Extension for Store {
     }
 
     fn on_event(&mut self, event: &client::Event, ctx: &mut Ctx) {
+        self.wallet_event(event);
         self.curators_event(event, ctx);
         if let Some(r) = &mut self.reviews {
             r.on_event(event, ctx);
@@ -986,6 +989,7 @@ impl Extension for Store {
         self.micro_end_frame();
         self.gift_dialog(ui, &t, ctx);
         self.cart_popup_ui(ui, &t, ctx);
+        self.points_dialog(ui, &t, ctx);
     }
 
     fn settings(&mut self, ui: &mut Ui, ctx: &mut Ctx) -> bool {
