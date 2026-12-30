@@ -527,6 +527,7 @@ mod tests {
             "local",
             "store",
             "plugins",
+            "voice",
             "client",
             "ui",
             "themes",
