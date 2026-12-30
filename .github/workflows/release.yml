@@ -464,3 +464,27 @@ jobs:
             awk '{printf "sha256:%s\t%s\n", $1, $2}' | LC_ALL=C sort > local-assets
           diff -u local-assets remote-assets
           gh release edit "$TAG" --draft=false --prerelease="$PRERELEASE" --latest="$latest"
+
+  clear-pending:
+    needs: [version, publish]
+    if: needs.version.outputs.prerelease == 'false'
+    runs-on: ubuntu-24.04
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Clear the Release Please pending label
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          # Manual retries can publish a later commit than the release PR.
+          pr=$(gh pr list --state merged --base main --author app/steamoxide-release-bot \
+            --head release-please--branches--main--components--SteamOxide \
+            --label 'autorelease: pending' --json number,title,isCrossRepository |
+            jq -r --arg title "chore(main): release $VERSION" \
+              '.[] | select(.title == $title and .isCrossRepository == false) | .number')
+          if [[ -n "$pr" ]]; then
+            gh pr edit "$pr" --remove-label 'autorelease: pending'
+          fi
