@@ -148,11 +148,12 @@ at or below `GLIBC_2.35` so binaries run on Ubuntu 22.04, Mint 21, and Debian
 
 ## Commit and pull request workflow
 
-- Follow Conventional Commits: `feat:`, `fix:`, `perf:`, `ui:`, `i18n:`,
+- Create a separate branch from `main` for each feature.
+- Write commit messages and PR titles in English using Conventional Commits: `feat:`, `fix:`, `perf:`, `ui:`, `i18n:`,
   `docs:`, `chore:`, `ci:`, `refactor:`, `test:` (optional scope in
   parentheses, e.g. `fix(vk_overlay): ...`).
-- All changes to `main` go through a squash-merged PR; the PR title becomes the
-  changelog line.
+- All changes to `main` go through a PR. Use **Create a merge commit**
+  to preserve individual commits. Never squash or rebase-merge.
 - Fill out [.github/pull_request_template.md](.github/pull_request_template.md)
   with user impact, cause, regression/verification evidence, and any pending
   manual or hardware/Proton checks.

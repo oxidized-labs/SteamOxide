@@ -4,13 +4,15 @@ Thanks for helping! A few things keep the project easy to work on.
 
 ## Pull requests
 
-- **Title = changelog line.** Start it with a type, then say what changes for
+- Create a separate branch from `main` for each feature.
+- Write commit messages and PR titles in English using Conventional Commits.
+  Start with a type, then say what changes for
   the user:
   - `feat: show player counts on game pages` (new feature, next minor version)
   - `fix: friends list no longer jumps when someone comes online`
   - `perf:`, `ui:`, `i18n:` (translations), `docs:`, `chore:`, `ci:`, `refactor:`, `test:`
   - Add `!` for breaking changes: `feat!: …`
-- PRs are **squash-merged**, so the title is what ends up in the history.
+- Use **Create a merge commit** for PRs into `main`. Never squash or rebase-merge.
 - The required **PR checks** job validates the title and installer, builds the
   Linux runtime and runs selected crate tests. New commits cancel older runs.
   CI also runs on main when build inputs change to refresh the dependency cache.
