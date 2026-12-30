@@ -1625,7 +1625,12 @@ pub(crate) fn visible_notifications(
     app: &SteamApp,
     data: &model::Notifications,
 ) -> model::Notifications {
-    let cutoff = app.prefs.cleared_notifications_at;
+    let cutoff = app
+        .prefs
+        .cleared_notifications_at
+        .get(&app.state.steam_id)
+        .copied()
+        .unwrap_or(0);
     if cutoff == 0 {
         return data.clone();
     }
@@ -1704,12 +1709,10 @@ pub(crate) fn notifications_popup(
                             if w::icon_button(ui, t, icons::TRASH, t!("Clear all"), false, 0)
                                 .clicked()
                             {
-                                let now = std::time::SystemTime::now()
-                                    .duration_since(std::time::UNIX_EPOCH)
-                                    .map(|d| d.as_secs())
-                                    .unwrap_or(0);
                                 let newest = data.items.iter().map(|n| n.time).max().unwrap_or(0);
-                                actions.push(Action::ClearNotifications(newest.max(now)));
+                                if newest > 0 {
+                                    actions.push(Action::ClearNotifications(newest));
+                                }
                             }
                         });
                         if data.unread > 0 {

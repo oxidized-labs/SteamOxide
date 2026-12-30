@@ -3134,12 +3134,15 @@ pub mod chat {
         let mut media = Vec::new();
         let mut open_url: Option<(Option<String>, usize)> = None;
         let mut open_img: Option<(Option<String>, String)> = None;
+        let mut in_code = false;
         let mut rest = raw;
         while let Some(c) = rest.chars().next() {
-            // Steam escapes a literal "[" as "\[".
-            if let Some(after) = rest
-                .strip_prefix("\\[")
-                .or_else(|| rest.strip_prefix("\\\\"))
+            // Steam escapes literal brackets as "\[" / "\]".
+            if !in_code
+                && let Some(after) = rest
+                    .strip_prefix("\\[")
+                    .or_else(|| rest.strip_prefix("\\]"))
+                    .or_else(|| rest.strip_prefix("\\\\"))
             {
                 let ch = rest.as_bytes()[1] as char;
                 if let Some((_, buf)) = &mut open_img {
@@ -3159,6 +3162,20 @@ pub mod chat {
                         .split(|c: char| c.is_whitespace() || c == '=')
                         .next()
                         .unwrap_or("");
+                    if in_code {
+                        let lower = name.to_ascii_lowercase();
+                        if closing && (lower == "code" || lower == "pre") {
+                            in_code = false;
+                            out.push('[');
+                            out.push_str(tag);
+                            out.push(']');
+                            rest = &rest[end + 1..];
+                            continue;
+                        }
+                        out.push('[');
+                        rest = &rest[1..];
+                        continue;
+                    }
                     if !name.is_empty()
                         && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
                     {
@@ -3212,7 +3229,13 @@ pub mod chat {
                                     push_media_classified(&mut media, &href, Some(label), false);
                                 }
                             }
-                            "quote" | "code" | "pre" | "spoiler" => {
+                            "quote" | "spoiler" => {
+                                out.push('[');
+                                out.push_str(tag);
+                                out.push(']');
+                            }
+                            "code" | "pre" => {
+                                in_code = !closing;
                                 out.push('[');
                                 out.push_str(tag);
                                 out.push(']');
@@ -3476,8 +3499,8 @@ pub mod chat {
                     (Some(max), None) if max >= 1 => (1, max),
                     _ => (1, 100),
                 };
-                let span = (hi as i128 - lo as i128 + 1).max(1) as u64;
-                let value = lo + (rand_seed % span) as i64;
+                let span = (hi as i128 - lo as i128 + 1).max(1) as u128;
+                let value = (lo as i128 + (rand_seed as u128 % span) as i128) as i64;
                 Some(SlashResult::Send(format!("/random {lo}-{hi}: {value}")))
             }
             "/store" if !arg.is_empty() => {
@@ -3575,7 +3598,7 @@ pub mod chat {
             let parsed = parse_message(&full);
             let (p_author, p_body, p_tail) = parse_leading_quote(&parsed.text).unwrap();
             assert_eq!(p_author, "Alice");
-            assert_eq!(p_body, "hi [b\\]there[/b\\]");
+            assert_eq!(p_body, "hi [b]there[/b]");
             assert_eq!(p_tail, "reply");
         }
 
@@ -3613,6 +3636,14 @@ pub mod chat {
                 expand_slash("/random 10 20", 3),
                 Some(SlashResult::Send("/random 10-20: 13".into()))
             );
+            assert!(matches!(
+                expand_slash(&format!("/random {} {}", i64::MIN, i64::MAX), 42),
+                Some(SlashResult::Send(_))
+            ));
+            let code = parse_message("[code]arr[0][/code]").text;
+            assert_eq!(code, "[code]arr[0][/code]");
+            let pre = parse_message("[pre]arr[0][/pre]").text;
+            assert_eq!(pre, "[pre]arr[0][/pre]");
             assert_eq!(
                 expand_slash("/store 620", 0),
                 Some(SlashResult::Send(

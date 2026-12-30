@@ -76,9 +76,9 @@ pub struct Prefs {
     pub persona_state: model::PersonaState,
     /// Start in offline mode by itself when Steam can't be reached.
     pub auto_offline: bool,
-    /// Hide bell notifications at or before this Unix timestamp ("Clear all").
+    /// Hide bell notifications at or before this Unix timestamp per account ("Clear all").
     #[serde(default)]
-    pub cleared_notifications_at: u64,
+    pub cleared_notifications_at: std::collections::BTreeMap<model::SteamId, u64>,
     /// Friends pinned to the top of the list ("Favorites"), like Steam.
     #[serde(default)]
     pub favorite_friends: Vec<u64>,
@@ -191,7 +191,7 @@ impl Default for Prefs {
             persona_state: model::PersonaState::Online,
             auto_offline: false,
             favorite_friends: Vec::new(),
-            cleared_notifications_at: 0,
+            cleared_notifications_at: std::collections::BTreeMap::new(),
             scroll_speed: 2.0,
             smooth_scroll: true,
             cap_fps: false,
@@ -1032,8 +1032,14 @@ impl SteamApp {
                     self.state.unread.remove(&id);
                 }
                 Action::ClearNotifications(ts) => {
-                    self.prefs.cleared_notifications_at =
-                        self.prefs.cleared_notifications_at.max(ts);
+                    if self.state.steam_id != 0 {
+                        let entry = self
+                            .prefs
+                            .cleared_notifications_at
+                            .entry(self.state.steam_id)
+                            .or_insert(0);
+                        *entry = (*entry).max(ts);
+                    }
                     if self
                         .state
                         .notifications

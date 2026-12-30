@@ -140,10 +140,11 @@ impl Profile {
         let unknown: Vec<model::AppId> = list
             .iter()
             .map(|(a, _)| *a)
-            .filter(|a| ctx.state.app_name(*a).is_none())
+            .filter(|a| ctx.state.app_name(*a).is_none() && !self.wishlist_names_asked.contains(a))
             .take(40)
             .collect();
-        if !unknown.is_empty() && self.lists_requested.insert((id, Section::Wishlist, 1)) {
+        if !unknown.is_empty() {
+            self.wishlist_names_asked.extend(unknown.iter().copied());
             ctx.send(Command::AppNames(unknown));
         }
         let per_page = 12usize;
@@ -188,7 +189,7 @@ impl Profile {
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .clicked()
             {
-                ctx.navigate("store", Some(format!("app/{app_id}")));
+                ctx.navigate("store", Some(format!("app:{app_id}")));
             }
             ui.add_space(6.0);
         }

@@ -155,7 +155,13 @@ pub fn parse(
     let members = st
         .members
         .iter()
-        .filter(|m| m.state() == EChatRoomJoinState::KEChatRoomJoinStateJoined)
+        .filter(|m| {
+            matches!(
+                m.state(),
+                EChatRoomJoinState::KEChatRoomJoinStateDefault
+                    | EChatRoomJoinState::KEChatRoomJoinStateJoined
+            )
+        })
         .map(|m| Member {
             steam_id: person(m.accountid()),
             roles: m
@@ -628,6 +634,9 @@ pub async fn run(
         },
     };
     let ok = result.is_ok();
+    if let Err(e) = &result {
+        sink(Event::Error(e.clone()));
+    }
     sink(Event::GroupAdmin(AdminEvent::Done {
         group,
         op: op.clone(),
@@ -836,11 +845,10 @@ async fn upload_avatar(web: &Web, bytes: &[u8], name: &str) -> Result<Vec<u8>, S
         return Err(format!("Steam didn't take the picture ({})", begin["success"]));
     }
     let r = &begin["result"];
-    let scheme = if r["use_https"].as_bool() == Some(true) || r["use_https"].as_i64() == Some(1) {
-        "https"
-    } else {
-        "http"
-    };
+    if r["use_https"].as_bool() != Some(true) && r["use_https"].as_i64() != Some(1) {
+        return Err("Steam Chat returned an insecure avatar storage URL.".into());
+    }
+    let scheme = "https";
     let mut put = web
         .http
         .put(format!(
@@ -937,15 +945,17 @@ pub fn apply(state: &mut crate::State, e: &AdminEvent) {
                     AdminOp::Rename { name } => g.name = name.clone(),
                     AdminOp::SetTagline { tagline } => g.tagline = tagline.clone(),
                     AdminOp::CreateRoom { name, voice } => {
-                        let next_id = g.rooms.iter().map(|c| c.id).max().unwrap_or(0) + 1;
-                        let sort = g.rooms.iter().map(|c| c.sort_order).max().unwrap_or(0) + 1;
-                        g.rooms.push(ChatRoomChannel {
-                            id: next_id,
-                            name: name.clone(),
-                            voice_allowed: *voice,
-                            sort_order: sort,
-                            ..Default::default()
-                        });
+                        if state.link != crate::Link::Online {
+                            let next_id = g.rooms.iter().map(|c| c.id).max().unwrap_or(0) + 1;
+                            let sort = g.rooms.iter().map(|c| c.sort_order).max().unwrap_or(0) + 1;
+                            g.rooms.push(ChatRoomChannel {
+                                id: next_id,
+                                name: name.clone(),
+                                voice_allowed: *voice,
+                                sort_order: sort,
+                                ..Default::default()
+                            });
+                        }
                     }
                     AdminOp::RenameRoom { room, name } => {
                         if let Some(c) = g.rooms.iter_mut().find(|c| c.id == *room) {

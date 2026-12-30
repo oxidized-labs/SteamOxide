@@ -111,24 +111,25 @@ pub fn inline(ui: &mut Ui, t: &Theme, name: &str, size: f32, large: bool) {
 }
 
 /// Draws a standalone sticker in a chat message with spinner while pending.
-pub fn sticker_block(ui: &mut Ui, t: &Theme, name: &str, size: f32) {
+pub fn sticker_block(ui: &mut Ui, t: &Theme, name: &str, size: f32) -> egui::Response {
     let (tex, pending) = sticker_texture(ui.ctx(), name, Vec2::splat(size));
     if let Some(texture) = tex {
         let scale = (size / texture.size.x.max(1.0)).min(size / texture.size.y.max(1.0));
         let drawn = texture.size * scale;
-        let (rect, response) = ui.allocate_exact_size(drawn, egui::Sense::hover());
+        let (rect, response) = ui.allocate_exact_size(drawn, egui::Sense::click());
         Image::new(texture).paint_at(ui, rect);
-        response.on_hover_text(name);
+        response.on_hover_text(name)
     } else if pending {
-        let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), egui::Sense::hover());
+        let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), egui::Sense::click());
         ui.put(rect, egui::Spinner::new().size(size * 0.28));
-        response.on_hover_text(name);
+        response.on_hover_text(name)
     } else {
         ui.add(
             egui::Label::new(w::text(format!("[{name}]"), 13.5, t.text_dim))
-                .wrap_mode(egui::TextWrapMode::Extend),
+                .wrap_mode(egui::TextWrapMode::Extend)
+                .sense(egui::Sense::click()),
         )
-        .on_hover_text(name);
+        .on_hover_text(name)
     }
 }
 

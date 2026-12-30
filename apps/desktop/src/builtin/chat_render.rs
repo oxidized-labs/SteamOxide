@@ -196,7 +196,11 @@ pub fn render_message_text(
         let id = ui.scope_id().with(("spoiler-reveal", inner));
         let mut shown = ui.ctx().data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
         let resp = if shown {
-            ui.add(egui::Label::new(w::text(inner, 14.0, text_color)).wrap())
+            ui.add(
+                egui::Label::new(w::text(inner, 14.0, text_color))
+                    .wrap()
+                    .sense(Sense::click()),
+            )
         } else {
             ui.add(
                 egui::Label::new(
@@ -226,8 +230,7 @@ pub fn render_message_text(
         .and_then(model::chat::sticker_name)
     {
         if !text.contains(' ') {
-            super::emoticons::sticker_block(ui, t, name, 128.0);
-            return ui.allocate_response(egui::Vec2::ZERO, Sense::hover());
+            return super::emoticons::sticker_block(ui, t, name, 128.0);
         }
     }
 
@@ -433,7 +436,12 @@ pub fn emoticon_picker(
     emotes: &model::Emoticons,
 ) -> Option<(String, bool)> {
     let tab_id = egui::Id::unique("chat-emote-picker-tab");
+    let query_id = egui::Id::unique("chat-emote-picker-query");
     let mut stickers = ui.ctx().data(|d| d.get_temp::<bool>(tab_id)).unwrap_or(false);
+    let mut query = ui
+        .ctx()
+        .data(|d| d.get_temp::<String>(query_id))
+        .unwrap_or_default();
     let mut picked = None;
     ui.set_min_width(280.0);
     ui.horizontal(|ui| {
@@ -446,16 +454,33 @@ pub fn emoticon_picker(
             ui.ctx().data_mut(|d| d.insert_temp(tab_id, true));
         }
     });
+    if ui
+        .add(
+            egui::TextEdit::singleline(&mut query)
+                .hint_text(t!("Filter…"))
+                .desired_width(f32::INFINITY),
+        )
+        .changed()
+    {
+        ui.ctx().data_mut(|d| d.insert_temp(query_id, query.clone()));
+    }
+    let q = query.trim().to_ascii_lowercase();
     ui.separator();
     egui::ScrollArea::vertical()
         .max_height(220.0)
         .show(ui, |ui| {
             if stickers {
-                if emotes.stickers.is_empty() {
+                let items: Vec<_> = emotes
+                    .stickers
+                    .iter()
+                    .filter(|s| q.is_empty() || s.name.to_ascii_lowercase().contains(&q))
+                    .take(120)
+                    .collect();
+                if items.is_empty() {
                     ui.label(w::text(t!("No stickers available."), 12.5, t.text_faint));
                 } else {
                     ui.horizontal_wrapped(|ui| {
-                        for s in emotes.stickers.iter().take(60) {
+                        for s in items {
                             let (r, resp) = ui.allocate_exact_size(vec2(52.0, 52.0), Sense::click());
                             if resp.hovered() {
                                 ui.painter().rect_filled(r, t.corner_small(), t.surface_hover);
@@ -471,25 +496,33 @@ pub fn emoticon_picker(
                         }
                     });
                 }
-            } else if emotes.emoticons.is_empty() {
-                ui.label(w::text(t!("No emoticons available."), 12.5, t.text_faint));
             } else {
-                ui.horizontal_wrapped(|ui| {
-                    for e in emotes.emoticons.iter().take(96) {
-                        let (r, resp) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::click());
-                        if resp.hovered() {
-                            ui.painter().rect_filled(r, t.corner_small(), t.surface_hover);
+                let items: Vec<_> = emotes
+                    .emoticons
+                    .iter()
+                    .filter(|e| q.is_empty() || e.name.to_ascii_lowercase().contains(&q))
+                    .take(160)
+                    .collect();
+                if items.is_empty() {
+                    ui.label(w::text(t!("No emoticons available."), 12.5, t.text_faint));
+                } else {
+                    ui.horizontal_wrapped(|ui| {
+                        for e in items {
+                            let (r, resp) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::click());
+                            if resp.hovered() {
+                                ui.painter().rect_filled(r, t.corner_small(), t.surface_hover);
+                            }
+                            super::emoticons::cell(ui, t, r.shrink(3.0), &e.name);
+                            if resp
+                                .on_hover_text(format!(":{}:", e.name))
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .clicked()
+                            {
+                                picked = Some((format!(":{}:", e.name), false));
+                            }
                         }
-                        super::emoticons::cell(ui, t, r.shrink(3.0), &e.name);
-                        if resp
-                            .on_hover_text(format!(":{}:", e.name))
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .clicked()
-                        {
-                            picked = Some((format!(":{}:", e.name), false));
-                        }
-                    }
-                });
+                    });
+                }
             }
         });
     picked
@@ -528,7 +561,7 @@ fn render_text_with_emoticons(
         let mut rest = text;
         while let Some(start) = rest.find(':') {
             if start > 0 {
-                ui.add(egui::Label::new(w::text(&rest[..start], 14.0, text_color)).wrap());
+                render_plain_segment(ui, t, &rest[..start], text_color);
             }
             let after = &rest[start + 1..];
             if let Some(end) = after.find(':') {
@@ -544,14 +577,80 @@ fn render_text_with_emoticons(
                     continue;
                 }
             }
-            ui.add(egui::Label::new(w::text(":", 14.0, text_color)).wrap());
+            ui.scope(|ui| {
+                ui.style_mut().interaction.selectable_labels = true;
+                ui.add(
+                    egui::Label::new(w::text(":", 14.0, text_color))
+                        .wrap()
+                        .selectable(true),
+                );
+            });
             rest = after;
         }
         if !rest.is_empty() {
-            ui.add(egui::Label::new(w::text(rest, 14.0, text_color)).wrap());
+            render_plain_segment(ui, t, rest, text_color);
         }
     })
     .response
+}
+
+fn render_plain_segment(ui: &mut Ui, t: &Theme, segment: &str, text_color: Color32) {
+    let url_hits: Vec<(std::ops::Range<usize>, String)> = model::chat::find_http_urls(segment)
+        .into_iter()
+        .filter(|(_, u)| links::validate_http_url(u).is_some())
+        .collect();
+    if url_hits.is_empty() {
+        ui.scope(|ui| {
+            ui.style_mut().interaction.selectable_labels = true;
+            ui.add(
+                egui::Label::new(w::text(segment, 14.0, text_color))
+                    .wrap()
+                    .selectable(true),
+            );
+        });
+        return;
+    }
+    let mut cursor = 0;
+    for (range, url) in url_hits {
+        if range.start > cursor {
+            let chunk = &segment[cursor..range.start];
+            ui.scope(|ui| {
+                ui.style_mut().interaction.selectable_labels = true;
+                ui.add(
+                    egui::Label::new(w::text(chunk, 14.0, text_color))
+                        .wrap()
+                        .selectable(true),
+                );
+            });
+        }
+        let link = ui
+            .add(
+                egui::Label::new(
+                    egui::RichText::new(&segment[range.clone()])
+                        .size(14.0)
+                        .color(t.accent_text())
+                        .underline(),
+                )
+                .sense(Sense::click()),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(&url);
+        if link.clicked() {
+            links::open_http(&url);
+        }
+        cursor = range.end;
+    }
+    if cursor < segment.len() {
+        let tail = &segment[cursor..];
+        ui.scope(|ui| {
+            ui.style_mut().interaction.selectable_labels = true;
+            ui.add(
+                egui::Label::new(w::text(tail, 14.0, text_color))
+                    .wrap()
+                    .selectable(true),
+            );
+        });
+    }
 }
 
 /// Render inline media previews (trusted images, click-to-load external images,

@@ -680,7 +680,7 @@ pub fn chat_body(
                         Some(model::chat::SlashResult::OpenStore(q)) => {
                             join = Some(Action::Navigate {
                                 page: "store".into(),
-                                arg: Some(format!("search/{q}")),
+                                arg: Some(format!("search:{q}")),
                             });
                         }
                         Some(model::chat::SlashResult::Send(s)) => {

@@ -1957,7 +1957,7 @@ fn game_friends(bp: &mut BigPicture, ui: &mut Ui, f: &mut Frame, mut y: f32, id:
                 ui.painter(),
                 pos2(tx, ty),
                 Align2::LEFT_TOP,
-                &fr.name,
+                &fr.display_name(),
                 w::font_bold(26.0 * s),
                 f.t.text,
                 tw,

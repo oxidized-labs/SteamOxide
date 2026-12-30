@@ -112,9 +112,11 @@ impl Library {
         for b in blocks {
             let chunk: String = match b {
                 store::html::Block::Heading(s) => s.clone(),
-                store::html::Block::Paragraph(runs) | store::html::Block::Bullet(runs) => {
-                    runs.iter().map(|(s, _)| s.as_str()).collect()
-                }
+                store::html::Block::Paragraph(runs) | store::html::Block::Bullet(runs) => runs
+                    .iter()
+                    .map(|(s, _)| s.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" "),
                 _ => continue,
             };
             for word in chunk.split_whitespace() {
@@ -154,7 +156,11 @@ impl Library {
         let corner = t.corner();
         let pad = 12.0;
         let banner_h = 22.0;
-        let kind_label = format!("{}  ·  {}", e.kind.label().to_uppercase(), date(e.time));
+        let kind_label = format!(
+            "{}  ·  {}",
+            i18n::tr_dyn(e.kind.label()).to_uppercase(),
+            date(e.time)
+        );
         let snippet = Self::excerpt(&e.body, 200);
         let fresh = self.is_fresh_news(e, now_unix());
         let inner = egui::Frame::new()

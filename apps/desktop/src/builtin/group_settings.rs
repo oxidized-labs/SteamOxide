@@ -31,13 +31,14 @@ pub struct GroupSettingsUi {
     pub rename_channel: Option<(u64, String)>,
     pub new_role: String,
     pub selected_role: Option<u64>,
-    pub rename_role: Option<(u64, String)>,
     pub link_expiry: usize,
     pub link_room: u64,
+    pub loading_group: Option<GroupChatId>,
+    pub pending_perms: std::collections::HashMap<(GroupChatId, u64), RolePerms>,
 }
 
 impl GroupSettingsUi {
-    pub fn open(&mut self, g: &ChatGroup, client: &impl Sender) {
+    pub fn reset_for(&mut self, g: &ChatGroup) {
         self.open_group = Some(g.id);
         self.tab = Tab::General;
         self.name = g.name.clone();
@@ -46,16 +47,13 @@ impl GroupSettingsUi {
         self.rename_channel = None;
         self.new_role.clear();
         self.selected_role = None;
-        self.rename_role = None;
-        client.send(Command::LoadGroupAdmin { group_id: g.id });
+        self.loading_group = None;
+        self.pending_perms.retain(|(gid, _), _| *gid != g.id);
     }
 
     pub fn close(&mut self) {
         self.open_group = None;
-    }
-
-    pub fn is_open(&self) -> bool {
-        self.open_group.is_some()
+        self.loading_group = None;
     }
 }
 
@@ -84,7 +82,12 @@ pub fn show(
         ui_state.close();
         return;
     };
-    let admin = state.group_admin.get(&group_id).and_then(|r| r.as_ref().ok());
+    let admin_entry = state.group_admin.get(&group_id);
+    let admin = admin_entry.and_then(|r| r.as_ref().ok());
+    let admin_err = admin_entry.and_then(|r| r.as_ref().err());
+    if admin_entry.is_some() && ui_state.loading_group == Some(group_id) {
+        ui_state.loading_group = None;
+    }
     let me_perms = admin
         .map(|a| a.perms_of(state.steam_id))
         .unwrap_or_default();
@@ -99,6 +102,18 @@ pub fn show(
         .default_size(vec2(620.0, 480.0))
         .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0))
         .show(ctx, |ui| {
+            if let Some(err) = admin_err {
+                ui.horizontal(|ui| {
+                    ui.label(w::text(err, 12.5, t.danger));
+                    if w::button(ui, t, Some(icons::REFRESH), t!("Retry"), w::Kind::Secondary, w::Size::Sm)
+                        .clicked()
+                    {
+                        ui_state.loading_group = Some(group_id);
+                        client.send(Command::LoadGroupAdmin { group_id });
+                    }
+                });
+                ui.separator();
+            }
             ui.horizontal(|ui| {
                 for (tab, label) in [
                     (Tab::General, t!("General")),
@@ -152,46 +167,60 @@ fn general_tab(
     can_edit: bool,
     is_owner: bool,
 ) {
-    ui.add_enabled_ui(can_edit, |ui| {
+    let allow_save_adhoc = !g.is_saved();
+    ui.add_enabled_ui(can_edit || allow_save_adhoc, |ui| {
         ui.label(w::caption_text(t, t!("GROUP NAME")));
         ui.add(egui::TextEdit::singleline(&mut ui_state.name).desired_width(f32::INFINITY));
         ui.add_space(8.0);
-        ui.label(w::caption_text(t, t!("TAGLINE")));
-        ui.add(egui::TextEdit::singleline(&mut ui_state.tagline).desired_width(f32::INFINITY));
-        ui.add_space(10.0);
+        if !allow_save_adhoc {
+            ui.label(w::caption_text(t, t!("TAGLINE")));
+            ui.add(egui::TextEdit::singleline(&mut ui_state.tagline).desired_width(f32::INFINITY));
+            ui.add_space(10.0);
+        }
         ui.horizontal(|ui| {
             if w::button(ui, t, Some(icons::CHECK), t!("Save"), w::Kind::Primary, w::Size::Sm)
                 .clicked()
             {
-                if ui_state.name.trim() != g.name {
-                    client.send(Command::GroupAdmin {
-                        group_id: g.id,
-                        op: AdminOp::Rename {
-                            name: ui_state.name.trim().to_string(),
-                        },
-                    });
-                }
-                if ui_state.tagline != g.tagline {
-                    client.send(Command::GroupAdmin {
-                        group_id: g.id,
-                        op: AdminOp::SetTagline {
-                            tagline: ui_state.tagline.clone(),
-                        },
-                    });
+                let trimmed = ui_state.name.trim();
+                if allow_save_adhoc {
+                    if !trimmed.is_empty() {
+                        client.send(Command::SaveChatGroup {
+                            group_id: g.id,
+                            name: trimmed.to_string(),
+                        });
+                    }
+                } else {
+                    if trimmed != g.name {
+                        client.send(Command::GroupAdmin {
+                            group_id: g.id,
+                            op: AdminOp::Rename {
+                                name: trimmed.to_string(),
+                            },
+                        });
+                    }
+                    if ui_state.tagline != g.tagline {
+                        client.send(Command::GroupAdmin {
+                            group_id: g.id,
+                            op: AdminOp::SetTagline {
+                                tagline: ui_state.tagline.clone(),
+                            },
+                        });
+                    }
                 }
             }
-            if w::button(
-                ui,
-                t,
-                Some(icons::IMAGE),
-                t!("Change avatar…"),
-                w::Kind::Secondary,
-                w::Size::Sm,
-            )
-            .clicked()
+            if !allow_save_adhoc
+                && w::button(
+                    ui,
+                    t,
+                    Some(icons::IMAGE),
+                    t!("Change avatar…"),
+                    w::Kind::Secondary,
+                    w::Size::Sm,
+                )
+                .clicked()
             {
                 if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("Images", &["png", "jpg", "jpeg", "gif"])
+                    .add_filter(t!("Images"), &["png", "jpg", "jpeg", "gif"])
                     .pick_file()
                 {
                     client.send(Command::GroupAdmin {
@@ -202,7 +231,7 @@ fn general_tab(
             }
         });
     });
-    if !can_edit {
+    if !can_edit && !allow_save_adhoc {
         ui.add_space(6.0);
         ui.label(w::text(
             t!("You don't have permission to edit group details."),
@@ -555,7 +584,15 @@ fn roles_tab(
             let Some(role) = a.role(role_id) else {
                 return;
             };
-            let mut perms = role.perms;
+            let key = (g.id, role_id);
+            if ui_state.pending_perms.get(&key) == Some(&role.perms) {
+                ui_state.pending_perms.remove(&key);
+            }
+            let mut perms = ui_state
+                .pending_perms
+                .get(&key)
+                .copied()
+                .unwrap_or(role.perms);
             let mut changed = false;
             ui.horizontal(|ui| {
                 ui.label(w::text_bold(&role.name, 15.0, t.text));
@@ -591,6 +628,7 @@ fn roles_tab(
             });
             if changed {
                 let updated: RolePerms = perms;
+                ui_state.pending_perms.insert(key, updated);
                 client.send(Command::GroupAdmin {
                     group_id: g.id,
                     op: AdminOp::SetRolePerms {
@@ -646,10 +684,9 @@ fn bans_tab(
     }
 }
 
-/// Adds role assignment, kick, and ban items to a group member's context menu.
-pub fn member_menu(
+/// Adds role assignment controls to a group member's context menu.
+pub fn member_roles_menu(
     ui: &mut Ui,
-    t: &Theme,
     state: &State,
     client: &impl Sender,
     group_id: GroupChatId,
@@ -661,53 +698,37 @@ pub fn member_menu(
     let Some(Ok(a)) = state.group_admin.get(&group_id) else {
         return;
     };
-    let me_perms = a.perms_of(state.steam_id);
-    if me_perms.assign_roles {
-        let assigned = a.roles_of(who);
-        let custom_roles: Vec<_> = a
-            .sorted_roles()
-            .into_iter()
-            .filter(|r| r.id != a.default_role)
-            .collect();
-        if !custom_roles.is_empty() {
-            ui.menu_button(t!("Roles"), |ui| {
-                for r in custom_roles {
-                    let mut has = assigned.contains(&r.id);
-                    if ui.checkbox(&mut has, &r.name).changed() {
-                        client.send(Command::GroupAdmin {
-                            group_id,
-                            op: if has {
-                                AdminOp::AddRole {
-                                    steam_id: who,
-                                    role: r.id,
-                                }
-                            } else {
-                                AdminOp::RemoveRole {
-                                    steam_id: who,
-                                    role: r.id,
-                                }
-                            },
-                        });
-                    }
-                }
-            });
+    if !a.perms_of(state.steam_id).assign_roles {
+        return;
+    }
+    let assigned = a.roles_of(who);
+    let custom_roles: Vec<_> = a
+        .sorted_roles()
+        .into_iter()
+        .filter(|r| r.id != a.default_role)
+        .collect();
+    if custom_roles.is_empty() {
+        return;
+    }
+    ui.menu_button(t!("Roles"), |ui| {
+        for r in custom_roles {
+            let mut has = assigned.contains(&r.id);
+            if ui.checkbox(&mut has, &r.name).changed() {
+                client.send(Command::GroupAdmin {
+                    group_id,
+                    op: if has {
+                        AdminOp::AddRole {
+                            steam_id: who,
+                            role: r.id,
+                        }
+                    } else {
+                        AdminOp::RemoveRole {
+                            steam_id: who,
+                            role: r.id,
+                        }
+                    },
+                });
+            }
         }
-    }
-    if me_perms.kick && w::menu_item(ui, t, icons::SIGN_OUT, t!("Kick from group")).clicked() {
-        client.send(Command::GroupAdmin {
-            group_id,
-            op: AdminOp::Kick { steam_id: who },
-        });
-        ui.close();
-    }
-    if me_perms.ban && w::menu_item(ui, t, icons::X, t!("Ban from group")).clicked() {
-        client.send(Command::GroupAdmin {
-            group_id,
-            op: AdminOp::Ban {
-                steam_id: who,
-                ban: true,
-            },
-        });
-        ui.close();
-    }
+    });
 }

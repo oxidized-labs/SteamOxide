@@ -92,6 +92,7 @@ pub struct Profile {
     vanity: Option<String>,
     vanity_requested: HashSet<String>,
     requested: HashSet<SteamId>,
+    wishlist_names_asked: HashSet<model::AppId>,
     games_requested: HashSet<SteamId>,
     /// The profile, or one of its lists (games, badges, reviews, groups).
     section: Section,

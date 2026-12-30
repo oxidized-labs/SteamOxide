@@ -122,10 +122,7 @@ impl GroupUiState {
     }
 
     pub fn open_settings(&mut self, g: &ChatGroup) {
-        self.settings.open_group = Some(g.id);
-        self.settings.tab = super::group_settings::Tab::General;
-        self.settings.name = g.name.clone();
-        self.settings.tagline = g.tagline.clone();
+        self.settings.reset_for(g);
     }
 }
 
@@ -972,7 +969,7 @@ fn message_feed(
                             Some(model::chat::SlashResult::OpenStore(q)) => {
                                 actions.push(Action::Navigate {
                                     page: "store".into(),
-                                    arg: Some(format!("search/{q}")),
+                                    arg: Some(format!("search:{q}")),
                                 });
                             }
                             slash_opt => {
@@ -1351,7 +1348,7 @@ fn member_list(
                     .cloned()
                     .unwrap_or_default();
                 for p in results {
-                    member_row(ui, t, state, g, None, &p, perms, ui_state, actions);
+                    member_row(ui, t, state, client, g, None, &p, perms, ui_state, actions);
                 }
                 return;
             }
@@ -1406,7 +1403,7 @@ fn member_list(
                 }
                 w::caption(ui, t, &format!("{title} · {}", list.len()));
                 for (m, p) in list {
-                    member_row(ui, t, state, g, Some(m), &p, perms, ui_state, actions);
+                    member_row(ui, t, state, client, g, Some(m), &p, perms, ui_state, actions);
                 }
                 ui.add_space(6.0);
             }
@@ -1425,6 +1422,7 @@ fn member_row(
     ui: &mut Ui,
     t: &Theme,
     state: &State,
+    client: &impl Sender,
     g: &ChatGroup,
     m: Option<&ChatGroupMember>,
     p: &Persona,
@@ -1494,6 +1492,7 @@ fn member_row(
             });
             ui.close();
         }
+        super::group_settings::member_roles_menu(ui, state, client, g.id, sid);
         if can_mod && perms.can_kick {
             w::menu_separator(ui, t);
             if w::menu_item_tinted(ui, t, icons::X, t!("Kick from group…"), Some(t.danger))
@@ -1585,7 +1584,10 @@ pub fn modals(
     ui_state: &mut GroupUiState,
 ) {
     if let Some(gid) = ui_state.settings.open_group {
-        if ui_state.loaded_groups.insert(gid) || !state.group_admin.contains_key(&gid) {
+        let already_loaded = state.group_admin.contains_key(&gid);
+        let in_flight = ui_state.settings.loading_group == Some(gid);
+        if !already_loaded && !in_flight {
+            ui_state.settings.loading_group = Some(gid);
             client.send(Command::LoadGroupAdmin { group_id: gid });
         }
     }

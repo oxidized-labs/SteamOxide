@@ -1993,12 +1993,17 @@ impl Library {
         }
     }
 
-    /// Requests friends gameplay info for `id`, throttled to every 30 minutes.
+    /// Requests friends gameplay info for `id` (30 min after success, 60 s after error).
     pub(crate) fn load_friends_play(&mut self, ctx: &mut Ctx, id: AppId) {
+        let ttl = if matches!(ctx.state.friends_play.get(&id), Some(Err(_))) {
+            std::time::Duration::from_secs(60)
+        } else {
+            std::time::Duration::from_secs(30 * 60)
+        };
         let stale = self
             .asked_friends_play
             .get(&id)
-            .is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(30 * 60));
+            .is_none_or(|t| t.elapsed() >= ttl);
         if stale {
             self.asked_friends_play
                 .insert(id, std::time::Instant::now());
