@@ -132,6 +132,14 @@ pub struct State {
     /// `None` until PICS has answered.
     pub apps: Option<BTreeMap<AppId, OwnedApp>>,
     pub friends: HashMap<SteamId, Relationship>,
+    /// Voice chat: the call you're in and who's ringing you.
+    pub voice: model::voice::VoiceState,
+    pub voice_settings: model::voice::VoiceSettings,
+    /// Microphones and speakers, once asked for.
+    pub voice_devices: Option<(
+        Vec<model::voice::AudioDevice>,
+        Vec<model::voice::AudioDevice>,
+    )>,
     pub clans: HashMap<SteamId, crate::community_actions::ClanRelationship>,
     pub personas: HashMap<SteamId, Persona>,
     /// Conversations by friend, oldest message first.
@@ -1153,6 +1161,15 @@ impl State {
                 self.launch_modes.insert(*app_id, mode.clone());
             }
             Event::Hub(r) => self.hub.apply(r),
+            Event::VoiceConnectionTest(_) => {}
+            Event::Voice(e) => match e {
+                model::voice::VoiceEvent::State(v) => self.voice = v.clone(),
+                model::voice::VoiceEvent::Settings(s) => self.voice_settings = s.clone(),
+                model::voice::VoiceEvent::Devices { inputs, outputs } => {
+                    self.voice_devices = Some((inputs.clone(), outputs.clone()));
+                }
+                model::voice::VoiceEvent::Ended(_) => {}
+            },
             Event::ConnectionError { message, .. } => {
                 *self = State {
                     last_error: Some(message.clone()),

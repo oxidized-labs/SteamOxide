@@ -160,10 +160,12 @@ impl Extension for Community {
                     Some(ChatTarget::Friend(id)) => Some(id),
                     _ => None,
                 };
+                let dock = super::friends_voice::dock_height(ctx.state);
                 if adwaita {
                     egui::ScrollArea::vertical()
                         .id_salt("community-unified-scroll")
                         .auto_shrink([false, false])
+                        .max_height((ui.available_height() - dock).max(40.0))
                         .show(ui, |ui| {
                             if let Some(gid) = group_chat::group_list_inline(
                                 ui,
@@ -214,6 +216,22 @@ impl Extension for Community {
                     if let Some(id) = friend_list(ui, &t, ctx.state, &self.filter, sel_friend) {
                         self.selected = Some(ChatTarget::Friend(id));
                     }
+                }
+                let dock = super::friends_voice::dock_height(ctx.state);
+                if dock > 0.0 {
+                    let full = ui.max_rect();
+                    let rect = egui::Rect::from_min_max(
+                        egui::pos2(full.left(), full.bottom() - dock),
+                        full.max,
+                    );
+                    super::friends_voice::voice_dock(
+                        ui,
+                        &t,
+                        ctx.state,
+                        &sender,
+                        &mut actions,
+                        rect,
+                    );
                 }
             });
         if adwaita {
@@ -381,6 +399,7 @@ impl Community {
                             ui.ctx().copy_text(id.to_string());
                             ctx.toast(t!("SteamID copied"));
                         }
+                        super::friends_voice::call_button(ui, t, ctx.state, &client_of(ctx), id);
                     });
                 });
             });

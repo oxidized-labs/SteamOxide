@@ -363,6 +363,8 @@ pub struct SteamApp {
     links: std::sync::mpsc::Receiver<crate::links::LinkRequest>,
     pub launch_popup: Option<crate::launch_popup::LaunchPopup>,
     anti_cheat_notices: VecDeque<AntiCheatNotice>,
+    /// Friends whose incoming voice calls were already announced.
+    ringing: Vec<model::SteamId>,
     /// Links waiting for sign-in to finish.
     pending_links: Vec<String>,
     /// Main window is hidden in the tray.
@@ -500,6 +502,9 @@ impl SteamApp {
             for e in crate::builtin::inventory::economy_demo::install(sink.clone()) {
                 sink(e);
             }
+            for e in crate::demo::voice_preview(&c) {
+                sink(e);
+            }
             c
         } else {
             let c = Client::spawn(rt.handle(), sink);
@@ -634,6 +639,7 @@ impl SteamApp {
             links: crate::links::listen(cc.egui_ctx.clone()),
             launch_popup: None,
             anti_cheat_notices: VecDeque::new(),
+            ringing: Vec::new(),
             pending_links: link.into_iter().collect(),
             hidden: false,
             tray_restore_retry_at: None,
@@ -900,6 +906,33 @@ impl SteamApp {
                         self.friends_window.chat = None;
                         self.friends_window.group_ui.chat_id = None;
                     }
+                }
+                Event::Voice(model::voice::VoiceEvent::Ended(why)) => {
+                    use model::voice::CallEnd;
+                    match why {
+                        CallEnd::Finished => {}
+                        CallEnd::Declined => self.toast(now, i18n::t!("Call declined"), ""),
+                        CallEnd::NoAnswer => self.toast(now, i18n::t!("No answer"), ""),
+                        CallEnd::Failed(e) => {
+                            self.toast(now, i18n::t!("Voice chat ended"), i18n::tr_dyn(e));
+                        }
+                    }
+                }
+                Event::Voice(model::voice::VoiceEvent::State(v)) => {
+                    for from in v
+                        .incoming
+                        .iter()
+                        .filter(|f| !self.ringing.contains(f))
+                        .copied()
+                        .collect::<Vec<_>>()
+                    {
+                        let name = self.state.persona(from).display_name();
+                        self.toast(now, i18n::t!("{name} is calling you", name = name), "");
+                        if self.state.playing.is_none() {
+                            self.friends_window.open = true;
+                        }
+                    }
+                    self.ringing = v.incoming.clone();
                 }
                 Event::AntiCheatWarning {
                     app_id,

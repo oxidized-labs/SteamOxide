@@ -335,6 +335,11 @@ pub async fn run(mut cmds: Cmds, sink: Sink) {
                 store::remove(&account);
                 continue;
             }
+            // Signed out (the demo): a call is acted out.
+            Command::Voice(op) => {
+                crate::voice::offline(op, &sink);
+                continue;
+            }
             Command::SetPersonaState(s) => {
                 persona_state = s;
                 continue;
@@ -772,6 +777,8 @@ struct Online {
     cache_dirty: bool,
     cache_saved: std::time::Instant,
     active_groups: crate::chat_groups::ActiveGroups,
+    /// Voice chat: calls and channels.
+    voice: crate::voice::Voice,
     /// Games compiling their shaders before launch; set to skip the rest.
     shader_jobs: HashMap<AppId, std::sync::Arc<std::sync::atomic::AtomicBool>>,
     /// Games whose new Proton prefix was set up this session (once, even if
@@ -919,6 +926,7 @@ async fn online(
         cache_dirty: false,
         cache_saved: std::time::Instant::now(),
         active_groups: Default::default(),
+        voice: crate::voice::Voice::spawn(sink.clone()),
         shader_jobs: Default::default(),
         prefix_setups: Default::default(),
         from_offline: false,
@@ -1478,6 +1486,10 @@ async fn online(
                 Some(Command::CreateChatChannel { group_id, name, allow_voice }) => crate::chat_groups::create_channel(st.conn.clone(), st.me, st.active_groups.clone(), group_id, name, allow_voice, sink.clone()),
                 Some(Command::RenameChatChannel { group_id, chat_id, name }) => crate::chat_groups::rename_channel(st.conn.clone(), st.me, st.active_groups.clone(), group_id, chat_id, name, sink.clone()),
                 Some(Command::DeleteChatChannel { group_id, chat_id }) => crate::chat_groups::delete_channel(st.conn.clone(), st.me, st.active_groups.clone(), group_id, chat_id, sink.clone()),
+                Some(Command::VoiceConnectionTest) => {
+                    st.voice.connection_test(st.conn.clone(), sink.clone());
+                }
+                Some(Command::Voice(op)) => st.voice.op(op),
                 Some(Command::CreateGroupInviteLink { group_id, chat_id, seconds_valid }) => crate::chat_groups::create_invite_link(st.conn.clone(), group_id, chat_id, seconds_valid, sink.clone()),
                 Some(Command::LoadGroupInviteLinks { group_id }) => crate::chat_groups::load_invite_links(st.conn.clone(), group_id, sink.clone()),
                 Some(Command::DeleteGroupInviteLink { group_id, code }) => crate::chat_groups::delete_invite_link(st.conn.clone(), group_id, code, sink.clone()),
@@ -3011,6 +3023,14 @@ impl Online {
                 } else if name.starts_with("AccountPrivateAppsClient.NotifyPrivateAppListChanged") {
                     let n: proto::webui::CAccountPrivateApsClientNotifyPrivateAppListChangedNotification = p.body()?;
                     sink(Event::PrivateApps(private_app_ids(n.private_apps)));
+                } else if self.voice.route(&name, &p, |from| {
+                    self.friends.get(&from) == Some(&Relationship::Friend)
+                        && !matches!(
+                            self.persona_state,
+                            PersonaState::Invisible | PersonaState::Busy
+                        )
+                }) {
+                    // Handed to the voice call.
                 } else {
                     sink(Event::Unhandled { emsg: p.emsg, name });
                 }
@@ -5905,6 +5925,7 @@ impl Online {
             self.save_cache();
         }
         self.conn = Connection::closed();
+        self.voice.disconnected();
         self.generation += 1;
         self.probing = false;
         self.from_offline = false;
@@ -6028,6 +6049,7 @@ impl Online {
     /// What a fresh connection needs: our status, the game we're in, level
     /// and notifications. Steam sends licenses, friends and personas itself.
     fn connected(&self, sink: &Sink) {
+        self.voice.set_connection(self.conn.clone(), self.me);
         let _ = set_persona(&self.conn, self.persona_state);
         let played = self.played_ids();
         if !played.is_empty() {

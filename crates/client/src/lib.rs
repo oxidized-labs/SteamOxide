@@ -45,6 +45,7 @@ pub mod showcases;
 pub mod social;
 pub mod store_recs;
 pub mod store_user;
+pub mod voice;
 pub(crate) mod vpad;
 pub mod wishlist;
 pub mod workshop;
@@ -903,6 +904,11 @@ pub enum Command {
     },
     /// Community pages: Workshop items, guides, discussions, hub, achievements.
     Hub(hub::Request),
+    /// Check that Valve's voice server accepts a connection. Rings nobody
+    /// and joins nothing.
+    VoiceConnectionTest,
+    /// Calls, channels, mute, volumes and audio settings.
+    Voice(model::voice::VoiceOp),
     LogOut,
 }
 
@@ -1875,6 +1881,8 @@ impl std::fmt::Debug for Command {
                 .field("app_id", app_id)
                 .finish_non_exhaustive(),
             Command::Hub(req) => f.debug_tuple("Hub").field(req).finish(),
+            Command::VoiceConnectionTest => f.write_str("VoiceConnectionTest"),
+            Command::Voice(op) => f.debug_tuple("Voice").field(op).finish(),
             Command::LogOut => f.write_str("LogOut"),
             Command::LoadBillingCountry => f.write_str("LoadBillingCountry"),
             Command::LoadStoreUser => f.write_str("LoadStoreUser"),
@@ -2498,6 +2506,10 @@ pub enum Event {
     Error(String),
     /// Answer to a [`Command::Hub`] request.
     Hub(hub::Response),
+    /// Result of [`Command::VoiceConnectionTest`].
+    VoiceConnectionTest(Result<voice::ConnectionTest, String>),
+    /// Voice chat state, settings, device lists, or call-ended notice.
+    Voice(model::voice::VoiceEvent),
 }
 
 /// How the client is connected to Steam right now.

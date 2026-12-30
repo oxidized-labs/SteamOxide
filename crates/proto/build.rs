@@ -39,6 +39,8 @@ const WEBUI: &[&str] = &[
     "service_cloudconfigstore.proto",
     "service_familygroups.proto",
     "service_loyaltyrewards.proto",
+    "service_voicechat.proto",
+    "service_webrtc.proto",
 ];
 
 fn main() {

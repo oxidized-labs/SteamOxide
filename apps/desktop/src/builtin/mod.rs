@@ -9,6 +9,7 @@ pub mod community;
 pub mod community_home;
 pub(crate) mod downloads;
 pub mod emoticons;
+pub mod friends_voice;
 pub mod group_chat;
 pub mod group_settings;
 pub mod hub;

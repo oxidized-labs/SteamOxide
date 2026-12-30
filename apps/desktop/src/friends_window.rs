@@ -353,9 +353,11 @@ fn list(app: &mut SteamApp, ui: &mut Ui, actions: &mut Vec<Action>) {
                     width,
                 );
                 ui.add_space(10.0);
+                let dock = crate::builtin::friends_voice::dock_height(&app.state);
                 egui::ScrollArea::vertical()
                     .id_salt("fw-unified-scroll")
                     .auto_shrink([false, false])
+                    .max_height((ui.available_height() - dock).max(40.0))
                     .show(ui, |ui| {
                         let sel_group = match app.friends_window.chat {
                             Some(ChatTarget::Group(gid)) => Some(gid),
@@ -401,6 +403,20 @@ fn list(app: &mut SteamApp, ui: &mut Ui, actions: &mut Vec<Action>) {
                         );
                     });
             });
+        let dock = crate::builtin::friends_voice::dock_height(&app.state);
+        if dock > 0.0 {
+            let full = ui.max_rect();
+            let rect =
+                egui::Rect::from_min_max(egui::pos2(full.left(), full.bottom() - dock), full.max);
+            crate::builtin::friends_voice::voice_dock(
+                ui,
+                &t,
+                &app.state,
+                &app.client,
+                actions,
+                rect,
+            );
+        }
         return;
     }
 
@@ -501,6 +517,12 @@ fn list(app: &mut SteamApp, ui: &mut Ui, actions: &mut Vec<Action>) {
             .into_iter()
             .filter(|a| !matches!(a, Action::OpenChat(_))),
     );
+    let dock = crate::builtin::friends_voice::dock_height(&app.state);
+    if dock > 0.0 {
+        let full = ui.max_rect();
+        let rect = egui::Rect::from_min_max(egui::pos2(full.left(), full.bottom() - dock), full.max);
+        crate::builtin::friends_voice::voice_dock(ui, &t, &app.state, &app.client, actions, rect);
+    }
 }
 
 fn chat(app: &mut SteamApp, ui: &mut Ui, actions: &mut Vec<Action>, id: SteamId) {
@@ -516,6 +538,7 @@ fn chat(app: &mut SteamApp, ui: &mut Ui, actions: &mut Vec<Action>, id: SteamId)
             if w::icon_button(ui, &t, icons::X, t!("Close"), false, 0).clicked() {
                 app.friends_window.chat = None;
             }
+            crate::builtin::friends_voice::call_button(ui, &t, &app.state, &app.client, id);
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 w::avatar(
                     ui,
@@ -662,6 +685,7 @@ fn chat_adwaita(
         actions.push(Action::MarkRead(id));
     }
     adwaita_chat_header(ui, &t, wr, |ui| {
+        crate::builtin::friends_voice::call_button(ui, &t, &app.state, &app.client, id);
         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
             if w::icon_button_sized(ui, &t, icons::ARROW_LEFT, t!("Back"), false, 0, 28.0).clicked()
             {
