@@ -53,7 +53,11 @@ fn display_name(description: Option<&str>, id: &str) -> String {
 }
 
 fn step(ml: &mut Mainloop) -> Result<(), String> {
-    match ml.iterate(true) {
+    match ml.iterate(false) {
+        IterateResult::Success(0) => {
+            std::thread::sleep(Duration::from_millis(5));
+            Ok(())
+        }
         IterateResult::Success(_) => Ok(()),
         IterateResult::Quit(code) => Err(format!("PulseAudio mainloop quit ({})", code.0)),
         IterateResult::Err(err) => Err(format!("PulseAudio mainloop error: {err}")),

@@ -487,6 +487,16 @@ pub fn demo_people(me: SteamId, others: Vec<SteamId>) {
     *DEMO.lock().unwrap() = Some(Demo { me, others, ..Default::default() });
 }
 
+/// Seed an incoming call in the demo backend and return its state event.
+pub fn demo_incoming(from: SteamId) -> VoiceEvent {
+    let mut guard = DEMO.lock().unwrap();
+    let demo = guard.get_or_insert_with(Demo::default);
+    if !demo.state.incoming.contains(&from) {
+        demo.state.incoming.push(from);
+    }
+    VoiceEvent::State(demo.state.clone())
+}
+
 /// Signed out (the demo): voice chat acts out a call.
 pub fn offline(op: VoiceOp, sink: &Sink) {
     let mut guard = DEMO.lock().unwrap();

@@ -52,8 +52,12 @@ pub enum EngineEvent {
     Connected,
     /// There's no usable microphone: you can listen but not talk.
     NoMic(String),
+    /// Microphone recovered after a device switch.
+    MicReady,
     /// There's no usable output device.
     NoSpeakers(String),
+    /// Output device recovered after a device switch.
+    SpeakersReady,
     /// Who's talking changed (stream numbers, [`ME`] for you).
     Talking(Vec<u32>),
     /// The connection is gone for good.
@@ -274,14 +278,20 @@ fn run(mut link: Link, config: EngineConfig, backend: Box<dyn Backend>, shared: 
                     mic = None; // close the old one first
                     while mic_rx.try_recv().is_ok() {}
                     match open_mic(backend.as_ref(), device.as_deref(), mic_tx.clone()) {
-                        Ok(s) => mic = Some(s),
+                        Ok(s) => {
+                            mic = Some(s);
+                            on_event(EngineEvent::MicReady);
+                        }
                         Err(e) => on_event(EngineEvent::NoMic(e)),
                     }
                 }
                 Control::Output(device) => {
                     speakers = None;
                     match open_speakers(backend.as_ref(), device.as_deref(), &shared) {
-                        Ok(s) => speakers = Some(s),
+                        Ok(s) => {
+                            speakers = Some(s);
+                            on_event(EngineEvent::SpeakersReady);
+                        }
                         Err(e) => on_event(EngineEvent::NoSpeakers(e)),
                     }
                 }

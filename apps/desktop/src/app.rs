@@ -2219,7 +2219,7 @@ impl eframe::App for SteamApp {
                 i.pointer.button_pressed(egui::PointerButton::Extra2),
             )
         });
-        if !big_picture {
+        if !big_picture && !crate::builtin::friends_voice::is_capturing_ptt(&ctx) {
             if b {
                 self.go_back();
             }

@@ -185,9 +185,11 @@ mod platform {
     }
 
     const EVIOCGBIT_EV: c_ulong = ewioc_bit(0x20, 4);
+    const EVIOCGBIT_KEY: c_ulong = ewioc_bit(0x20 + EV_KEY as c_ulong, KEY_BITS_LEN);
     const EVIOCGKEY: c_ulong = ewioc_bit(0x18, KEY_BITS_LEN);
 
     const BUTTON2_MASK: c_uint = 1 << 9;
+    const RESCAN_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(2);
 
     pub(super) fn evdev_code(key: &str) -> Option<usize> {
         Some(match key {
@@ -333,19 +335,31 @@ mod platform {
         }
     }
 
-    enum Backend {
-        Uninitialized,
-        Evdev(Vec<EvdevFd>),
-        X11(X11),
-        None,
+    struct EvdevDevice {
+        fd: EvdevFd,
+        keys: [u8; KEY_BITS_LEN],
     }
 
-    static BACKEND: Mutex<Backend> = Mutex::new(Backend::Uninitialized);
+    struct State {
+        initialized: bool,
+        evdev: Vec<EvdevDevice>,
+        x11: Option<X11>,
+        last_scan: Option<std::time::Instant>,
+        needs_rescan: bool,
+    }
 
-    fn open_evdev() -> Vec<EvdevFd> {
-        let mut fds = Vec::new();
+    static BACKEND: Mutex<State> = Mutex::new(State {
+        initialized: false,
+        evdev: Vec::new(),
+        x11: None,
+        last_scan: None,
+        needs_rescan: false,
+    });
+
+    fn open_evdev() -> Vec<EvdevDevice> {
+        let mut devices = Vec::new();
         let Ok(entries) = std::fs::read_dir("/dev/input") else {
-            return fds;
+            return devices;
         };
         for entry in entries.flatten() {
             let name = entry.file_name();
@@ -364,11 +378,17 @@ mod platform {
             let mut ev_bits = [0u8; 4];
             // SAFETY: `fd` is a valid evdev fd and `ev_bits` is 4 bytes matching `EVIOCGBIT_EV`.
             let rc = unsafe { libc::ioctl(wrapped.0, EVIOCGBIT_EV as _, ev_bits.as_mut_ptr()) };
-            if rc >= 0 && (ev_bits[0] & (1 << EV_KEY)) != 0 {
-                fds.push(wrapped);
+            if rc < 0 || (ev_bits[0] & (1 << EV_KEY)) == 0 {
+                continue;
+            }
+            let mut keys = [0u8; KEY_BITS_LEN];
+            // SAFETY: `fd` is a valid evdev fd and `keys` matches `EVIOCGBIT_KEY`.
+            let krc = unsafe { libc::ioctl(wrapped.0, EVIOCGBIT_KEY as _, keys.as_mut_ptr()) };
+            if krc >= 0 {
+                devices.push(EvdevDevice { fd: wrapped, keys });
             }
         }
-        fds
+        devices
     }
 
     fn load_sym<T>(lib: *mut c_void, name: &str) -> Option<T> {
@@ -444,81 +464,100 @@ mod platform {
         })
     }
 
-    fn init_backend() -> Backend {
-        let fds = open_evdev();
-        if !fds.is_empty() {
-            return Backend::Evdev(fds);
+    fn supports(keys: &[u8; KEY_BITS_LEN], code: usize) -> bool {
+        code < KEY_MAX && (keys[code / 8] & (1 << (code % 8))) != 0
+    }
+
+    fn init_state(s: &mut State) {
+        s.initialized = true;
+        s.evdev = open_evdev();
+        s.last_scan = Some(std::time::Instant::now());
+        s.needs_rescan = false;
+        s.x11 = open_x11();
+        if s.evdev.is_empty() && s.x11.is_none() {
+            tracing::info!(
+                "voice: global push-to-talk unavailable (no readable /dev/input/event* and no X11 display)"
+            );
         }
-        if let Some(x11) = open_x11() {
-            return Backend::X11(x11);
-        }
-        tracing::info!(
-            "voice: global push-to-talk unavailable (no readable /dev/input/event* and no X11 display)"
-        );
-        Backend::None
     }
 
     pub fn is_down(key: &str) -> bool {
-        let Ok(mut guard) = BACKEND.lock() else {
+        let Ok(mut s) = BACKEND.lock() else {
             return false;
         };
-        if matches!(*guard, Backend::Uninitialized) {
-            *guard = init_backend();
+        if !s.initialized {
+            init_state(&mut s);
+        } else if s.needs_rescan
+            && s.last_scan
+                .is_none_or(|t| t.elapsed() >= RESCAN_COOLDOWN)
+        {
+            s.evdev = open_evdev();
+            s.last_scan = Some(std::time::Instant::now());
+            s.needs_rescan = false;
         }
-        match &*guard {
-            Backend::Evdev(fds) => {
-                let Some(code) = evdev_code(key) else {
-                    return false;
-                };
-                if code >= KEY_MAX {
-                    return false;
+        if let Some(code) = evdev_code(key)
+            && code < KEY_MAX
+        {
+            let mut bits = [0u8; KEY_BITS_LEN];
+            let mut had_supporting = false;
+            let mut failed = false;
+            for dev in &s.evdev {
+                if !supports(&dev.keys, code) {
+                    continue;
                 }
-                let mut bits = [0u8; KEY_BITS_LEN];
-                for fd in fds {
-                    // SAFETY: `fd.0` is an open evdev descriptor and `bits` matches `EVIOCGKEY`.
-                    let rc = unsafe { libc::ioctl(fd.0, EVIOCGKEY as _, bits.as_mut_ptr()) };
-                    if rc >= 0 && (bits[code / 8] & (1 << (code % 8))) != 0 {
-                        return true;
-                    }
+                had_supporting = true;
+                // SAFETY: `dev.fd.0` is an open evdev descriptor and `bits` matches `EVIOCGKEY`.
+                let rc = unsafe { libc::ioctl(dev.fd.0, EVIOCGKEY as _, bits.as_mut_ptr()) };
+                if rc < 0 {
+                    failed = true;
+                    continue;
                 }
-                false
+                if (bits[code / 8] & (1 << (code % 8))) != 0 {
+                    return true;
+                }
             }
-            Backend::X11(x11) => {
-                if key == "MouseMiddle" {
-                    let (mut root_ret, mut child_ret) = (0, 0);
-                    let (mut rx, mut ry, mut wx, mut wy) = (0, 0, 0, 0);
-                    let mut mask = 0;
-                    // SAFETY: `display` and `root` are valid, and all output pointers reference locals.
-                    let ok = unsafe {
-                        (x11.x_query_pointer)(
-                            x11.display,
-                            x11.root,
-                            &mut root_ret,
-                            &mut child_ret,
-                            &mut rx,
-                            &mut ry,
-                            &mut wx,
-                            &mut wy,
-                            &mut mask,
-                        )
-                    };
-                    return ok != 0 && (mask & BUTTON2_MASK) != 0;
-                }
-                let Some(sym) = x11_keysym(key) else {
-                    return false;
-                };
-                // SAFETY: `display` is valid and non-null.
-                let code = unsafe { (x11.x_keysym_to_keycode)(x11.display, sym) } as usize;
-                if code == 0 || code >= 256 {
-                    return false;
-                }
-                let mut keys = [0 as c_char; 32];
-                // SAFETY: `display` is valid and `keys` is the 32-byte buffer required by `XQueryKeymap`.
-                unsafe { (x11.x_query_keymap)(x11.display, keys.as_mut_ptr()) };
-                ((keys[code / 8] as u8) & (1 << (code % 8))) != 0
+            if failed {
+                s.needs_rescan = true;
             }
-            Backend::Uninitialized | Backend::None => false,
+            if had_supporting && !failed {
+                return false;
+            }
         }
+        if let Some(x11) = &s.x11 {
+            if key == "MouseMiddle" {
+                let (mut root_ret, mut child_ret) = (0, 0);
+                let (mut rx, mut ry, mut wx, mut wy) = (0, 0, 0, 0);
+                let mut mask = 0;
+                // SAFETY: `display` and `root` are valid, and all output pointers reference locals.
+                let ok = unsafe {
+                    (x11.x_query_pointer)(
+                        x11.display,
+                        x11.root,
+                        &mut root_ret,
+                        &mut child_ret,
+                        &mut rx,
+                        &mut ry,
+                        &mut wx,
+                        &mut wy,
+                        &mut mask,
+                    )
+                };
+                return ok != 0 && (mask & BUTTON2_MASK) != 0;
+            }
+            let Some(sym) = x11_keysym(key) else {
+                return false;
+            };
+            // SAFETY: `display` is valid and non-null.
+            let code = unsafe { (x11.x_keysym_to_keycode)(x11.display, sym) } as usize;
+            if code == 0 || code >= 256 {
+                return false;
+            }
+            let mut keys = [0 as c_char; 32];
+            // SAFETY: `display` is valid and `keys` is the 32-byte buffer required by `XQueryKeymap`.
+            unsafe { (x11.x_query_keymap)(x11.display, keys.as_mut_ptr()) };
+            return ((keys[code / 8] as u8) & (1 << (code % 8))) != 0;
+        }
+        false
     }
 }
 

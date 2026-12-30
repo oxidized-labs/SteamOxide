@@ -213,11 +213,28 @@ impl Extension for Community {
                         &t,
                         &format!("{} · {}", t!("Friends"), ctx.state.friend_count()),
                     );
-                    if let Some(id) = friend_list(ui, &t, ctx.state, &self.filter, sel_friend) {
+                    if dock > 0.0 {
+                        let full = ui.max_rect();
+                        let list_rect = egui::Rect::from_min_max(
+                            ui.cursor().min,
+                            egui::pos2(full.right(), (full.bottom() - dock).max(ui.cursor().min.y + 40.0)),
+                        );
+                        let mut list_ui = ui.new_child(
+                            egui::UiBuilder::new()
+                                .max_rect(list_rect)
+                                .layout(Layout::top_down(Align::Min)),
+                        );
+                        if let Some(id) =
+                            friend_list(&mut list_ui, &t, ctx.state, &self.filter, sel_friend)
+                        {
+                            self.selected = Some(ChatTarget::Friend(id));
+                        }
+                    } else if let Some(id) =
+                        friend_list(ui, &t, ctx.state, &self.filter, sel_friend)
+                    {
                         self.selected = Some(ChatTarget::Friend(id));
                     }
                 }
-                let dock = super::friends_voice::dock_height(ctx.state);
                 if dock > 0.0 {
                     let full = ui.max_rect();
                     let rect = egui::Rect::from_min_max(

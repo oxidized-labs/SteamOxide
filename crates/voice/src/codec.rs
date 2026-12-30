@@ -80,12 +80,18 @@ impl Decoder {
 
     /// Rebuild a lost 20 ms frame from the recovery data in the packet after it.
     pub fn recover(&mut self, next_packet: &[u8], out: &mut [f32]) -> Result<usize, String> {
+        if out.len() < FRAME {
+            return Err(format!("output buffer too small ({} < {FRAME})", out.len()));
+        }
         let n = unsafe { sys::opus_decode_float(self.0, next_packet.as_ptr(), next_packet.len() as i32, out.as_mut_ptr(), FRAME as c_int, 1) };
         if n < 0 { Err(describe(n)) } else { Ok(n as usize) }
     }
 
     /// Make up 20 ms to hide a lost packet.
     pub fn conceal(&mut self, out: &mut [f32]) -> Result<usize, String> {
+        if out.len() < FRAME {
+            return Err(format!("output buffer too small ({} < {FRAME})", out.len()));
+        }
         let n = unsafe { sys::opus_decode_float(self.0, std::ptr::null(), 0, out.as_mut_ptr(), FRAME as c_int, 0) };
         if n < 0 { Err(describe(n)) } else { Ok(n as usize) }
     }
@@ -157,5 +163,13 @@ mod tests {
         let mut pcm = [0f32; FRAME];
         assert_eq!(d.conceal(&mut pcm).unwrap(), FRAME);
         assert_eq!(d.recover(&last, &mut pcm).unwrap(), FRAME);
+    }
+
+    #[test]
+    fn small_output_buffer_is_rejected() {
+        let mut d = Decoder::new().unwrap();
+        let mut tiny = [0f32; 1];
+        assert!(d.conceal(&mut tiny).is_err());
+        assert!(d.recover(&[], &mut tiny).is_err());
     }
 }

@@ -39,7 +39,7 @@ fn call_title(state: &client::State, target: CallTarget) -> String {
 
 /// Height reserved for the voice dock under the friends list.
 pub fn dock_height(state: &client::State) -> f32 {
-    let rings = state.voice.incoming.len().min(3) as f32 * 84.0;
+    let rings = state.voice.incoming.len().min(3) as f32 * 104.0;
     let call = state.voice.call.as_ref().map_or(0.0, |c| {
         if c.mic_problem.is_some() || c.speaker_problem.is_some() {
             184.0
@@ -404,7 +404,7 @@ pub fn key_label(key: &str) -> String {
         "LeftAlt" => t!("Left Alt").to_string(),
         "RightAlt" => t!("Right Alt").to_string(),
         "Space" => t!("Space").to_string(),
-        "CapsLock" => "Caps Lock".to_string(),
+        "CapsLock" => t!("Caps Lock").to_string(),
         "Backquote" => "`".to_string(),
         k => k.to_string(),
     }
@@ -537,6 +537,11 @@ fn voice_row(
             ui.with_layout(Layout::right_to_left(Align::Center), control);
         });
     });
+}
+
+/// True while the user is picking a push-to-talk key or mouse button.
+pub(crate) fn is_capturing_ptt(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(egui::Id::unique("voice-ptt-capture")).unwrap_or(false))
 }
 
 /// Settings > Friends & Chat: microphone, speakers, volumes, and push-to-talk.

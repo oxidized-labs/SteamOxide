@@ -505,9 +505,23 @@ fn list(app: &mut SteamApp, ui: &mut Ui, actions: &mut Vec<Action>) {
     };
     // The shared list pushes OpenChat when nothing is selected; capture clicks here instead.
     let mut local_actions = Vec::new();
-    if let Some(id) =
+    let dock = crate::builtin::friends_voice::dock_height(&app.state);
+    let clicked = if dock > 0.0 {
+        let full = ui.max_rect();
+        let list_rect = egui::Rect::from_min_max(
+            ui.cursor().min,
+            egui::pos2(full.right(), (full.bottom() - dock).max(ui.cursor().min.y + 40.0)),
+        );
+        let mut list_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(list_rect)
+                .layout(Layout::top_down(Align::Min)),
+        );
+        crate::shell::friend_list(app, &mut list_ui, &t, &mut local_actions, &friends, Some(sel_friend))
+    } else {
         crate::shell::friend_list(app, ui, &t, &mut local_actions, &friends, Some(sel_friend))
-    {
+    };
+    if let Some(id) = clicked {
         app.friends_window.chat = Some(ChatTarget::Friend(id));
         app.client.send(client::Command::LoadHistory { friend: id });
         actions.push(Action::MarkRead(id));
@@ -517,7 +531,6 @@ fn list(app: &mut SteamApp, ui: &mut Ui, actions: &mut Vec<Action>) {
             .into_iter()
             .filter(|a| !matches!(a, Action::OpenChat(_))),
     );
-    let dock = crate::builtin::friends_voice::dock_height(&app.state);
     if dock > 0.0 {
         let full = ui.max_rect();
         let rect = egui::Rect::from_min_max(egui::pos2(full.left(), full.bottom() - dock), full.max);

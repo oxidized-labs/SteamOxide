@@ -356,7 +356,13 @@ impl Machine {
                 a.no_mic = Some(why);
                 self.send_status(out);
             }
+            EngineEvent::MicReady => {
+                if a.no_mic.take().is_some() {
+                    self.send_status(out);
+                }
+            }
             EngineEvent::NoSpeakers(why) => a.no_speakers = Some(why),
+            EngineEvent::SpeakersReady => a.no_speakers = None,
             EngineEvent::Talking(list) => {
                 let talking: Vec<SteamId> = list.iter().filter_map(|s| if *s == ME { Some(me) } else { a.roster.account(*s).map(person) }).collect();
                 for p in a.people.values_mut() {
@@ -415,7 +421,15 @@ impl Machine {
                 a.people.entry(me).or_insert(Participant { steam_id: me, ..Default::default() });
                 let speakers = a.roster.ssrcs();
                 if !speakers.is_empty() {
-                    out.push(Action::Speakers(speakers));
+                    out.push(Action::Speakers(speakers.clone()));
+                    for ssrc in speakers {
+                        if let Some(acc) = a.roster.account(ssrc) {
+                            let g = self.settings.volume_of(person(acc));
+                            if (g - 1.0).abs() > 0.005 {
+                                out.push(Action::PersonGain(ssrc, g));
+                            }
+                        }
+                    }
                 }
                 out.push(Action::Transmit(true));
                 self.send_status(out);
@@ -910,5 +924,31 @@ mod tests {
         m.settings.push_to_talk = true;
         m.settings.push_to_talk_key = "Nope".into();
         assert_eq!(m.push_to_talk(), None);
+    }
+
+    #[test]
+    fn early_roster_replays_saved_person_gains_on_join() {
+        let mut m = machine();
+        m.settings.people.insert(person(500), 0.25);
+        op(&mut m, VoiceOp::JoinRoom { group: 10, room: 2 });
+        let _ = link_up(&mut m);
+        let _ = reply(&mut m, Reply::Joined(Ok(77)));
+        let _ = m.handle(Input::Notice(Notice::Remote { kind: "answer".into(), version: 1, streams: vec![(9001, 500)] }));
+        let a = reply(&mut m, Reply::Reported(Ok(())));
+        assert!(a.contains(&Action::PersonGain(9001, 0.25)), "{a:?}");
+    }
+
+    #[test]
+    fn device_recovery_clears_stored_problems() {
+        let mut m = machine();
+        in_room(&mut m);
+        let _ = m.handle(Input::Engine(EngineEvent::NoMic("none".into())));
+        let _ = m.handle(Input::Engine(EngineEvent::NoSpeakers("none".into())));
+        let a = m.handle(Input::Engine(EngineEvent::MicReady));
+        assert!(a.contains(&Action::SendStatus { voice_chat: 77, muted: false, deaf: false, no_mic: false }));
+        let _ = m.handle(Input::Engine(EngineEvent::SpeakersReady));
+        let call = m.state().call.unwrap();
+        assert_eq!(call.mic_problem, None);
+        assert_eq!(call.speaker_problem, None);
     }
 }

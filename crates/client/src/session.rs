@@ -3011,6 +3011,14 @@ impl Online {
                         },
                         is_add: n.is_add(),
                     });
+                } else if self.voice.route(&name, &p, |from| {
+                    self.friends.get(&from) == Some(&Relationship::Friend)
+                        && !matches!(
+                            self.persona_state,
+                            PersonaState::Invisible | PersonaState::Busy
+                        )
+                }) {
+                    // Handed to the voice call.
                 } else if name.starts_with("ChatRoomClient.") {
                     crate::chat_groups::handle_notification(
                         &self.conn,
@@ -3023,14 +3031,6 @@ impl Online {
                 } else if name.starts_with("AccountPrivateAppsClient.NotifyPrivateAppListChanged") {
                     let n: proto::webui::CAccountPrivateApsClientNotifyPrivateAppListChangedNotification = p.body()?;
                     sink(Event::PrivateApps(private_app_ids(n.private_apps)));
-                } else if self.voice.route(&name, &p, |from| {
-                    self.friends.get(&from) == Some(&Relationship::Friend)
-                        && !matches!(
-                            self.persona_state,
-                            PersonaState::Invisible | PersonaState::Busy
-                        )
-                }) {
-                    // Handed to the voice call.
                 } else {
                     sink(Event::Unhandled { emsg: p.emsg, name });
                 }

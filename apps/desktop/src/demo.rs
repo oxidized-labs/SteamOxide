@@ -1265,7 +1265,7 @@ fn format_demo_location(country: &str, state: &str, city: &str) -> String {
 
 /// `--voice=call|room|ring` (with `--demo`): open on a made-up call for previews.
 pub fn voice_preview(client: &client::Client) -> Vec<Event> {
-    use model::voice::{VoiceEvent, VoiceOp, VoiceState};
+    use model::voice::VoiceOp;
     const BASE: u64 = 76561197960265728;
     let (me, ferris) = (BASE + 1, BASE + 100);
     client::voice::demo_people(me, vec![ferris, ferris + 1, ferris + 2]);
@@ -1276,15 +1276,12 @@ pub fn voice_preview(client: &client::Client) -> Vec<Event> {
         Some("call") => client.send(client::Command::Voice(VoiceOp::CallFriend(ferris))),
         Some("room") => {
             client.send(client::Command::Voice(VoiceOp::JoinRoom {
-                group: 4_200_002,
-                room: 24,
+                group: 900_001,
+                room: 3,
             }));
         }
         Some("ring") => {
-            return vec![Event::Voice(VoiceEvent::State(VoiceState {
-                call: None,
-                incoming: vec![ferris],
-            }))];
+            return vec![Event::Voice(client::voice::demo_incoming(ferris))];
         }
         _ => {}
     }
