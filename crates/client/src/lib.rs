@@ -10,6 +10,7 @@
 
 pub mod a2s;
 pub mod account;
+pub mod chat_admin;
 mod chat_attachments;
 pub mod chat_groups;
 pub mod cloud;
@@ -17,6 +18,7 @@ pub mod collections;
 pub mod discovery;
 pub mod download;
 pub mod feed;
+pub mod friends_play;
 pub mod game_inventory;
 pub mod game_servers;
 pub mod game_ugc;
@@ -377,6 +379,21 @@ pub enum Command {
         reaction_type: i32,
         reaction: String,
         add: bool,
+    },
+    UpdateFriendReaction {
+        friend: SteamId,
+        timestamp: u32,
+        ordinal: u32,
+        reaction_type: i32,
+        reaction: String,
+        add: bool,
+    },
+    LoadGroupAdmin {
+        group_id: GroupChatId,
+    },
+    GroupAdmin {
+        group_id: GroupChatId,
+        op: model::chat_admin::AdminOp,
     },
     DeleteGroupMessages {
         group_id: GroupChatId,
@@ -813,6 +830,12 @@ pub enum Command {
         language: String,
     },
     LoadWishlist,
+    LoadUserWishlist {
+        steam_id: SteamId,
+    },
+    LoadFriendsPlay {
+        app_id: AppId,
+    },
     WishlistAdd {
         app_id: AppId,
     },
@@ -1202,6 +1225,31 @@ impl std::fmt::Debug for Command {
                 .field("reaction_type", reaction_type)
                 .field("reaction", reaction)
                 .field("add", add)
+                .finish(),
+            Command::UpdateFriendReaction {
+                friend,
+                timestamp,
+                ordinal,
+                reaction_type,
+                reaction,
+                add,
+            } => f
+                .debug_struct("UpdateFriendReaction")
+                .field("friend", friend)
+                .field("timestamp", timestamp)
+                .field("ordinal", ordinal)
+                .field("reaction_type", reaction_type)
+                .field("reaction", reaction)
+                .field("add", add)
+                .finish(),
+            Command::LoadGroupAdmin { group_id } => f
+                .debug_struct("LoadGroupAdmin")
+                .field("group_id", group_id)
+                .finish(),
+            Command::GroupAdmin { group_id, op } => f
+                .debug_struct("GroupAdmin")
+                .field("group_id", group_id)
+                .field("op", op)
                 .finish(),
             Command::DeleteGroupMessages {
                 group_id,
@@ -1726,6 +1774,14 @@ impl std::fmt::Debug for Command {
                 .field("language", language)
                 .finish(),
             Command::LoadWishlist => f.write_str("LoadWishlist"),
+            Command::LoadUserWishlist { steam_id } => f
+                .debug_struct("LoadUserWishlist")
+                .field("steam_id", steam_id)
+                .finish(),
+            Command::LoadFriendsPlay { app_id } => f
+                .debug_struct("LoadFriendsPlay")
+                .field("app_id", app_id)
+                .finish(),
             Command::WishlistAdd { app_id } => f
                 .debug_struct("WishlistAdd")
                 .field("app_id", app_id)
@@ -1936,6 +1992,17 @@ pub enum Event {
         friend: SteamId,
         messages: Vec<ChatMessage>,
     },
+    FriendMessageReaction {
+        friend: SteamId,
+        timestamp: u32,
+        ordinal: u32,
+        reaction_type: i32,
+        reaction: String,
+        reactor: SteamId,
+        is_add: bool,
+    },
+    GroupAdmin(model::chat_admin::AdminEvent),
+    Emoticons(model::Emoticons),
     ChatGroups(Vec<ChatGroup>),
     ChatGroupUpdated(ChatGroup),
     GroupHeaderUpdated(ChatGroup),
@@ -2321,6 +2388,16 @@ pub enum Event {
     },
     /// (app id, date added)
     Wishlist(Vec<(AppId, u64)>),
+    /// Another user's wishlist (app id, date added) or an error such as `"private"`.
+    UserWishlist {
+        steam_id: SteamId,
+        result: Result<Vec<(AppId, u64)>, String>,
+    },
+    /// Friends' gameplay relationship lists for a game.
+    FriendsPlay {
+        app_id: AppId,
+        result: Result<model::FriendsPlay, String>,
+    },
     /// Full list of private apps on the account.
     PrivateApps(Vec<AppId>),
     /// A single app's private status was toggled on Steam.

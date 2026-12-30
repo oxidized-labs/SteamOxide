@@ -76,6 +76,9 @@ pub struct Prefs {
     pub persona_state: model::PersonaState,
     /// Start in offline mode by itself when Steam can't be reached.
     pub auto_offline: bool,
+    /// Hide bell notifications at or before this Unix timestamp ("Clear all").
+    #[serde(default)]
+    pub cleared_notifications_at: u64,
     /// Friends pinned to the top of the list ("Favorites"), like Steam.
     #[serde(default)]
     pub favorite_friends: Vec<u64>,
@@ -188,6 +191,7 @@ impl Default for Prefs {
             persona_state: model::PersonaState::Online,
             auto_offline: false,
             favorite_friends: Vec::new(),
+            cleared_notifications_at: 0,
             scroll_speed: 2.0,
             smooth_scroll: true,
             cap_fps: false,
@@ -1026,6 +1030,19 @@ impl SteamApp {
                 }
                 Action::MarkRead(id) => {
                     self.state.unread.remove(&id);
+                }
+                Action::ClearNotifications(ts) => {
+                    self.prefs.cleared_notifications_at =
+                        self.prefs.cleared_notifications_at.max(ts);
+                    if self
+                        .state
+                        .notifications
+                        .as_ref()
+                        .is_some_and(|n| n.unread > 0)
+                    {
+                        self.client
+                            .send(Command::MarkNotificationsRead { ids: vec![] });
+                    }
                 }
                 Action::MarkGroupRead { group_id, chat_id } => {
                     if let Some(ts) = self.state.mark_group_read(group_id, chat_id) {

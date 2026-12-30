@@ -125,6 +125,8 @@ pub fn events(local: &local::LocalState) -> Vec<Event> {
                 invite: parsed.invite,
                 group_invite: parsed.group_invite,
                 media: parsed.media,
+                ordinal: 0,
+                reactions: Vec::new(),
             }
         })
         .collect();
@@ -138,6 +140,8 @@ pub fn events(local: &local::LocalState) -> Vec<Event> {
             code: "DEMO99".into(),
         }),
         media: Vec::new(),
+        ordinal: 1,
+        reactions: Vec::new(),
     });
     events.push(Event::History {
         friend: ferris,
@@ -169,6 +173,22 @@ pub fn events(local: &local::LocalState) -> Vec<Event> {
         invite: None,
         group_invite: None,
         media: Vec::new(),
+        ordinal: 1,
+        reactions: Vec::new(),
+    }));
+    events.push(Event::Emoticons(model::Emoticons {
+        emoticons: ["thehorse", "steambored", "steamhappy", "steamthumbsup"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, name)| model::OwnedEmote {
+                name: name.into(),
+                app_id: 753,
+                last_used: now as u32 - i as u32 * 60,
+                use_count: 10 - i as u32,
+            })
+            .collect(),
+        stickers: Vec::new(),
+        effects: Vec::new(),
     }));
     events.extend(group_chats(me, now));
     events.extend(inventory(me, now));
@@ -725,6 +745,33 @@ fn inventory(me: u64, now: u64) -> Vec<Event> {
             })
             .collect()),
         },
+        // Portal 2: one friend in every gameplay group on its game page.
+        Event::UserWishlist {
+            steam_id: 76561197960265728 + 100,
+            result: Ok(vec![
+                (1145360, now - 86_400 * 14),
+                (413150, now - 86_400 * 30),
+                (620, now - 86_400 * 60),
+            ]),
+        },
+        Event::FriendsPlay {
+            app_id: 620,
+            result: Ok({
+                let base: u64 = 76561197960265728;
+                let play = |i: u64, recent_minutes, total_minutes| model::FriendPlay {
+                    steam_id: base + 100 + i,
+                    recent_minutes,
+                    total_minutes,
+                };
+                model::FriendsPlay {
+                    in_game: vec![play(0, 214, 5_460)],
+                    recent: vec![play(1, 95, 1_310), play(2, 372, 2_050)],
+                    before: vec![play(3, 0, 640)],
+                    own: vec![play(4, 0, 0)],
+                    wishlist: vec![play(5, 0, 0)],
+                }
+            }),
+        },
         Event::Notifications(model::Notifications {
             items: vec![
                 model::Notification { id: 1, kind: 4, time: now - 900, read: false, app_id: Some(753), source_app: Some(570), ..Default::default() },
@@ -1248,7 +1295,27 @@ pub fn spawn(
                         invite: parsed.invite,
                         group_invite: parsed.group_invite,
                         media: parsed.media,
+                        ordinal: 0,
+                        reactions: Vec::new(),
                     }));
+                }
+                Command::GroupAdmin { group_id, op } => {
+                    client::chat_admin::offline(group_id, op, me, &sink);
+                }
+                Command::LoadUserWishlist { steam_id } => {
+                    let items = if steam_id == 76561197960265728 + 100 {
+                        vec![
+                            (1145360, now() - 86_400 * 14),
+                            (413150, now() - 86_400 * 30),
+                            (620, now() - 86_400 * 60),
+                        ]
+                    } else {
+                        Vec::new()
+                    };
+                    sink(Event::UserWishlist {
+                        steam_id,
+                        result: Ok(items),
+                    });
                 }
                 Command::SendChatAttachment { .. } => {
                     sink(Event::ChatAttachmentFailed(
