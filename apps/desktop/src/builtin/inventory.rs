@@ -542,6 +542,10 @@ impl Extension for Inventory {
             self.requested
                 .remove(&(inv.steam_id, inv.app_id, inv.context_id));
         }
+        if matches!(event, Event::LoggedIn { .. } | Event::LoggedOut { .. }) {
+            self.economy = economy::Economy::default();
+            self.listings_requested = false;
+        }
         if let Event::Economy(r) = event {
             self.economy_event(r, ctx);
         }

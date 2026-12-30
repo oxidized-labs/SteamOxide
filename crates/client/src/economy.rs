@@ -23,6 +23,10 @@ const PHONE_WAIT: Duration = Duration::from_secs(120);
 /// have gone through, so it must not simply be tried again.
 pub const UNKNOWN_RESULT: &str = "Steam didn't answer, so this may or may not have gone through. Check your Market history and wallet before trying again.";
 
+/// Said when waiting for Steam Mobile approval timed out: the pending
+/// confirmation can still be approved on the phone.
+pub const APPROVAL_TIMEOUT: &str = "Still waiting for your approval. If you approve it in the Steam Mobile app it can still go through, so deny it there if you changed your mind.";
+
 #[derive(Clone)]
 pub enum Request {
     LoadPurchaseInfo,
@@ -316,13 +320,15 @@ pub fn buy_listing_form(session: &str, l: &MarketListing, info: &PurchaseInfo) -
 
 /// The form for a buy order. `price` is per item, with fees.
 pub fn buy_order_form(session: &str, app: AppId, hash_name: &str, price: u64, quantity: u64, info: &PurchaseInfo) -> Form {
+    let price_total = price.checked_mul(quantity).unwrap_or(0);
+    let tax = checked_order_tax(price, quantity, info.tax_percent).unwrap_or(0);
     let mut f: Form = vec![
         ("sessionid", session.to_string()),
         ("currency", info.wallet_currency.to_string()),
         ("appid", app.to_string()),
         ("market_hash_name", hash_name.to_string()),
-        ("price_total", (price * quantity).to_string()),
-        ("tradefee_tax", order_tax(price, quantity, info.tax_percent).to_string()),
+        ("price_total", price_total.to_string()),
+        ("tradefee_tax", tax.to_string()),
         ("quantity", quantity.to_string()),
     ];
     f.extend(billing_fields(info));
@@ -382,7 +388,7 @@ async fn submit_purchase(web: &Web, url: &str, referer: &str, form: Form, is_ord
                 }
                 confirmation = Some(id);
                 if started.elapsed() > PHONE_WAIT {
-                    return Err("Still waiting for your approval. If you approve it in the Steam Mobile app it can still go through, so deny it there if you changed your mind.".into());
+                    return Err(APPROVAL_TIMEOUT.into());
                 }
                 tokio::time::sleep(Duration::from_millis(1500)).await;
             }
@@ -405,6 +411,9 @@ fn new_wallet(v: &Value) -> Option<(i64, i32)> {
 }
 
 async fn place_order(web: &Web, app: AppId, hash_name: &str, price: u64, quantity: u64, info: &PurchaseInfo, send: &(dyn Fn(Reply) + Send + Sync)) -> Result<bool, String> {
+    if checked_order_total(price, quantity, info.tax_percent).is_none() {
+        return Err("The order total is too large.".into());
+    }
     let url = format!("{COMMUNITY}/market/createbuyorder/");
     let v = submit_purchase(web, &url, &listing_url(app, hash_name), buy_order_form(&web.session_id, app, hash_name, price, quantity, info), true, send).await?;
     let Some(order) = v.get("buy_orderid").and_then(num) else { return Ok(false) };

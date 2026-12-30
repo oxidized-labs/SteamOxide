@@ -87,35 +87,53 @@ impl MarketListing {
 }
 
 /// Tax on a buy order, the way Steam's order dialog works it out: it splits
-/// the fee back out of the total, then taxes the fee.
-pub fn order_tax(price: u64, quantity: u64, tax_percent: f64) -> u64 {
-    if tax_percent <= 0.0 {
-        return 0;
+/// Checked tax on a buy order, returning `None` if `price * quantity` overflows.
+pub fn checked_order_tax(price: u64, quantity: u64, tax_percent: f64) -> Option<u64> {
+    let total = price.checked_mul(quantity)?;
+    if tax_percent <= 0.0 || total < 3 {
+        return Some(0);
     }
-    let total = price * quantity;
-    if total < 3 {
-        return 0;
-    }
-    let mut fee = 0;
-    if total - 2 <= 20 {
-        fee = 2;
+    let fee: u64 = if total - 2 <= 20 {
+        2
     } else {
-        let mut base = total * 100 / 115;
+        let total128 = u128::from(total);
+        let mut base = total128 * 100 / 115;
+        let mut fee = 0u128;
         for _ in 0..3 {
             fee = (base * 10 / 100).max(1) + (base * 5 / 100).max(1);
-            if base + fee < total {
+            if base + fee < total128 {
                 base += 1;
             } else {
                 break;
             }
         }
+        u64::try_from(fee).ok()?
+    };
+    let tax = (fee as f64 * tax_percent / 100.0 + 0.5).floor();
+    if !tax.is_finite() || tax < 0.0 || tax > u64::MAX as f64 {
+        return None;
     }
-    (fee as f64 * tax_percent / 100.0 + 0.5).floor() as u64
+    Some(tax as u64)
+}
+
+/// Checked maximum a buy order can take from your wallet (must fit `i64` for wallet comparison).
+pub fn checked_order_total(price: u64, quantity: u64, tax_percent: f64) -> Option<u64> {
+    let subtotal = price.checked_mul(quantity)?;
+    let tax = checked_order_tax(price, quantity, tax_percent)?;
+    let total = subtotal.checked_add(tax)?;
+    i64::try_from(total).ok()?;
+    Some(total)
+}
+
+/// Tax on a buy order, the way Steam's order dialog works it out: it splits
+/// the fee back out of the total, then taxes the fee.
+pub fn order_tax(price: u64, quantity: u64, tax_percent: f64) -> u64 {
+    checked_order_tax(price, quantity, tax_percent).unwrap_or(0)
 }
 
 /// The most a buy order can take from your wallet, in cents.
 pub fn order_total(price: u64, quantity: u64, tax_percent: f64) -> u64 {
-    price * quantity + order_tax(price, quantity, tax_percent)
+    checked_order_total(price, quantity, tax_percent).unwrap_or(u64::MAX)
 }
 
 /// What you can do with a Steam item, from the actions Steam attaches to it.
@@ -297,5 +315,14 @@ mod tests {
     fn billing_address_is_never_printed() {
         let b = BillingAddress { first_name: "Private".into(), ..Default::default() };
         assert!(!format!("{b:?}").contains("Private"));
+    }
+
+    #[test]
+    fn order_totals_reject_overflow_without_panicking() {
+        assert_eq!(checked_order_tax(u64::MAX, 2, 10.0), None);
+        assert_eq!(checked_order_total(u64::MAX, 2, 10.0), None);
+        assert_eq!(checked_order_total(i64::MAX as u64, 1, 10.0), None);
+        assert_eq!(order_tax(u64::MAX, 2, 10.0), 0);
+        assert_eq!(order_total(u64::MAX, 2, 10.0), u64::MAX);
     }
 }

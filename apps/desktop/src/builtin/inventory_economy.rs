@@ -83,7 +83,7 @@ fn gems(n: u64) -> String {
 
 impl Inventory {
     /// "Buy" and "Place buy order" for an item on the Market.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, reason = "egui helper passes UI context and item fields directly")]
     pub(super) fn buy_buttons(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, app: AppId, hash: &str, name: &str, image: &str, price: Option<&model::MarketPrice>) {
         if ctx.state.steam_id == 0 {
             return;
@@ -153,23 +153,37 @@ impl Inventory {
         let e = &mut self.economy;
         let mut finished: Option<Result<String, String>> = None;
         let mut reload = false;
+        let mut reload_boosters = false;
+        let mut purchased_app: Option<AppId> = None;
         match r {
             Reply::PurchaseInfo(_) => e.fresh_info = true,
             Reply::Listing { .. } => e.fresh_listing = true,
             Reply::WaitingForPhone => e.waiting_for_phone = true,
             Reply::Bought { name, result } => {
+                if result.is_ok() {
+                    if let Some(Dialog::Buy { app, .. }) = &e.dialog {
+                        purchased_app = Some(*app);
+                    }
+                }
                 finished = Some(result.as_ref().map(|_| t!("Bought {name}. It's in your inventory.", name = name).to_string()).map_err(Clone::clone));
                 reload = true;
             }
             Reply::OrderPlaced(result) => {
+                if matches!(result, Ok(true)) {
+                    if let Some(Dialog::Order { app, .. }) = &e.dialog {
+                        purchased_app = Some(*app);
+                    }
+                }
                 finished = Some(result.as_ref().map(|filled| if *filled { t!("Buy order placed, and an item was bought right away.").to_string() } else { t!("Buy order placed").to_string() }).map_err(Clone::clone));
                 reload = true;
             }
             Reply::Ground { result, .. } => {
+                reload_boosters = result.is_ok();
                 finished = Some(result.as_ref().map(|n| t!("You got {gems}", gems = gems(*n)).to_string()).map_err(Clone::clone));
                 reload = true;
             }
             Reply::Exchanged { from_size, amount_out, result, .. } => {
+                reload_boosters = result.is_ok();
                 let done = if *from_size == 1 { t!("You got {n} sacks of gems", n = amount_out).to_string() } else { t!("You got {gems}", gems = gems(*amount_out)).to_string() };
                 finished = Some(result.as_ref().map(|_| done).map_err(Clone::clone));
                 reload = true;
@@ -182,7 +196,7 @@ impl Inventory {
                 Ok(cards) => {
                     (e.busy, e.waiting_for_phone, e.error) = (false, false, None);
                     e.dialog = Some(Dialog::Cards(cards.clone()));
-                    self.reload_after_change(ctx);
+                    self.reload_after_change(ctx, None, false);
                 }
                 Err(m) => finished = Some(Err(m.clone())),
             },
@@ -206,7 +220,7 @@ impl Inventory {
                 e.error = None;
                 ctx.toast(text);
                 if reload {
-                    self.reload_after_change(ctx);
+                    self.reload_after_change(ctx, purchased_app, reload_boosters);
                 }
             }
             // The dialog stays open with Steam's reason. If it was closed
@@ -217,7 +231,7 @@ impl Inventory {
                     ctx.toast(i18n::tr_dyn(&m));
                     return;
                 }
-                e.uncertain = m == client::economy::UNKNOWN_RESULT;
+                e.uncertain = m == client::economy::UNKNOWN_RESULT || m == client::economy::APPROVAL_TIMEOUT;
                 if !e.uncertain {
                     // Probably sold: show the price that's there now.
                     if let Some(Dialog::Buy { app, hash, name, .. }) = &e.dialog {
@@ -231,7 +245,7 @@ impl Inventory {
     }
 
     /// Items and orders changed on Steam: show them as they are now.
-    fn reload_after_change(&mut self, ctx: &mut Ctx) {
+    fn reload_after_change(&mut self, ctx: &mut Ctx, purchased_app: Option<AppId>, reload_boosters: bool) {
         if crate::app::demo() {
             return;
         }
@@ -240,6 +254,27 @@ impl Inventory {
         // Every game's list loads again when it's next shown.
         self.requested.retain(|(owner, _, _)| *owner != me);
         ctx.send(Command::LoadInventory { steam_id: me, app_id: 753, context_id: 6, language: lang() });
+        if let Some(app) = purchased_app.filter(|a| *a != 753) {
+            let contexts: Vec<u64> = ctx
+                .state
+                .inventory_apps
+                .get(&me)
+                .and_then(|r| r.as_ref().ok())
+                .and_then(|apps| apps.iter().find(|a| a.app_id == app))
+                .map(|a| a.contexts.iter().map(|c| c.0).collect())
+                .filter(|c: &Vec<u64>| !c.is_empty())
+                .or_else(|| self.app.filter(|(a, _)| *a == app).map(|(_, cx)| vec![cx]))
+                .unwrap_or_else(|| vec![2]);
+            for cx in contexts {
+                ctx.send(Command::LoadInventory { steam_id: me, app_id: app, context_id: cx, language: lang() });
+            }
+        }
+        if reload_boosters {
+            self.economy.boosters_asked = false;
+            if ctx.state.economy.boosters.is_some() {
+                submit(ctx, Request::LoadBoosters);
+            }
+        }
         ctx.send(Command::LoadInventoryApps { steam_id: me });
     }
 
@@ -618,7 +653,7 @@ impl Economy {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, reason = "egui helper passes UI context and item fields directly")]
     fn buy(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, app: AppId, hash: &str, name: &str, image: &str) -> bool {
         head(ui, t, t!("Buy this item"), name, image);
         let Some(info) = self.wallet(ui, t, ctx, app, hash) else { return close_only(ui, t) };
@@ -678,7 +713,7 @@ impl Economy {
         close
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, reason = "egui helper passes UI context and item fields directly")]
     fn order(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, app: AppId, hash: &str, name: &str, image: &str, price: &mut String, quantity: &mut u64) -> bool {
         head(ui, t, t!("Place a buy order"), name, image);
         let Some(info) = self.wallet(ui, t, ctx, app, hash) else { return close_only(ui, t) };
@@ -699,28 +734,35 @@ impl Economy {
         });
         ui.add_space(8.0);
         let each = super::market::parse_amount(price).unwrap_or(0);
-        let tax = order_tax(each, *quantity, info.tax_percent);
-        let total = order_total(each, *quantity, info.tax_percent);
-        let mut rows = vec![(t!("{n} × {price}", n = *quantity, price = money(each, cur)).to_string(), money(each * *quantity, cur), false)];
-        if tax > 0 {
-            rows.push((t!("Tax").to_string(), money(tax, cur), false));
+        let subtotal = each.checked_mul(*quantity);
+        let tax = checked_order_tax(each, *quantity, info.tax_percent);
+        let total = checked_order_total(each, *quantity, info.tax_percent);
+        let overflowed = each > 0 && (subtotal.is_none() || total.is_none());
+        let (subtotal_val, tax_val, total_val) = (subtotal.unwrap_or(0), tax.unwrap_or(0), total.unwrap_or(0));
+        if !overflowed {
+            let mut rows = vec![(t!("{n} × {price}", n = *quantity, price = money(each, cur)).to_string(), money(subtotal_val, cur), false)];
+            if tax_val > 0 {
+                rows.push((t!("Tax").to_string(), money(tax_val, cur), false));
+            }
+            rows.push((t!("The most you can pay").to_string(), money(total_val, cur), true));
+            sums(ui, t, &rows);
         }
-        rows.push((t!("The most you can pay").to_string(), money(total, cur), true));
-        sums(ui, t, &rows);
         let high_enough = each >= info.min_order_price();
-        let enough = info.wallet_balance >= total as i64;
-        if each > 0 && !high_enough {
+        let enough = total.and_then(|t| i64::try_from(t).ok()).is_some_and(|t| info.wallet_balance >= t);
+        if overflowed {
+            warning(ui, t, t!("The order total is too large."));
+        } else if each > 0 && !high_enough {
             warning(ui, t, &t!("The lowest price Steam allows is {price}.", price = money(info.min_order_price(), cur)));
         } else if each > 0 && !enough {
-            warning(ui, t, &t!("You have {balance} in your wallet, so you need {more} more.", balance = format_money(info.wallet_balance, cur), more = format_money(total as i64 - info.wallet_balance, cur)));
+            warning(ui, t, &t!("You have {balance} in your wallet, so you need {more} more.", balance = format_money(info.wallet_balance, cur), more = format_money(total_val as i64 - info.wallet_balance, cur)));
             if ui.link(w::text(t!("Add funds on Steam"), 12.0, t.accent)).clicked() {
                 crate::links::open_http(ADD_FUNDS);
             }
         }
         note(ui, t, t!("Steam buys for you whenever someone sells at or below your price, until the quantity is reached or you cancel the order. Fees are included in your price."));
         self.agreement(ui, t);
-        let label = t!("Place order, up to {price}", price = money(total, cur));
-        let (go, close) = self.footer(ui, t, &label, each > 0 && high_enough && enough && self.agreed);
+        let label = t!("Place order, up to {price}", price = money(total_val, cur));
+        let (go, close) = self.footer(ui, t, &label, each > 0 && !overflowed && high_enough && enough && self.agreed);
         if go {
             (self.busy, self.error) = (true, None);
             submit(ctx, Request::PlaceBuyOrder { app_id: app, hash_name: hash.to_string(), price: each, quantity: *quantity, info });
@@ -751,7 +793,7 @@ impl Economy {
         close
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, reason = "egui helper passes UI context and item fields directly")]
     fn exchange(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, game: AppId, item: &Subject, have: u64, from_size: u64, count: &mut u64) -> bool {
         let packing = from_size == 1;
         head(ui, t, if packing { t!("Pack gems into sacks") } else { t!("Open sacks of gems") }, &item.name, &item.image);

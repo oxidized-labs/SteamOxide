@@ -447,10 +447,12 @@ impl SteamApp {
             repaint.request_repaint_of(egui::ViewportId::from_hash_of("friends-window"));
         });
         let client = if demo {
+            let c = crate::demo::spawn(rt.handle(), &local, sink.clone());
+            // Send economy samples after base demo events so the empty 753/6 inventory doesn't overwrite them.
             for e in crate::builtin::inventory::economy_demo::install(sink.clone()) {
                 sink(e);
             }
-            crate::demo::spawn(rt.handle(), &local, sink)
+            c
         } else {
             let c = Client::spawn(rt.handle(), sink);
             // Tell the session the setting before it signs in and would otherwise
