@@ -1486,6 +1486,73 @@ async fn online(
                 Some(Command::UpdateGroupReaction { group_id, chat_id, timestamp, ordinal, reaction_type, reaction, add }) => {
                     crate::chat_groups::update_reaction(st.conn.clone(), st.me, group_id, chat_id, timestamp, ordinal, reaction_type, reaction, add, sink.clone());
                 }
+                Some(Command::UpdateFriendReaction { friend, timestamp, ordinal, reaction_type, reaction, add }) => {
+                    let (conn, me, sink) = (st.conn.clone(), st.me, sink.clone());
+                    tokio::spawn(async move {
+                        let req = CFriendMessagesUpdateMessageReactionRequest {
+                            steamid: Some(friend),
+                            server_timestamp: Some(timestamp),
+                            ordinal: Some(ordinal),
+                            reaction_type: Some(reaction_type),
+                            reaction: Some(reaction.clone()),
+                            is_add: Some(add),
+                        };
+                        match conn
+                            .call::<_, CFriendMessagesUpdateMessageReactionResponse>(
+                                "FriendMessages.UpdateMessageReaction#1",
+                                &req,
+                            )
+                            .await
+                        {
+                            Ok(_) => sink(Event::FriendMessageReaction {
+                                friend,
+                                timestamp,
+                                ordinal,
+                                reaction_type,
+                                reaction,
+                                reactor: me,
+                                is_add: add,
+                            }),
+                            Err(e) => tracing::warn!("friend reaction: {e}"),
+                        }
+                    });
+                }
+                Some(Command::LoadGroupAdmin { group_id }) => {
+                    let (conn, sink) = (st.conn.clone(), sink.clone());
+                    tokio::spawn(async move {
+                        let result = crate::chat_admin::load(&conn, group_id).await;
+                        sink(Event::GroupAdmin(model::chat_admin::AdminEvent::Loaded {
+                            group: group_id,
+                            result,
+                        }));
+                    });
+                }
+                Some(Command::GroupAdmin { group_id, op }) => {
+                    let (conn, me, active, sink_c) = (
+                        st.conn.clone(),
+                        st.me,
+                        st.active_groups.clone(),
+                        sink.clone(),
+                    );
+                    if matches!(op, model::chat_admin::AdminOp::SetAvatar { .. }) {
+                        st.with_web(sink, move |web, sink| async move {
+                            crate::chat_admin::run(
+                                conn,
+                                Some(web),
+                                me,
+                                active,
+                                group_id,
+                                op,
+                                sink,
+                            )
+                            .await;
+                        });
+                    } else {
+                        tokio::spawn(crate::chat_admin::run(
+                            conn, None, me, active, group_id, op, sink_c,
+                        ));
+                    }
+                }
                 Some(Command::DeleteGroupMessages { group_id, chat_id, messages }) => crate::chat_groups::delete_messages(st.conn.clone(), group_id, chat_id, messages, sink.clone()),
                 Some(Command::SetGroupNotificationPrefs { group_id, unread_muted, desktop_level }) => {
                     crate::chat_groups::set_preferences(st.conn.clone(), st.me, st.active_groups.clone(), group_id, unread_muted, desktop_level, sink.clone());
@@ -2077,6 +2144,14 @@ async fn online(
                     });
                 }
                 Some(Command::LoadWishlist) => st.load_wishlist(sink),
+                Some(Command::LoadUserWishlist { steam_id }) => st.load_user_wishlist(steam_id, sink),
+                Some(Command::LoadFriendsPlay { app_id }) => {
+                    let (conn, sink) = (conn.clone(), sink.clone());
+                    tokio::spawn(async move {
+                        let result = crate::friends_play::load(&conn, app_id).await;
+                        sink(Event::FriendsPlay { app_id, result });
+                    });
+                }
                 Some(Command::WishlistAdd { app_id }) => st.wishlist_change(app_id, true, sink),
                 Some(Command::WishlistRemove { app_id }) => st.wishlist_change(app_id, false, sink),
                 Some(Command::WishlistMove { app_id, to }) => st.wishlist_move(app_id, to, sink),
@@ -2594,6 +2669,10 @@ impl Online {
                     )?;
                 }
             }
+            emsg::CLIENT_EMOTICON_LIST => {
+                let list: CMsgClientEmoticonList = p.body()?;
+                sink(Event::Emoticons(crate::chat_admin::emoticons_from_proto(&list)));
+            }
             emsg::CLIENT_PLAYER_NICKNAME_LIST => {
                 let list: CMsgClientPlayerNicknameList = p.body()?;
                 let removal = list.removal();
@@ -2833,6 +2912,8 @@ impl Online {
                                 invite: parsed.invite,
                                 group_invite: parsed.group_invite,
                                 media: parsed.media,
+                                ordinal: n.ordinal(),
+                                reactions: Vec::new(),
                             }))
                         }
                         2 => sink(Event::Typing {
@@ -2840,6 +2921,21 @@ impl Online {
                         }),
                         _ => {}
                     }
+                } else if name.starts_with("FriendMessagesClient.MessageReaction") {
+                    let n: CFriendMessagesMessageReactionNotification = p.body()?;
+                    sink(Event::FriendMessageReaction {
+                        friend: n.steamid_friend(),
+                        timestamp: n.server_timestamp(),
+                        ordinal: n.ordinal(),
+                        reaction_type: n.reaction_type() as i32,
+                        reaction: n.reaction().to_string(),
+                        reactor: if n.reactor() != 0 {
+                            n.reactor()
+                        } else {
+                            n.steamid_friend()
+                        },
+                        is_add: n.is_add(),
+                    });
                 } else if name.starts_with("ChatRoomClient.") {
                     crate::chat_groups::handle_notification(
                         &self.conn,
@@ -2985,6 +3081,8 @@ impl Online {
                     invite: parsed.invite,
                     group_invite: parsed.group_invite,
                     media: parsed.media,
+                    ordinal: r.ordinal(),
+                    reactions: Vec::new(),
                 }))
             }
             Err(e) => sink(Event::Error(format!("Message not sent: {e}"))),
@@ -3354,6 +3452,29 @@ impl Online {
             if let Ok(followed) = crate::discovery::followed(&conn, me).await {
                 sink(Event::FollowedApps(followed));
             }
+        });
+    }
+
+    fn load_user_wishlist(&self, steam_id: SteamId, sink: &Sink) {
+        let (conn, sink) = (self.conn.clone(), sink.clone());
+        tokio::spawn(async move {
+            use proto::webui::*;
+            let result = match conn
+                .call::<_, CWishlistGetWishlistResponse>(
+                    "Wishlist.GetWishlist#1",
+                    &CWishlistGetWishlistRequest {
+                        steamid: Some(steam_id),
+                    },
+                )
+                .await
+            {
+                Ok(r) => Ok(wishlist_in_order(&r.items)),
+                Err(net::Error::EResult(code, _)) if code == eresult::ACCESS_DENIED => {
+                    Err("private".to_string())
+                }
+                Err(e) => Err(e.to_string()),
+            };
+            sink(Event::UserWishlist { steam_id, result });
         });
     }
 
@@ -3784,6 +3905,34 @@ impl Online {
         language: String,
         sink: &Sink,
     ) {
+        // The CM inventory service returns AccessDenied for other accounts even when public.
+        if steam_id != self.me {
+            self.with_web(sink, move |web, sink| async move {
+                let mut inv = model::Inventory {
+                    steam_id,
+                    app_id,
+                    context_id,
+                    ..Default::default()
+                };
+                match crate::market::others_inventory(
+                    web.as_deref().ok(),
+                    steam_id,
+                    app_id,
+                    context_id,
+                    &language,
+                )
+                .await
+                {
+                    Ok((items, total)) => {
+                        inv.total = total.max(items.len() as u32);
+                        inv.items = items;
+                    }
+                    Err(e) => inv.error = Some(e),
+                }
+                sink(Event::Inventory(inv));
+            });
+            return;
+        }
         let (conn, sink) = (self.conn.clone(), sink.clone());
         tokio::spawn(async move {
             let mut inv = model::Inventory {
@@ -4411,6 +4560,11 @@ impl Online {
                                 invite: parsed.invite,
                                 group_invite: parsed.group_invite,
                                 media: parsed.media,
+                                ordinal: m.ordinal(),
+                                reactions: crate::chat_admin::friend_reactions_from_proto(
+                                    &m.reactions,
+                                    me,
+                                ),
                             }
                         })
                         .collect();
@@ -5794,6 +5948,10 @@ impl Online {
         });
         self.load_notifications(sink);
         self.load_private_apps(sink);
+        let _ = self.conn.send(
+            emsg::CLIENT_GET_EMOTICON_LIST,
+            &CMsgClientGetEmoticonList::default(),
+        );
         crate::chat_groups::load_my_groups(
             self.conn.clone(),
             self.me,

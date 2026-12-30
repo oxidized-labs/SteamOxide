@@ -37,6 +37,8 @@ enum Section {
     CommonGroups,
     /// A game's card collection (the game and foil set in `Profile::cards`).
     Cards,
+    /// A profile's wishlist (yours or a friend's public one).
+    Wishlist,
     /// Editing your own profile.
     Edit,
 }
@@ -51,6 +53,7 @@ impl Section {
             Section::Groups => "groups",
             Section::CommonGroups => "groupscommon",
             Section::Cards => "cards",
+            Section::Wishlist => "wishlist",
             Section::Edit => "edit",
         }
     }
@@ -63,6 +66,7 @@ impl Section {
             Section::Groups,
             Section::CommonGroups,
             Section::Cards,
+            Section::Wishlist,
         ]
         .into_iter()
         .find(|x| Some(x.slug()) == s)
@@ -88,6 +92,7 @@ pub struct Profile {
     vanity: Option<String>,
     vanity_requested: HashSet<String>,
     requested: HashSet<SteamId>,
+    wishlist_names_asked: HashSet<model::AppId>,
     games_requested: HashSet<SteamId>,
     /// The profile, or one of its lists (games, badges, reviews, groups).
     section: Section,
@@ -304,6 +309,7 @@ impl Extension for Profile {
             Section::Groups => "groups/",
             Section::CommonGroups => "groupscommon/",
             Section::Cards => "badges/",
+            Section::Wishlist => "wishlist/",
             Section::Edit => "edit/info",
             Section::Profile => "",
         };
@@ -658,12 +664,31 @@ impl Profile {
             Some(Ok(g)) if !g.is_empty() => g.len().to_string(),
             _ => String::new(),
         };
+        let wishlist_count = if mine {
+            ctx.state
+                .wishlist
+                .as_ref()
+                .filter(|w| !w.is_empty())
+                .map(|w| w.len().to_string())
+                .unwrap_or_default()
+        } else {
+            match ctx.state.user_wishlists.get(&id) {
+                Some(Ok(w)) if !w.is_empty() => w.len().to_string(),
+                _ => String::new(),
+            }
+        };
         let links: Vec<(&str, &str, String, Link)> = vec![
             (
                 icons::BOOKS,
                 t!("Games"),
                 games,
                 Link::Section(Section::Games),
+            ),
+            (
+                icons::HEART,
+                t!("Wishlist"),
+                wishlist_count,
+                Link::Section(Section::Wishlist),
             ),
             (
                 icons::BACKPACK,

@@ -33,7 +33,23 @@ pub fn date(unix: u64) -> String {
     ui::date(unix)
 }
 
+const FRESH_NEWS_SECS: u64 = 30 * 86_400;
+
+fn now_unix() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
 impl Library {
+    pub(super) fn is_fresh_news(&self, e: &GameEvent, now: u64) -> bool {
+        !e.gid.is_empty()
+            && !self.seen_news.contains(&e.gid)
+            && e.time > 0
+            && now.saturating_sub(e.time) <= FRESH_NEWS_SECS
+    }
+
     /// A game's news (shared, not copied: the page asks every frame).
     pub(super) fn events(&mut self, id: AppId) -> Option<Arc<Vec<GameEvent>>> {
         if let Some(old) = self.recent.touch(id) {
@@ -91,6 +107,200 @@ impl Library {
         *self.players[&id].1.lock().unwrap()
     }
 
+    fn excerpt(blocks: &[store::html::Block], max_chars: usize) -> String {
+        let mut out = String::new();
+        for b in blocks {
+            let chunk: String = match b {
+                store::html::Block::Heading(s) => s.clone(),
+                store::html::Block::Paragraph(runs) | store::html::Block::Bullet(runs) => runs
+                    .iter()
+                    .map(|(s, _)| s.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                _ => continue,
+            };
+            for word in chunk.split_whitespace() {
+                if !out.is_empty() {
+                    out.push(' ');
+                }
+                out.push_str(word);
+                if out.chars().count() >= max_chars {
+                    return format!(
+                        "{}…",
+                        out.chars()
+                            .take(max_chars)
+                            .collect::<String>()
+                            .trim_end_matches(|c: char| !c.is_alphanumeric())
+                    );
+                }
+            }
+        }
+        out
+    }
+
+    fn featured_card(
+        &mut self,
+        ui: &mut Ui,
+        t: &Theme,
+        id: AppId,
+        index: usize,
+        e: &GameEvent,
+    ) {
+        let accent = kind_color(t, e.kind);
+        let cover = [e.capsule.as_deref(), e.header.as_deref()]
+            .into_iter()
+            .flatten()
+            .find(|u| !u.is_empty() && w::image_state(ui, u) != w::ImageState::Missing);
+        let avail = (ui.available_width() - 2.0).max(120.0);
+        let side_by_side = cover.is_some() && avail >= 420.0;
+        let corner = t.corner();
+        let pad = 12.0;
+        let banner_h = 22.0;
+        let kind_label = format!(
+            "{}  ·  {}",
+            i18n::tr_dyn(e.kind.label()).to_uppercase(),
+            date(e.time)
+        );
+        let snippet = Self::excerpt(&e.body, 200);
+        let fresh = self.is_fresh_news(e, now_unix());
+        let inner = egui::Frame::new()
+            .fill(t.surface)
+            .corner_radius(corner)
+            .stroke(Stroke::new(1.0, accent.gamma_multiply(0.55)))
+            .inner_margin(Margin::ZERO)
+            .show(ui, |ui| {
+                ui.set_width(avail);
+                ui.set_max_width(avail);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                if fresh {
+                    let (banner, _) = ui.allocate_exact_size(vec2(avail, banner_h), Sense::hover());
+                    ui.painter().rect_filled(
+                        banner,
+                        CornerRadius {
+                            nw: corner.nw,
+                            ne: corner.ne,
+                            sw: 0,
+                            se: 0,
+                        },
+                        accent,
+                    );
+                    ui.painter().text(
+                        egui::pos2(banner.left() + pad, banner.center().y),
+                        Align2::LEFT_CENTER,
+                        t!("NEW"),
+                        w::font_bold(11.0),
+                        t.on_accent,
+                    );
+                }
+                let draw_text = |ui: &mut Ui, text_w: f32| {
+                    ui.vertical(|ui| {
+                        ui.set_width(text_w);
+                        ui.set_max_width(text_w);
+                        ui.spacing_mut().item_spacing.y = 4.0;
+                        ui.label(w::text_bold(&kind_label, 11.0, accent));
+                        let mut title_job = egui::text::LayoutJob::simple(
+                            e.title.clone(),
+                            w::font_semibold(15.0),
+                            t.text,
+                            text_w,
+                        );
+                        title_job.wrap.max_rows = 2;
+                        title_job.wrap.overflow_character = Some('…');
+                        ui.label(title_job);
+                        if !snippet.is_empty() {
+                            let mut snip_job = egui::text::LayoutJob::simple(
+                                snippet.clone(),
+                                w::font(12.5),
+                                t.text_dim,
+                                text_w,
+                            );
+                            snip_job.wrap.max_rows = 3;
+                            snip_job.wrap.overflow_character = Some('…');
+                            ui.label(snip_job);
+                        }
+                    });
+                };
+                if side_by_side {
+                    let img_w = (avail * 0.44).clamp(160.0, 240.0);
+                    let img_h = (img_w * 215.0 / 460.0).round().max(110.0);
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        let (img_r, _) =
+                            ui.allocate_exact_size(vec2(img_w, img_h), Sense::hover());
+                        if let Some(url) = cover {
+                            w::image_or_skeleton(
+                                ui,
+                                t,
+                                img_r,
+                                url,
+                                CornerRadius {
+                                    nw: if fresh { 0 } else { corner.nw },
+                                    ne: 0,
+                                    sw: corner.sw,
+                                    se: 0,
+                                },
+                            );
+                        }
+                        egui::Frame::new()
+                            .inner_margin(Margin::same(pad as i8))
+                            .show(ui, |ui| {
+                                draw_text(ui, (avail - img_w - pad * 2.0).max(80.0));
+                            });
+                    });
+                } else {
+                    if let Some(url) = cover {
+                        let img_h = (avail * 215.0 / 460.0).round().clamp(110.0, 210.0);
+                        let (img_r, _) =
+                            ui.allocate_exact_size(vec2(avail, img_h), Sense::hover());
+                        w::image_or_skeleton(
+                            ui,
+                            t,
+                            img_r,
+                            url,
+                            if fresh {
+                                CornerRadius::ZERO
+                            } else {
+                                CornerRadius {
+                                    nw: corner.nw,
+                                    ne: corner.ne,
+                                    sw: 0,
+                                    se: 0,
+                                }
+                            },
+                        );
+                    }
+                    egui::Frame::new()
+                        .inner_margin(Margin::same(pad as i8))
+                        .show(ui, |ui| {
+                            draw_text(ui, (avail - pad * 2.0).max(80.0));
+                        });
+                }
+            });
+        let resp = ui.interact(
+            inner.response.rect,
+            ui.scope_id().with(("featured-event", id, index)),
+            Sense::click(),
+        );
+        if resp.hovered() {
+            ui.painter().rect_stroke(
+                inner.response.rect,
+                corner,
+                Stroke::new(1.5, accent),
+                egui::StrokeKind::Inside,
+            );
+        }
+        if resp
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+        {
+            self.reader = Some(Reader {
+                app: id,
+                index,
+                doc: None,
+            });
+        }
+    }
+
     /// The updates feed on a game's page.
     pub(super) fn updates_feed(&mut self, ui: &mut Ui, t: &Theme, id: AppId) {
         ui.label(w::caption_text(&t, t!("UPDATES AND NEWS")));
@@ -112,8 +322,35 @@ impl Library {
             ));
             return;
         }
+        let featured = events
+            .iter()
+            .position(|e| e.kind.is_update() && (e.capsule.is_some() || e.header.is_some()))
+            .or_else(|| {
+                events
+                    .iter()
+                    .position(|e| e.capsule.is_some() || e.header.is_some())
+            })
+            .unwrap_or(0);
+        self.featured_card(ui, t, id, featured, &events[featured]);
+        ui.add_space(12.0);
+        let now = now_unix();
         for (i, e) in events.iter().enumerate() {
-            ui.label(w::caption_text(&t, &date(e.time)));
+            if i == featured {
+                continue;
+            }
+            ui.horizontal(|ui| {
+                ui.label(w::caption_text(&t, &date(e.time)));
+                if self.is_fresh_news(e, now) {
+                    let accent = kind_color(t, e.kind);
+                    egui::Frame::new()
+                        .fill(accent)
+                        .corner_radius(CornerRadius::same(3))
+                        .inner_margin(Margin::symmetric(5, 1))
+                        .show(ui, |ui| {
+                            ui.label(w::text_bold(t!("NEW"), 10.0, t.on_accent));
+                        });
+                }
+            });
             ui.add_space(4.0);
             let art_url = [e.capsule.as_deref(), e.header.as_deref()]
                 .into_iter()
@@ -171,6 +408,9 @@ impl Library {
         }
         let index = wanted.min(events.len() - 1);
         let e = &events[index];
+        if !e.gid.is_empty() {
+            self.seen_news.insert(e.gid.clone());
+        }
         let cached_doc = if e.raw_body.is_empty() {
             None
         } else {
@@ -616,5 +856,89 @@ mod tests {
             title_shape.pos.x
         );
         assert!(title_shape.pos.y + title_shape.galley.size().y < card.bottom() - 28.0);
+    }
+
+    #[test]
+    fn featured_card_stays_within_available_width() {
+        let ctx = egui::Context::default();
+        let theme = Theme::default();
+        let mut lib = Library::new(
+            tokio::runtime::Runtime::new().unwrap().handle().clone(),
+            ctx.clone(),
+            Default::default(),
+            Default::default(),
+        );
+        let event = GameEvent {
+            gid: "3".into(),
+            title: "Major Update with a Very Long Title That Must Wrap Cleanly Inside Card".into(),
+            kind: EventKind::MajorUpdate,
+            time: 1_760_000_000,
+            summary: String::new(),
+            subtitle: None,
+            body: vec![store::html::Block::Paragraph(vec![(
+                "A long body paragraph that used to lay out horizontally next to the title and push the entire news feed infinitely to the right.".into(),
+                false,
+            )])],
+            raw_body: String::new(),
+            capsule: Some("https://example.invalid/cover.png".into()),
+            header: None,
+            votes_up: 0,
+            comments: 0,
+        };
+        let bounds = Rect::from_min_size(egui::pos2(0.0, 0.0), vec2(640.0, 400.0));
+        let mut card_width = 0.0;
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(bounds),
+                ..Default::default()
+            },
+            |ui| {
+                ui.set_max_width(bounds.width());
+                lib.featured_card(ui, &theme, 620, 0, &event);
+                card_width = ui.min_rect().width();
+            },
+        );
+        out.textures_delta.clear();
+        assert!(
+            card_width <= bounds.width() + 1.0,
+            "featured card overflowed horizontally: {card_width} > {}",
+            bounds.width()
+        );
+    }
+
+    #[test]
+    fn fresh_news_requires_unseen_and_within_30_days() {
+        let ctx = egui::Context::default();
+        let mut lib = Library::new(
+            tokio::runtime::Runtime::new().unwrap().handle().clone(),
+            ctx,
+            Default::default(),
+            Default::default(),
+        );
+        let now = 1_760_000_000;
+        let make = |gid: &str, time: u64| GameEvent {
+            gid: gid.into(),
+            title: String::new(),
+            kind: EventKind::MajorUpdate,
+            time,
+            summary: String::new(),
+            subtitle: None,
+            body: Vec::new(),
+            raw_body: String::new(),
+            header: None,
+            capsule: None,
+            votes_up: 0,
+            comments: 0,
+        };
+        let recent = make("100", now - 5 * 86_400);
+        let boundary = make("101", now - 30 * 86_400);
+        let old = make("102", now - 31 * 86_400);
+
+        assert!(lib.is_fresh_news(&recent, now));
+        assert!(lib.is_fresh_news(&boundary, now));
+        assert!(!lib.is_fresh_news(&old, now));
+
+        lib.seen_news.insert("100".into());
+        assert!(!lib.is_fresh_news(&recent, now));
     }
 }

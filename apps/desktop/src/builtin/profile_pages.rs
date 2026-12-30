@@ -54,8 +54,197 @@ impl Profile {
             Section::Reviews => self.reviews_list(ui, t, ctx, id, name, mine),
             Section::Groups | Section::CommonGroups => self.groups_list(ui, t, ctx, id, name, mine),
             Section::Cards => self.card_set(ui, t, ctx, id),
+            Section::Wishlist => self.wishlist_list(ui, t, ctx, id, name, mine),
             Section::Profile | Section::Games | Section::Edit => {}
         });
+    }
+
+    fn wishlist_list(
+        &mut self,
+        ui: &mut Ui,
+        t: &Theme,
+        ctx: &mut Ctx,
+        id: SteamId,
+        name: &str,
+        mine: bool,
+    ) {
+        let title = if mine {
+            t!("Your wishlist").to_string()
+        } else {
+            t!("{name}'s wishlist", name = name)
+        };
+        ui.label(w::text_bold(title, 24.0, t.text));
+        ui.add_space(8.0);
+        let (list, error) = if mine {
+            if ctx.state.wishlist.is_none()
+                && self.lists_requested.insert((id, Section::Wishlist, 0))
+            {
+                ctx.send(Command::LoadWishlist);
+            }
+            (ctx.state.wishlist.clone(), None)
+        } else {
+            if !ctx.state.user_wishlists.contains_key(&id)
+                && self.lists_requested.insert((id, Section::Wishlist, 0))
+            {
+                ctx.send(Command::LoadUserWishlist { steam_id: id });
+            }
+            match ctx.state.user_wishlists.get(&id) {
+                Some(Ok(l)) => (Some(l.clone()), None),
+                Some(Err(e)) => (Some(Vec::new()), Some(e.clone())),
+                None => (None, None),
+            }
+        };
+        let Some(list) = list else {
+            return skeleton_rows(ui, t, 60.0);
+        };
+        if let Some(e) = error {
+            let private = e == "private";
+            let body = if private {
+                String::new()
+            } else {
+                i18n::tr_dyn(&e)
+            };
+            return w::empty(
+                ui,
+                t,
+                icons::LOCK_SIMPLE,
+                if private {
+                    t!("This wishlist is private")
+                } else {
+                    t!("Couldn't load the wishlist")
+                },
+                &body,
+            );
+        }
+        if list.is_empty() {
+            if mine {
+                w::empty(
+                    ui,
+                    t,
+                    icons::HEART,
+                    t!("Your wishlist is empty"),
+                    t!("Add games from their store pages and you'll be told when they go on sale."),
+                );
+            } else {
+                // Steam returns an empty list for hidden wishlists.
+                w::empty(
+                    ui,
+                    t,
+                    icons::HEART,
+                    t!("Nothing to show"),
+                    t!("This wishlist is empty, or only its owner can see it."),
+                );
+            }
+            return;
+        }
+        let unknown: Vec<model::AppId> = list
+            .iter()
+            .map(|(a, _)| *a)
+            .filter(|a| ctx.state.app_name(*a).is_none() && !self.wishlist_names_asked.contains(a))
+            .take(40)
+            .collect();
+        if !unknown.is_empty() {
+            self.wishlist_names_asked.extend(unknown.iter().copied());
+            ctx.send(Command::AppNames(unknown));
+        }
+        let per_page = 12usize;
+        let pages = list.len().div_ceil(per_page).max(1) as u32;
+        self.review_page = self.review_page.clamp(1, pages);
+        let start = ((self.review_page - 1) as usize) * per_page;
+        for (app_id, added) in list.iter().skip(start).take(per_page) {
+            let label = ctx
+                .state
+                .app_name(*app_id)
+                .map(String::from)
+                .unwrap_or_else(|| format!("App {app_id}"));
+            let resp = ui
+                .horizontal(|ui| {
+                    let (img, _) = ui.allocate_exact_size(vec2(120.0, 45.0), Sense::hover());
+                    w::image_or_skeleton(
+                        ui,
+                        t,
+                        img,
+                        &model::art::header(*app_id),
+                        CornerRadius::same(4),
+                    );
+                    ui.add_space(10.0);
+                    ui.vertical(|ui| {
+                        ui.label(w::text_semibold(&label, 14.5, t.text));
+                        if *added > 0 {
+                            ui.label(w::text(
+                                t!("Added {date}", date = ui::date(*added)),
+                                12.0,
+                                t.text_dim,
+                            ));
+                        }
+                    });
+                })
+                .response;
+            let click = ui.interact(
+                resp.rect,
+                ui.scope_id().with(("profile-wish", id, *app_id)),
+                Sense::click(),
+            );
+            if click
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+            {
+                ctx.navigate("store", Some(format!("app:{app_id}")));
+            }
+            ui.add_space(6.0);
+        }
+        if pages > 1 {
+            ui.horizontal(|ui| {
+                ui.add_enabled_ui(self.review_page > 1, |ui| {
+                    if w::button(
+                        ui,
+                        t,
+                        Some(icons::CARET_LEFT),
+                        t!("Previous"),
+                        w::Kind::Ghost,
+                        w::Size::Sm,
+                    )
+                    .clicked()
+                    {
+                        self.review_page -= 1;
+                    }
+                });
+                ui.label(w::text(
+                    format!("{} / {}", self.review_page, pages),
+                    12.5,
+                    t.text_dim,
+                ));
+                ui.add_enabled_ui(self.review_page < pages, |ui| {
+                    if w::button(
+                        ui,
+                        t,
+                        Some(icons::CARET_RIGHT),
+                        t!("Next"),
+                        w::Kind::Ghost,
+                        w::Size::Sm,
+                    )
+                    .clicked()
+                    {
+                        self.review_page += 1;
+                    }
+                });
+            });
+        }
+        if mine {
+            ui.add_space(8.0);
+            if w::button(
+                ui,
+                t,
+                Some(icons::STORE),
+                t!("Open the wishlist in the store"),
+                w::Kind::Secondary,
+                w::Size::Md,
+            )
+            .clicked()
+            {
+                ctx.navigate("store", Some("wishlist".into()));
+            }
+        }
     }
 
     fn badges_list(

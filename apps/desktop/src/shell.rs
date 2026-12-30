@@ -1620,15 +1620,48 @@ pub(crate) fn notification_picture_scaled(
     );
 }
 
+/// Filters out notifications cleared with "Clear all" so badge and popup stay in sync.
+pub(crate) fn visible_notifications(
+    app: &SteamApp,
+    data: &model::Notifications,
+) -> model::Notifications {
+    let cutoff = app
+        .prefs
+        .cleared_notifications_at
+        .get(&app.state.steam_id)
+        .copied()
+        .unwrap_or(0);
+    if cutoff == 0 {
+        return data.clone();
+    }
+    let items: Vec<model::Notification> = data
+        .items
+        .iter()
+        .filter(|n| n.time > cutoff)
+        .cloned()
+        .collect();
+    let hidden_unread = data
+        .items
+        .iter()
+        .filter(|n| n.time <= cutoff && !n.read)
+        .count() as u32;
+    model::Notifications {
+        unread: data.unread.saturating_sub(hidden_unread),
+        items,
+        ..data.clone()
+    }
+}
+
 /// The bell: Steam notifications with an unread badge.
 fn notifications_button(app: &SteamApp, ui: &mut Ui, t: &Theme, actions: &mut Vec<Action>) {
-    let Some(data) = &app.state.notifications else {
+    let Some(raw) = &app.state.notifications else {
         return;
     };
+    let data = visible_notifications(app, raw);
     let waiting = data.pending_gifts + data.pending_friends + data.confirmations;
     let badge = (data.unread + waiting) as usize;
     let r = w::icon_button_sized(ui, t, icons::BELL, t!("Notifications"), false, badge, CTRL);
-    notifications_popup(app, &r, t, data, actions);
+    notifications_popup(app, &r, t, &data, actions);
 }
 
 pub(crate) fn notifications_popup(
@@ -1672,6 +1705,16 @@ pub(crate) fn notifications_popup(
                         t.text,
                     ));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.add_enabled_ui(!data.items.is_empty(), |ui| {
+                            if w::icon_button(ui, t, icons::TRASH, t!("Clear all"), false, 0)
+                                .clicked()
+                            {
+                                let newest = data.items.iter().map(|n| n.time).max().unwrap_or(0);
+                                if newest > 0 {
+                                    actions.push(Action::ClearNotifications(newest));
+                                }
+                            }
+                        });
                         if data.unread > 0 {
                             let mark_all = if adwaita {
                                 w::button(
@@ -2728,6 +2771,7 @@ pub(crate) fn friend_list_sections(
     collapsible_offline: bool,
 ) -> Option<u64> {
     let filter = app.friend_filter.to_lowercase();
+    let mut unread_group = Vec::new();
     let mut favorites = Vec::new();
     let mut in_game = Vec::new();
     let mut online = Vec::new();
@@ -2740,6 +2784,10 @@ pub(crate) fn friend_list_sections(
                 .as_ref()
                 .is_some_and(|n| model::contains_ignore_case(n, &filter))
         {
+            continue;
+        }
+        if app.state.unread.get(&p.steam_id).copied().unwrap_or(0) > 0 {
+            unread_group.push(p);
             continue;
         }
         if app.prefs.favorite_friends.contains(&p.steam_id) {
@@ -2755,13 +2803,24 @@ pub(crate) fn friend_list_sections(
             in_game.push(p);
         }
     }
+    unread_group.sort_by(|a, b| {
+        let ua = app.state.unread.get(&a.steam_id).copied().unwrap_or(0);
+        let ub = app.state.unread.get(&b.steam_id).copied().unwrap_or(0);
+        ub.cmp(&ua)
+            .then_with(|| model::cmp_ignore_case(&a.name, &b.name))
+    });
     let mut clicked = None;
     let adwaita = t.widget_style == ui::WidgetStyle::Adwaita;
 
     if list.is_empty() {
         ui.label(w::text(t!("Loading friends…"), 13.0, t.text_faint));
+    } else if unread_group.len() + favorites.len() + in_game.len() + online.len() + offline.len()
+        == 0
+    {
+        ui.label(w::text(t!("No friends match."), 13.0, t.text_faint));
     }
     for (idx, (title, group)) in [
+        (t!("Unread messages"), &unread_group),
         (t!("Favorites"), &favorites),
         (t!("In game"), &in_game),
         (t!("Online"), &online),
@@ -2773,7 +2832,7 @@ pub(crate) fn friend_list_sections(
         if group.is_empty() {
             continue;
         }
-        let is_offline = idx == 3;
+        let is_offline = idx == 4;
         ui.add_space(4.0);
         let expanded = if is_offline && collapsible_offline && filter.is_empty() {
             let id = egui::Id::unique("fw-offline-expanded");

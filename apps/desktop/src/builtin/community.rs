@@ -600,12 +600,12 @@ pub fn chat_body(
                         p.avatar_hash.as_deref(),
                         (name, color, m.time),
                         |ui| {
-                            message(ui, t, state, client, m, &mut join);
+                            message(ui, t, state, client, m, input, &mut join);
                         },
                     );
                 } else {
                     chat_message_continuation(ui, |ui| {
-                        message(ui, t, state, client, m, &mut join);
+                        message(ui, t, state, client, m, input, &mut join);
                     });
                 }
                 last = Some((m.from, m.time));
@@ -643,20 +643,59 @@ pub fn chat_body(
                             ))
                             .font(w::font(14.5))
                             .frame(egui::Frame::NONE)
-                            .desired_width((ui.available_width() - 80.0).max(0.0)),
+                            .desired_width((ui.available_width() - 124.0).max(0.0)),
                     )
                     .with_edit_menu();
                 if input.len() > before && before == 0 {
                     client.send(Command::Typing { to: friend });
                 }
                 let send = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                let emote_btn = w::icon_button(ui, t, icons::CHAT, t!("Emoticons"), false, 0);
+                egui::Popup::from_toggle_button_response(&emote_btn)
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                    .show(|ui| {
+                        if let Some((text, send_now)) =
+                            super::chat_render::emoticon_picker(ui, t, &state.emoticons)
+                        {
+                            if send_now {
+                                client.send(Command::SendMessage { to: friend, text });
+                            } else {
+                                input.push_str(&text);
+                            }
+                            ui.close();
+                        }
+                    });
                 chat_attachment_menu(ui, t, client, ChatRecipient::Friend(friend), in_overlay);
                 let clicked = w::icon_button(ui, t, icons::SEND, t!("Send"), false, 0).clicked();
                 if (send || clicked) && !input.trim().is_empty() {
-                    client.send(Command::SendMessage {
-                        to: friend,
-                        text: input.trim().to_string(),
-                    });
+                    let raw = input.trim();
+                    let seed = ui.ctx().input(|i| i.time.to_bits());
+                    match model::chat::expand_slash(raw, seed) {
+                        Some(model::chat::SlashResult::TradeOffer) => {
+                            client.send(Command::SendChatAttachment {
+                                recipient: ChatRecipient::Friend(friend),
+                                attachment: client::ChatAttachment::TradeOfferUrl,
+                            });
+                        }
+                        Some(model::chat::SlashResult::OpenStore(q)) => {
+                            join = Some(Action::Navigate {
+                                page: "store".into(),
+                                arg: Some(format!("search:{q}")),
+                            });
+                        }
+                        Some(model::chat::SlashResult::Send(s)) => {
+                            client.send(Command::SendMessage {
+                                to: friend,
+                                text: s,
+                            });
+                        }
+                        None => {
+                            client.send(Command::SendMessage {
+                                to: friend,
+                                text: raw.to_string(),
+                            });
+                        }
+                    }
                     input.clear();
                     r.request_focus();
                 }
@@ -717,29 +756,76 @@ pub(super) fn chat_message_continuation(ui: &mut Ui, body: impl FnOnce(&mut Ui))
         .show(ui, body);
 }
 
-/// One message: its text, media previews, plus any game invite or group chat invite card.
+/// One message: its text, media previews, reactions, plus any invite card.
 fn message(
     ui: &mut Ui,
     t: &Theme,
     state: &State,
     client: &impl Sender,
     m: &model::ChatMessage,
+    input: &mut String,
     join: &mut Option<Action>,
 ) {
+    let mut menu = |ui: &mut Ui| {
+        if m.ordinal > 0 {
+            ui.horizontal(|ui| {
+                for emoji in ["👍", "❤️", "😂", "😮", "😢", "🔥"] {
+                    if ui.small_button(emoji).clicked() {
+                        let already = m
+                            .reactions
+                            .iter()
+                            .any(|r| r.reaction == emoji && r.reacted);
+                        client.send(Command::UpdateFriendReaction {
+                            friend: m.friend,
+                            timestamp: m.time as u32,
+                            ordinal: m.ordinal,
+                            reaction_type: 1,
+                            reaction: emoji.to_string(),
+                            add: !already,
+                        });
+                        ui.close();
+                    }
+                }
+            });
+        }
+        if !m.text.trim().is_empty()
+            && ui
+                .button(format!("{}  {}", icons::NOTE, t!("Quote")))
+                .clicked()
+        {
+            let author = state.persona(m.from).display_name();
+            let q = model::chat::quote(&author, &m.text);
+            input.insert_str(0, &q);
+            ui.close();
+        }
+        super::chat_render::context_menu_items(ui, t, &m.text, &m.media);
+    };
     if !m.text.is_empty() && !(m.invite.is_some() && m.text.contains("steam://run/")) {
         let resp = super::chat_render::render_message_text(ui, t, &m.text, &m.media, t.text);
-        resp.context_menu(|ui| super::chat_render::context_menu_items(ui, t, &m.text, &m.media));
+        resp.context_menu(&mut menu);
     }
     super::chat_render::render_media(ui, t, &m.text, &m.media);
     if m.text.is_empty() && !m.media.is_empty() {
         let (_, filler) = ui.allocate_exact_size(vec2(1.0, 1.0), Sense::click());
-        filler.context_menu(|ui| super::chat_render::context_menu_items(ui, t, &m.text, &m.media));
+        filler.context_menu(&mut menu);
     }
     if let Some(inv) = &m.invite {
         game_invite_card(ui, t, state, inv, m.from == state.steam_id, join);
     }
     if let Some(ginv) = &m.group_invite {
         group_chat::invite_card(ui, t, state, client, ginv, m.from == state.steam_id, join);
+    }
+    if let Some((reaction_type, reaction, add)) =
+        super::chat_render::render_reactions(ui, t, &m.reactions)
+    {
+        client.send(Command::UpdateFriendReaction {
+            friend: m.friend,
+            timestamp: m.time as u32,
+            ordinal: m.ordinal,
+            reaction_type,
+            reaction,
+            add,
+        });
     }
 }
 
@@ -1870,6 +1956,8 @@ mod tests {
                     }),
                     group_invite: None,
                     media: Vec::new(),
+                    ordinal: 0,
+                    reactions: Vec::new(),
                 })
                 .collect(),
         );

@@ -213,6 +213,8 @@ struct Saved {
     through_steam: bool,
     /// Kept across restarts so a shortcut still appears if the app was
     /// closed during the download.
+    #[serde(default)]
+    seen_news: BTreeSet<String>,
     pending_shortcuts: BTreeMap<AppId, std::path::PathBuf>,
 }
 
@@ -425,6 +427,10 @@ pub struct Library {
     preferred_copy_request_id: u64,
     /// A Family load initiated by the game page is still pending.
     family_loading: bool,
+    /// When each game's friends gameplay info was last requested.
+    asked_friends_play: BTreeMap<AppId, std::time::Instant>,
+    /// News post IDs opened in the reader (persisted across restarts).
+    pub(super) seen_news: BTreeSet<String>,
     /// Sidebar grouped by recent activity instead of the theme's grouping.
     recent_order: bool,
     /// Backfilled `steam_app_id` from `shortcuts.vdf` for legacy non-Steam games.
@@ -595,6 +601,7 @@ impl Extension for Library {
             },
             client::Event::LoggedIn { steam_id, .. } => {
                 self.refresh_play_history(ctx.state);
+                self.asked_friends_play.clear();
                 self.family_loading = false;
                 self.preferred_copy = None;
                 self.pending_preferred_copy = None;
@@ -967,6 +974,7 @@ impl Extension for Library {
             collections_base: self.collections_base.clone(),
             through_steam: self.through_steam,
             pending_shortcuts: self.shortcut_after_install.clone(),
+            seen_news: self.seen_news.clone(),
         })
         .ok()
     }
@@ -1003,6 +1011,7 @@ impl Extension for Library {
         self.sync_controller_overrides();
         self.sync_overlay_overrides();
         self.shortcut_after_install = saved.pending_shortcuts;
+        self.seen_news = saved.seen_news;
     }
 }
 
@@ -1982,6 +1991,81 @@ impl Library {
         for (id, lib) in due {
             self.queue_request(ctx, id, Some(lib), String::new(), true, false);
         }
+    }
+
+    /// Requests friends gameplay info for `id` (30 min after success, 60 s after error).
+    pub(crate) fn load_friends_play(&mut self, ctx: &mut Ctx, id: AppId) {
+        let ttl = if matches!(ctx.state.friends_play.get(&id), Some(Err(_))) {
+            std::time::Duration::from_secs(60)
+        } else {
+            std::time::Duration::from_secs(30 * 60)
+        };
+        let stale = self
+            .asked_friends_play
+            .get(&id)
+            .is_none_or(|t| t.elapsed() >= ttl);
+        if stale {
+            self.asked_friends_play
+                .insert(id, std::time::Instant::now());
+            ctx.send(Command::LoadFriendsPlay { app_id: id });
+        }
+    }
+
+    pub(crate) fn friend_groups(
+        state: &client::State,
+        id: AppId,
+    ) -> Vec<(&'static str, &'static str, Vec<client::friends_play::Friend>)> {
+        let play = state.friends_play.get(&id).and_then(|r| r.as_ref().ok());
+        let g = client::friends_play::groups(id, state.friend_list(), play);
+        [
+            ("playing", t!("Friends playing now"), g.playing),
+            ("recent", t!("Friends who played recently"), g.recent),
+            ("before", t!("Friends who played before"), g.before),
+            ("own", t!("Friends who own this game"), g.own),
+            (
+                "wishlist",
+                t!("Friends who have it on their wishlist"),
+                g.wishlist,
+            ),
+        ]
+        .into_iter()
+        .filter(|(_, _, list)| !list.is_empty())
+        .collect()
+    }
+
+    pub(crate) fn friend_times(f: &client::friends_play::Friend) -> Vec<String> {
+        let mut lines = Vec::new();
+        if f.recent_minutes > 0 {
+            lines.push(t!("{time} past 2 weeks", time = ui::playtime(f.recent_minutes)));
+        }
+        if f.total_minutes > 0 {
+            lines.push(t!("{time} total", time = ui::playtime(f.total_minutes)));
+        }
+        lines
+    }
+
+    fn friends_card(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, id: AppId) {
+        if ctx.state.online() {
+            self.load_friends_play(ctx, id);
+        }
+        let groups = Self::friend_groups(ctx.state, id);
+        if groups.is_empty() {
+            return;
+        }
+        w::card(t).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            for (idx, (key, title, friends)) in groups.iter().enumerate() {
+                if idx > 0 {
+                    ui.add_space(10.0);
+                }
+                ui.label(w::caption_text(t, &title.to_uppercase()));
+                ui.add_space(4.0);
+                let row_id = ui.scope_id().with(("game-friends", id, *key));
+                if let Some(who) = friends_row(ui, t, row_id, friends) {
+                    ctx.navigate("profile", Some(who.to_string()));
+                }
+            }
+        });
     }
 
     fn refresh_play_history(&mut self, state: &client::State) {
@@ -4911,32 +4995,8 @@ impl Library {
         });
         ui.add_space(12.0);
 
-        // Friends who are playing.
-        let friends = ctx.state.friends_playing(id);
-        w::card(t).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(w::caption_text(&t, t!("FRIENDS PLAYING NOW")));
-            ui.add_space(4.0);
-            if friends.is_empty() {
-                ui.label(w::text(
-                    t!("None of your friends are playing this right now."),
-                    13.0,
-                    t.text_faint,
-                ));
-            }
-            ui.horizontal_wrapped(|ui| {
-                for p in friends {
-                    w::avatar(
-                        ui,
-                        t,
-                        &art::avatar(p.avatar_hash.as_deref()),
-                        36.0,
-                        Some(t.in_game),
-                    )
-                    .on_hover_text(&p.name);
-                }
-            });
-        });
+        // Friends who play, played, own, or wish for this game.
+        self.friends_card(ui, t, ctx, id);
         ui.add_space(12.0);
 
         // Workshop.
@@ -7127,6 +7187,75 @@ fn paint_featured_pane(ui: &Ui, t: &Theme, rect: Rect, radius: u8) {
         rect.top(),
         Stroke::new(1.0, t.text.gamma_multiply(24.0 / 255.0)),
     );
+}
+
+fn friends_row(
+    ui: &mut Ui,
+    t: &Theme,
+    id: egui::Id,
+    friends: &[client::friends_play::Friend],
+) -> Option<SteamId> {
+    const SIZE: f32 = 42.0;
+    let gap = 8.0;
+    let fit = (((ui.available_width() + gap) / (SIZE + gap)).floor() as usize).max(2);
+    let mut open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+    let shown = if open || friends.len() <= fit {
+        friends.len()
+    } else {
+        fit - 1
+    };
+    let mut clicked = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(gap, gap);
+        for f in &friends[..shown] {
+            let p = &f.persona;
+            let tip = std::iter::once(p.display_name().to_string())
+                .chain(Library::friend_times(f))
+                .collect::<Vec<_>>()
+                .join("\n");
+            let status = Some(crate::shell::status_color(t, p));
+            if w::avatar(ui, t, &art::avatar(p.avatar_hash.as_deref()), SIZE, status)
+                .on_hover_text(tip)
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+            {
+                clicked = Some(p.steam_id);
+            }
+        }
+        if friends.len() > fit {
+            let (label, tip) = if open {
+                (icons::CARET_UP.to_string(), t!("Show less"))
+            } else {
+                (format!("+{}", friends.len() - shown), t!("Show all"))
+            };
+            let (r, resp) = ui.allocate_exact_size(vec2(SIZE, SIZE), Sense::click());
+            ui.painter().circle_filled(
+                r.center(),
+                SIZE / 2.0,
+                if resp.hovered() {
+                    t.surface_hover
+                } else {
+                    t.raised
+                },
+            );
+            ui.painter().text(
+                r.center(),
+                Align2::CENTER_CENTER,
+                label,
+                w::font(13.0),
+                t.text,
+            );
+            if resp
+                .on_hover_text(tip)
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+            {
+                open = !open;
+                ui.data_mut(|d| d.insert_temp(id, open));
+            }
+        }
+    });
+    clicked
 }
 
 fn paint_featured_playtime(

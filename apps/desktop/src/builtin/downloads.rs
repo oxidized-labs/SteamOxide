@@ -1113,12 +1113,6 @@ fn row(
         go(ui, icons::BOOKS, t!("Open game page"), app_id.to_string());
         go(
             ui,
-            icons::NOTE,
-            t!("See what's new"),
-            format!("news:{app_id}"),
-        );
-        go(
-            ui,
             icons::SHIELD,
             t!("Verify game files"),
             format!("verify:{app_id}"),
@@ -1171,17 +1165,6 @@ fn row(
                 // No library to ask (turned off): its page does it.
                 ctx.navigate("library", Some(format!("update:{app_id}")));
             }
-        } else if w::button(
-            ui,
-            t,
-            Some(icons::NOTE),
-            t!("What's new"),
-            w::Kind::Ghost,
-            w::Size::Sm,
-        )
-        .clicked()
-        {
-            ctx.navigate("library", Some(format!("news:{app_id}")));
         }
     });
     ui.add_space(8.0);
