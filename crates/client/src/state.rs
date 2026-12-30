@@ -26,6 +26,8 @@ pub struct State {
     pub account: String,
     pub persona_name: String,
     pub country: String,
+    /// Billing country code from Steam's market billing info (lowercase).
+    pub billing_country: Option<String>,
     pub level: Option<u32>,
     /// Wallet balance (cents) and currency code.
     pub wallet: Option<(i64, i32)>,
@@ -128,6 +130,7 @@ pub struct State {
     /// `None` until PICS has answered.
     pub apps: Option<BTreeMap<AppId, OwnedApp>>,
     pub friends: HashMap<SteamId, Relationship>,
+    pub clans: HashMap<SteamId, crate::community_actions::ClanRelationship>,
     pub personas: HashMap<SteamId, Persona>,
     /// Conversations by friend, oldest message first.
     pub chats: crate::read_cache::ReadCache<SteamId, Vec<ChatMessage>, 128>,
@@ -560,6 +563,13 @@ impl State {
                 crate::launch::clear_mode_cache();
             }
             Event::Friends(list) => self.friends = list.iter().copied().collect(),
+            Event::Clans(list) => self.clans = list.iter().copied().collect(),
+            Event::BillingCountry(cc) => {
+                if cc.is_some() {
+                    self.billing_country = cc.clone();
+                }
+            }
+            Event::StoreUser(_) | Event::CuratorFollowed { .. } => {}
             Event::Personas(list) => {
                 for p in list {
                     let mut p = p.clone();

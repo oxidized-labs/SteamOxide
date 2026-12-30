@@ -95,6 +95,28 @@ pub enum Request {
     /// Post a status for your friends (public to them, under your name),
     /// tagged with a game (`app_id` 0: none). The user starts it (madonchik123 PR #107).
     PostStatus { text: String, app_id: AppId },
+    /// A Steam group's profile page (`key`: group id64 or vanity URL).
+    Group { key: String },
+    /// A page of a Steam group's forum. Answered as [`Response::Topics`] with [`group_topics_key`].
+    GroupTopics {
+        group: String,
+        forum: String,
+        page: u32,
+        language: String,
+    },
+    /// Start a discussion topic. `key` is the forum's topics key.
+    NewTopic {
+        key: String,
+        form: crate::community_actions::NewTopicForm,
+        subject: String,
+        text: String,
+        subforum: Option<String>,
+    },
+    /// Join a group, or request to join.
+    JoinGroup { group: SteamId, key: String },
+    LeaveGroup { group: SteamId },
+    /// Accept or ignore an invite to a group.
+    AnswerGroupInvite { group: SteamId, accept: bool },
 }
 
 #[derive(Debug, Clone)]
@@ -156,6 +178,20 @@ pub enum Response {
         result: Result<crate::feed::Feed, String>,
     },
     StatusPosted {
+        result: Result<(), String>,
+    },
+    Group {
+        key: String,
+        result: Result<Group, String>,
+    },
+    /// The new topic's URL, or why it failed.
+    TopicCreated {
+        key: String,
+        result: Result<String, String>,
+    },
+    /// Result of joining, leaving, or answering a group invite.
+    GroupChanged {
+        group: SteamId,
         result: Result<(), String>,
     },
 }
@@ -369,6 +405,25 @@ pub struct TopicPage {
     pub page_size: u32,
     pub topics: Vec<Topic>,
     pub forums: Vec<Forum>,
+    /// How to start a topic here, when Steam includes the form.
+    pub new_topic: Option<crate::community_actions::NewTopicForm>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Group {
+    pub id: u64,
+    pub name: String,
+    pub url: String,
+    pub headline: String,
+    pub summary: String,
+    pub avatar: String,
+    pub members: u32,
+    pub in_game: u32,
+    pub online: u32,
+    pub in_chat: u32,
+    pub member_ids: Vec<SteamId>,
+    pub announcements: Vec<News>,
+    pub join: crate::community_actions::JoinKind,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -464,6 +519,11 @@ pub fn topics_key(app_id: AppId, forum: &str, page: u32) -> String {
     format!("{app_id}/{forum}#{page}")
 }
 
+/// Cache key of a page of a group's forum.
+pub fn group_topics_key(group: &str, forum: &str, page: u32) -> String {
+    format!("group:{group}/{forum}#{page}")
+}
+
 pub fn thread_key(url: &str, page: u32) -> String {
     format!("{url}#{page}")
 }
@@ -489,6 +549,11 @@ pub struct Cache {
     pub activity: crate::read_cache::ReadCache<u64, Result<crate::feed::Feed, String>, 64>,
     /// Pages of the community-wide feed by [`crate::feed::ExploreQuery::key`].
     pub explore: crate::read_cache::ReadCache<String, Result<crate::feed::Feed, String>, 64>,
+    pub groups: crate::read_cache::ReadCache<String, Result<Group, String>, 32>,
+    /// New topics sent per forum: (answer count, last result).
+    pub topic_created: HashMap<String, (u32, Result<String, String>)>,
+    /// Group join/leave/invite answers per group: (answer count, last result).
+    pub group_changed: HashMap<SteamId, (u32, Result<(), String>)>,
 }
 
 impl Cache {
@@ -571,6 +636,17 @@ impl Cache {
                 if result.is_ok() {
                     self.activity.clear();
                 }
+            }
+            Response::Group { key, result } => {
+                self.groups.insert(key.clone(), result.clone());
+            }
+            Response::TopicCreated { key, result } => {
+                let n = self.topic_created.get(key).map_or(0, |(n, _)| *n) + 1;
+                self.topic_created.insert(key.clone(), (n, result.clone()));
+            }
+            Response::GroupChanged { group, result } => {
+                let n = self.group_changed.get(group).map_or(0, |(n, _)| *n) + 1;
+                self.group_changed.insert(*group, (n, result.clone()));
             }
             Response::Voted { .. } | Response::Favorited { .. } => {}
         }
@@ -909,7 +985,252 @@ pub(crate) async fn handle(
             };
             out(Response::StatusPosted { result });
         }
+        Request::Group { key } => {
+            let result = group(&web_or_anon, &key).await;
+            if let Ok(g) = &result {
+                let ids: Vec<SteamId> = g.member_ids.iter().copied().take(24).collect();
+                want_personas(&conn, ids);
+            }
+            out(Response::Group { key, result });
+        }
+        Request::GroupTopics {
+            group,
+            forum,
+            page,
+            language,
+        } => {
+            let key = group_topics_key(&group, &forum, page);
+            let result = match group_topics_url(&group, &forum, page, &language) {
+                Ok(url) => crate::market::page(&web_or_anon, &url)
+                    .await
+                    .and_then(|b| parse_group_topics(&b)),
+                Err(e) => Err(e),
+            };
+            out(Response::Topics { key, result });
+        }
+        Request::NewTopic {
+            key,
+            form,
+            subject,
+            text,
+            subforum,
+        } => {
+            let result = match web {
+                Ok(w) => {
+                    crate::community_actions::new_topic(
+                        &w,
+                        &form,
+                        &subject,
+                        &text,
+                        subforum.as_deref(),
+                    )
+                    .await
+                }
+                Err(e) => Err(e),
+            };
+            out(Response::TopicCreated { key, result });
+        }
+        Request::JoinGroup { group, key } => {
+            let result = match web {
+                Ok(w) => crate::community_actions::join(&w, &key).await,
+                Err(e) => Err(e),
+            };
+            out(Response::GroupChanged { group, result });
+        }
+        Request::LeaveGroup { group } => {
+            let result = match web {
+                Ok(w) => crate::community_actions::leave(&w, me, group).await,
+                Err(e) => Err(e),
+            };
+            out(Response::GroupChanged { group, result });
+        }
+        Request::AnswerGroupInvite { group, accept } => {
+            let result = if crate::community_actions::is_clan(group) {
+                conn.send_plain(
+                    net::emsg::CLIENT_ACKNOWLEDGE_CLAN_INVITE,
+                    &crate::community_actions::clan_invite_body(group, accept),
+                )
+                .map_err(|e| e.to_string())
+            } else {
+                Err("This isn't a Steam group".to_string())
+            };
+            out(Response::GroupChanged { group, result });
+        }
     }
+}
+
+/// Steam group URL path for a numeric gid64 or custom vanity URL.
+pub fn group_path(key: &str) -> Option<String> {
+    if !key.is_empty() && key.len() <= 20 && key.bytes().all(|b| b.is_ascii_digit()) {
+        return Some(format!("gid/{key}"));
+    }
+    (!key.is_empty()
+        && key.len() <= 64
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'))
+    .then(|| format!("groups/{key}"))
+}
+
+async fn group(web: &Web, key: &str) -> Result<Group, String> {
+    let path = group_path(key).ok_or("This isn't a Steam group")?;
+    let body =
+        crate::market::page(web, &format!("{COMMUNITY}/{path}/memberslistxml/?xml=1&p=1")).await?;
+    let mut g = parse_group(&body)?;
+    // Announcements and join kind are optional enhancements.
+    let feed = match group_path(&g.url) {
+        Some(p) if !g.url.is_empty() => format!("{COMMUNITY}/{p}/rss/"),
+        _ => format!("{COMMUNITY}/gid/{}/rss/", g.id),
+    };
+    if let Ok(rss) = crate::market::page(web, &feed).await {
+        g.announcements = parse_group_rss(&rss);
+    }
+    if let Ok(html) = crate::market::page(web, &format!("{COMMUNITY}/{path}?l=english")).await {
+        g.join = crate::community_actions::parse_join_kind(&html);
+    }
+    Ok(g)
+}
+
+fn xml_field(s: &str, tag: &str) -> String {
+    let raw = between(s, &format!("<{tag}>"), &format!("</{tag}>"))
+        .unwrap_or_default()
+        .trim();
+    raw.strip_prefix("<![CDATA[")
+        .and_then(|r| r.strip_suffix("]]>"))
+        .unwrap_or(raw)
+        .trim()
+        .to_string()
+}
+
+/// Parses a group's details and first members from `memberslistxml`.
+pub fn parse_group(xml: &str) -> Result<Group, String> {
+    let Some(details) = between(xml, "<groupDetails>", "</groupDetails>") else {
+        return Err("Steam didn't send this group. It may be private or gone.".into());
+    };
+    let num = |s: &str, tag: &str| xml_field(s, tag).replace(',', "").parse().unwrap_or(0);
+    let id = xml_field(xml, "groupID64")
+        .parse()
+        .map_err(|_| "Steam didn't send this group".to_string())?;
+    let members = between(xml, "<members>", "</members>").unwrap_or_default();
+    let member_ids = members
+        .split("<steamID64>")
+        .skip(1)
+        .filter_map(|m| m.split('<').next()?.trim().parse().ok())
+        .collect();
+    Ok(Group {
+        id,
+        name: decode(&xml_field(details, "groupName")),
+        url: xml_field(details, "groupURL"),
+        headline: decode(&xml_field(details, "headline")),
+        summary: xml_field(details, "summary"),
+        avatar: valid_http_url(&xml_field(details, "avatarFull")).unwrap_or_default(),
+        members: num(details, "memberCount"),
+        in_game: num(details, "membersInGame"),
+        online: num(details, "membersOnline"),
+        in_chat: num(details, "membersInChat"),
+        member_ids,
+        announcements: Vec::new(),
+        join: Default::default(),
+    })
+}
+
+/// Parses a group's announcements from its RSS feed.
+pub fn parse_group_rss(xml: &str) -> Vec<News> {
+    xml.split("<item>")
+        .skip(1)
+        .take(20)
+        .map(|item| {
+            let item = item.split("</item>").next().unwrap_or(item);
+            let url = xml_field(item, "link");
+            News {
+                id: url.clone(),
+                title: decode(&xml_field(item, "title")),
+                url,
+                author: decode(&xml_field(item, "author")),
+                contents: decode(&xml_field(item, "description")),
+                feed: String::new(),
+                time: rss_time(&xml_field(item, "pubDate")),
+                external: false,
+            }
+        })
+        .collect()
+}
+
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = y - i64::from(m <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = m + if m > 2 { -3 } else { 9 };
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+fn rss_time(s: &str) -> u64 {
+    let p: Vec<&str> = s.split_whitespace().collect();
+    let [_, day, mon, year, clock, zone, ..] = p.as_slice() else {
+        return 0;
+    };
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let (Some(m), Ok(d), Ok(y)) = (
+        MONTHS.iter().position(|x| x == mon),
+        day.parse::<i64>(),
+        year.parse::<i64>(),
+    ) else {
+        return 0;
+    };
+    let hms: Vec<i64> = clock.split(':').filter_map(|x| x.parse().ok()).collect();
+    let [h, mi, se] = hms.as_slice() else {
+        return 0;
+    };
+    let off = zone
+        .parse::<i64>()
+        .map(|z| (z / 100) * 3600 + (z % 100) * 60)
+        .unwrap_or(0);
+    let t = days_from_civil(y, m as i64 + 1, d) * 86_400 + h * 3600 + mi * 60 + se - off;
+    t.max(0) as u64
+}
+
+fn group_topics_url(
+    group: &str,
+    forum: &str,
+    page: u32,
+    language: &str,
+) -> Result<String, String> {
+    let base = group_path(group).ok_or("not a forum")?;
+    let path = if forum.is_empty() {
+        "discussions/"
+    } else {
+        forum
+    };
+    if !path.starts_with("discussions/")
+        || path.contains("..")
+        || path.contains('?')
+        || path.contains('#')
+        || path.contains("://")
+        || path.contains('\\')
+    {
+        return Err("not a forum".to_string());
+    }
+    let mut url =
+        crate::market::validate_steam_url(&format!("{COMMUNITY}/{base}/{path}"), "steamcommunity.com")
+            .map_err(|_| "not a forum".to_string())?;
+    url.query_pairs_mut()
+        .append_pair("fp", &page.max(1).to_string())
+        .append_pair("l", language);
+    Ok(url.into())
+}
+
+pub fn parse_group_topics(body: &str) -> Result<TopicPage, String> {
+    let url = between(body, "\"forum_url\":\"", "\"")
+        .map(|u| u.replace("\\/", "/"))
+        .unwrap_or_default();
+    let Some(at) = url.find("discussions/") else {
+        return Err("This group's discussions aren't available.".into());
+    };
+    parse_topics_at(body, &url[..at])
 }
 
 fn valid_http_url(raw: &str) -> Option<String> {
@@ -1534,13 +1855,17 @@ fn paging_total(s: &str) -> Option<u64> {
 }
 
 pub fn parse_topics(body: &str, app_id: AppId) -> Result<TopicPage, String> {
+    let base = format!("{COMMUNITY}/app/{app_id}/");
+    parse_topics_at(body, &base)
+}
+
+fn parse_topics_at(body: &str, base: &str) -> Result<TopicPage, String> {
     if !body.contains("forum_topics") && !body.contains("forum_list") {
         if body.contains("is private") || body.contains("must be logged in") {
             return Err("This forum is private.".into());
         }
         return Err("This game has no discussions.".into());
     }
-    let base = format!("{COMMUNITY}/app/{app_id}/");
     let mut forums = Vec::new();
     if let Some(list) = element(body, "<div class=\"rightbox forum_list\"") {
         for block in list.split("<div class=\"rightbox_list_option").skip(1) {
@@ -1554,7 +1879,7 @@ pub fn parse_topics(body: &str, app_id: AppId) -> Result<TopicPage, String> {
             if crate::market::validate_steam_url(href, "steamcommunity.com").is_err() {
                 continue;
             }
-            let Some(path) = href.strip_prefix(&base) else {
+            let Some(path) = href.strip_prefix(base) else {
                 continue;
             };
             if path.contains('?') || path.contains('#') {
@@ -1641,6 +1966,7 @@ pub fn parse_topics(body: &str, app_id: AppId) -> Result<TopicPage, String> {
         page_size: 15,
         topics,
         forums,
+        new_topic: crate::community_actions::parse_new_topic(body),
     })
 }
 

@@ -5,13 +5,16 @@
 //! so "Purchase" opens the store page in the system browser.
 
 pub mod browse;
+pub mod curators;
 pub mod disk;
 pub mod events;
 pub mod gift;
 pub mod html;
 pub mod itad;
+pub mod offers;
 pub mod points;
 pub mod query;
+pub mod search;
 
 use model::AppId;
 use serde::Deserialize;
@@ -25,6 +28,8 @@ pub enum Error {
     Http(#[from] reqwest::Error),
     #[error("app {0} isn't available in the store")]
     NotFound(AppId),
+    #[error("this isn't available in the store")]
+    Unavailable,
     #[error("unexpected answer from Steam: {0}")]
     Json(#[from] serde_json::Error),
 }

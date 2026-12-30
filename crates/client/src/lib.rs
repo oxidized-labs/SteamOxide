@@ -15,6 +15,7 @@ mod chat_attachments;
 pub mod chat_groups;
 pub mod cloud;
 pub mod collections;
+pub mod community_actions;
 pub mod discovery;
 pub mod download;
 pub mod feed;
@@ -41,6 +42,7 @@ pub mod shaders;
 pub mod showcases;
 pub mod social;
 pub mod store_recs;
+pub mod store_user;
 pub(crate) mod vpad;
 pub mod wishlist;
 pub mod workshop;
@@ -267,6 +269,20 @@ pub enum Command {
     },
     /// Load Steam Community's "Recently Played With" coplay list.
     LoadRecentPlayers,
+    /// Load the account's billing country code for regional store pricing.
+    LoadBillingCountry,
+    /// Load curators you follow, their recommendations, and owned apps/packages.
+    LoadStoreUser,
+    /// Follow or unfollow a Steam Curator.
+    FollowCurator {
+        clan: u32,
+        follow: bool,
+    },
+    /// Add a store bundle to your cart by bundle id.
+    AddBundleToCart {
+        bundle_id: u32,
+        gift: bool,
+    },
     /// Names of apps outside the library (e.g. what a friend started playing).
     AppNames(Vec<AppId>),
     /// Tell a friend you're typing.
@@ -1831,6 +1847,10 @@ impl std::fmt::Debug for Command {
                 .finish_non_exhaustive(),
             Command::Hub(req) => f.debug_tuple("Hub").field(req).finish(),
             Command::LogOut => f.write_str("LogOut"),
+            Command::LoadBillingCountry => f.write_str("LoadBillingCountry"),
+            Command::LoadStoreUser => f.write_str("LoadStoreUser"),
+            Command::FollowCurator { .. } => f.write_str("FollowCurator"),
+            Command::AddBundleToCart { .. } => f.write_str("AddBundleToCart"),
         }
     }
 }
@@ -1899,6 +1919,17 @@ pub enum Event {
     Apps(Vec<OwnedApp>),
     /// Full friends list (replaces any earlier one).
     Friends(Vec<(SteamId, Relationship)>),
+    /// Your Steam groups and relationship with each.
+    Clans(Vec<(SteamId, community_actions::ClanRelationship)>),
+    /// Account billing country code (lowercase ISO 3166-1 alpha-2).
+    BillingCountry(Option<String>),
+    /// Followed curators, curator recommendations, and owned apps/packages.
+    StoreUser(Result<store_user::StoreUser, String>),
+    CuratorFollowed {
+        clan: u32,
+        follow: bool,
+        result: Result<(), String>,
+    },
     /// Personas whose details changed (friends and yourself).
     Personas(Vec<Persona>),
     /// Names of games outside your library (e.g. what friends are playing).

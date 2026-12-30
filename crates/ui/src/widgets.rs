@@ -446,6 +446,63 @@ pub fn paint_cover_first(ui: &Ui, rect: Rect, urls: &[&str], radius: CornerRadiu
     paint_cover_first_zoom(ui, rect, urls, radius, 1.0)
 }
 
+/// Draws a game tile's primary art or fallback. When a fallback image has a very
+/// different aspect ratio (e.g. landscape header inside a portrait cover), it is
+/// rendered contained over `t.raised` instead of cropping both sides.
+fn paint_tile_art(
+    ui: &Ui,
+    t: &Theme,
+    rect: Rect,
+    primary: &str,
+    fallback: &str,
+    radius: CornerRadius,
+) -> bool {
+    if !near_screen(ui.clip_rect(), rect) {
+        return false;
+    }
+    for (i, url) in [primary, fallback].iter().enumerate() {
+        if url.is_empty() {
+            continue;
+        }
+        match load(ui, url, rect.size(), true) {
+            (_, Some(tex)) => {
+                let (ta, ra) = (
+                    tex.size.x / tex.size.y.max(1.0),
+                    rect.width() / rect.height().max(1.0),
+                );
+                if i > 0 && (ta / ra > 1.65 || ra / ta > 1.65) {
+                    ui.painter().rect_filled(rect, radius, t.raised);
+                    let fit = if ta > ra {
+                        let h = rect.width() / ta;
+                        Rect::from_center_size(rect.center(), vec2(rect.width(), h))
+                    } else {
+                        let w = rect.height() * ta;
+                        Rect::from_center_size(rect.center(), vec2(w, rect.height()))
+                    };
+                    egui::Image::new(sized_url(
+                        url,
+                        fit.size() * ui.ctx().pixels_per_point(),
+                        false,
+                    ))
+                    .fit_to_exact_size(fit.size())
+                    .corner_radius(CornerRadius::ZERO)
+                    .paint_at(ui, fit);
+                    return true;
+                }
+                let alpha = fade_alpha(ui, url, true);
+                paint_cover_texture_zoom_alpha(ui, rect, tex, radius, 1.0, alpha);
+                return true;
+            }
+            (ImageState::Missing, _) => continue,
+            _ => {
+                fade_alpha(ui, url, false);
+                return false;
+            }
+        }
+    }
+    false
+}
+
 /// Same as [`paint_cover_first`], zooming smoothly around the center when `zoom > 1.0`.
 pub fn paint_cover_first_zoom(
     ui: &Ui,
@@ -2817,7 +2874,7 @@ pub fn game_tile(
             .as_shape(img, r),
         );
     }
-    if !paint_cover_first(ui, img, &[url, fallback_url], r) {
+    if !paint_tile_art(ui, t, img, url, fallback_url, r) {
         placeholder(ui, t, img, title, r);
     }
     let p = ui.painter();
