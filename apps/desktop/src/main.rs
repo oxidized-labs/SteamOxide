@@ -22,6 +22,7 @@ mod overlay;
 mod shell;
 mod sized_images;
 mod taskbar;
+mod texture_cache;
 mod theme_renderer;
 mod tray;
 #[cfg(target_os = "linux")]

@@ -590,9 +590,10 @@ impl Profile {
                 }
                 ui.label(w::text("|", 13.0, t.text_faint));
                 if link(ui, t!("Wishlist")) {
-                    crate::links::open_http(&format!(
-                        "https://store.steampowered.com/wishlist/profiles/{id}/"
-                    ));
+                    ctx.navigate(
+                        "profile",
+                        Some(format!("{id}/{}", Section::Wishlist.slug())),
+                    );
                 }
                 ui.label(w::text("|", 13.0, t.text_faint));
                 if link(ui, t!("All Recently Played")) {

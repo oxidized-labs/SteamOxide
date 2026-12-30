@@ -10,13 +10,16 @@
 
 pub mod a2s;
 pub mod account;
+pub mod chat_admin;
 mod chat_attachments;
 pub mod chat_groups;
 pub mod cloud;
 pub mod collections;
+pub mod community_actions;
 pub mod discovery;
 pub mod download;
 pub mod feed;
+pub mod friends_play;
 pub mod game_inventory;
 pub mod game_servers;
 pub mod game_ugc;
@@ -39,6 +42,7 @@ pub mod shaders;
 pub mod showcases;
 pub mod social;
 pub mod store_recs;
+pub mod store_user;
 pub(crate) mod vpad;
 pub mod wishlist;
 pub mod workshop;
@@ -188,6 +192,14 @@ pub enum Command {
     StopGame {
         app_id: AppId,
     },
+    /// Report games as playing without launching them. Empty stops idling.
+    IdleStart {
+        app_ids: Vec<AppId>,
+        duration: Option<u64>,
+        pause_on_launch: bool,
+    },
+    /// Stop reporting idled games as playing.
+    IdleStop,
     /// For developers: let a game started by hand (a debugger, a test probe)
     /// use this session's Steam features. Answered with
     /// [`Event::GameAttached`]; nothing is reported to Steam as played.
@@ -257,6 +269,20 @@ pub enum Command {
     },
     /// Load Steam Community's "Recently Played With" coplay list.
     LoadRecentPlayers,
+    /// Load the account's billing country code for regional store pricing.
+    LoadBillingCountry,
+    /// Load curators you follow, their recommendations, and owned apps/packages.
+    LoadStoreUser,
+    /// Follow or unfollow a Steam Curator.
+    FollowCurator {
+        clan: u32,
+        follow: bool,
+    },
+    /// Add a store bundle to your cart by bundle id.
+    AddBundleToCart {
+        bundle_id: u32,
+        gift: bool,
+    },
     /// Names of apps outside the library (e.g. what a friend started playing).
     AppNames(Vec<AppId>),
     /// Tell a friend you're typing.
@@ -369,6 +395,21 @@ pub enum Command {
         reaction_type: i32,
         reaction: String,
         add: bool,
+    },
+    UpdateFriendReaction {
+        friend: SteamId,
+        timestamp: u32,
+        ordinal: u32,
+        reaction_type: i32,
+        reaction: String,
+        add: bool,
+    },
+    LoadGroupAdmin {
+        group_id: GroupChatId,
+    },
+    GroupAdmin {
+        group_id: GroupChatId,
+        op: model::chat_admin::AdminOp,
     },
     DeleteGroupMessages {
         group_id: GroupChatId,
@@ -673,6 +714,17 @@ pub enum Command {
         since: u64,
         seen: Vec<u32>,
     },
+    /// Unlock or lock an achievement by API name or display name.
+    SetAchievement {
+        app_id: AppId,
+        name: String,
+        unlocked: bool,
+    },
+    /// Reset a game's stats (and optionally its achievements too).
+    ResetStats {
+        app_id: AppId,
+        achievements_too: bool,
+    },
     /// Redeem a product key (CD key).
     ActivateKey {
         key: String,
@@ -794,6 +846,12 @@ pub enum Command {
         language: String,
     },
     LoadWishlist,
+    LoadUserWishlist {
+        steam_id: SteamId,
+    },
+    LoadFriendsPlay {
+        app_id: AppId,
+    },
     WishlistAdd {
         app_id: AppId,
     },
@@ -921,6 +979,17 @@ impl std::fmt::Debug for Command {
             Command::StopGame { app_id } => {
                 f.debug_struct("StopGame").field("app_id", app_id).finish()
             }
+            Command::IdleStart {
+                app_ids,
+                duration,
+                pause_on_launch,
+            } => f
+                .debug_struct("IdleStart")
+                .field("app_ids", app_ids)
+                .field("duration", duration)
+                .field("pause_on_launch", pause_on_launch)
+                .finish(),
+            Command::IdleStop => f.write_str("IdleStop"),
             Command::AttachGame {
                 app_id,
                 install_dir,
@@ -1172,6 +1241,31 @@ impl std::fmt::Debug for Command {
                 .field("reaction_type", reaction_type)
                 .field("reaction", reaction)
                 .field("add", add)
+                .finish(),
+            Command::UpdateFriendReaction {
+                friend,
+                timestamp,
+                ordinal,
+                reaction_type,
+                reaction,
+                add,
+            } => f
+                .debug_struct("UpdateFriendReaction")
+                .field("friend", friend)
+                .field("timestamp", timestamp)
+                .field("ordinal", ordinal)
+                .field("reaction_type", reaction_type)
+                .field("reaction", reaction)
+                .field("add", add)
+                .finish(),
+            Command::LoadGroupAdmin { group_id } => f
+                .debug_struct("LoadGroupAdmin")
+                .field("group_id", group_id)
+                .finish(),
+            Command::GroupAdmin { group_id, op } => f
+                .debug_struct("GroupAdmin")
+                .field("group_id", group_id)
+                .field("op", op)
                 .finish(),
             Command::DeleteGroupMessages {
                 group_id,
@@ -1550,6 +1644,24 @@ impl std::fmt::Debug for Command {
                 .debug_struct("CheckAchievementUnlocks")
                 .field("app_id", app_id)
                 .finish(),
+            Command::SetAchievement {
+                app_id,
+                name,
+                unlocked,
+            } => f
+                .debug_struct("SetAchievement")
+                .field("app_id", app_id)
+                .field("name", name)
+                .field("unlocked", unlocked)
+                .finish(),
+            Command::ResetStats {
+                app_id,
+                achievements_too,
+            } => f
+                .debug_struct("ResetStats")
+                .field("app_id", app_id)
+                .field("achievements_too", achievements_too)
+                .finish(),
             Command::ActivateKey { .. } => f
                 .debug_struct("ActivateKey")
                 .field("key", &"[REDACTED]")
@@ -1678,6 +1790,14 @@ impl std::fmt::Debug for Command {
                 .field("language", language)
                 .finish(),
             Command::LoadWishlist => f.write_str("LoadWishlist"),
+            Command::LoadUserWishlist { steam_id } => f
+                .debug_struct("LoadUserWishlist")
+                .field("steam_id", steam_id)
+                .finish(),
+            Command::LoadFriendsPlay { app_id } => f
+                .debug_struct("LoadFriendsPlay")
+                .field("app_id", app_id)
+                .finish(),
             Command::WishlistAdd { app_id } => f
                 .debug_struct("WishlistAdd")
                 .field("app_id", app_id)
@@ -1727,7 +1847,28 @@ impl std::fmt::Debug for Command {
                 .finish_non_exhaustive(),
             Command::Hub(req) => f.debug_tuple("Hub").field(req).finish(),
             Command::LogOut => f.write_str("LogOut"),
+            Command::LoadBillingCountry => f.write_str("LoadBillingCountry"),
+            Command::LoadStoreUser => f.write_str("LoadStoreUser"),
+            Command::FollowCurator { .. } => f.write_str("FollowCurator"),
+            Command::AddBundleToCart { .. } => f.write_str("AddBundleToCart"),
         }
+    }
+}
+
+/// Games reported as played without launching them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct IdleStatus {
+    pub games: Vec<(AppId, u64)>,
+    pub elapsed: u64,
+    pub duration: Option<u64>,
+    pub paused_for: Option<AppId>,
+    pub pause_on_launch: bool,
+    pub timed_out: bool,
+}
+
+impl IdleStatus {
+    pub fn active(&self) -> bool {
+        !self.games.is_empty()
     }
 }
 
@@ -1778,6 +1919,17 @@ pub enum Event {
     Apps(Vec<OwnedApp>),
     /// Full friends list (replaces any earlier one).
     Friends(Vec<(SteamId, Relationship)>),
+    /// Your Steam groups and relationship with each.
+    Clans(Vec<(SteamId, community_actions::ClanRelationship)>),
+    /// Account billing country code (lowercase ISO 3166-1 alpha-2).
+    BillingCountry(Option<String>),
+    /// Followed curators, curator recommendations, and owned apps/packages.
+    StoreUser(Result<store_user::StoreUser, String>),
+    CuratorFollowed {
+        clan: u32,
+        follow: bool,
+        result: Result<(), String>,
+    },
     /// Personas whose details changed (friends and yourself).
     Personas(Vec<Persona>),
     /// Names of games outside your library (e.g. what friends are playing).
@@ -1843,6 +1995,8 @@ pub enum Event {
     GameStopped {
         app_id: AppId,
     },
+    /// Full idle farming status (games being reported as played without launching).
+    Idle(IdleStatus),
     /// A game was stopped because its Steam DRM refused SteamOxide's
     /// steamclient; Play it again (it now starts on Valve's engine).
     RelaunchForSteamDrm {
@@ -1869,6 +2023,17 @@ pub enum Event {
         friend: SteamId,
         messages: Vec<ChatMessage>,
     },
+    FriendMessageReaction {
+        friend: SteamId,
+        timestamp: u32,
+        ordinal: u32,
+        reaction_type: i32,
+        reaction: String,
+        reactor: SteamId,
+        is_add: bool,
+    },
+    GroupAdmin(model::chat_admin::AdminEvent),
+    Emoticons(model::Emoticons),
     ChatGroups(Vec<ChatGroup>),
     ChatGroupUpdated(ChatGroup),
     GroupHeaderUpdated(ChatGroup),
@@ -2254,6 +2419,16 @@ pub enum Event {
     },
     /// (app id, date added)
     Wishlist(Vec<(AppId, u64)>),
+    /// Another user's wishlist (app id, date added) or an error such as `"private"`.
+    UserWishlist {
+        steam_id: SteamId,
+        result: Result<Vec<(AppId, u64)>, String>,
+    },
+    /// Friends' gameplay relationship lists for a game.
+    FriendsPlay {
+        app_id: AppId,
+        result: Result<model::FriendsPlay, String>,
+    },
     /// Full list of private apps on the account.
     PrivateApps(Vec<AppId>),
     /// A single app's private status was toggled on Steam.

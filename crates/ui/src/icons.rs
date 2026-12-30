@@ -128,6 +128,11 @@ pub fn by_name(name: &str) -> &'static str {
         "controller" => CONTROLLER,
         "lightning" => LIGHTNING,
         "gear" => GEAR,
+        "palette" => PALETTE,
+        "store" => STORE,
+        "download" => DOWNLOAD,
+        "books" => BOOKS,
+        "search" => SEARCH,
         _ => PUZZLE,
     }
 }

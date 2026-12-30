@@ -18,14 +18,20 @@ use store::{Details, Item, Section, StoreClient, html::Block};
 use ui::widgets::EditMenu;
 use ui::{Theme, icons, widgets as w};
 
+#[path = "store_curators.rs"]
+mod curators;
 #[path = "store_discovery.rs"]
 mod discovery;
 #[path = "store_micro.rs"]
 mod micro;
 #[path = "store_more.rs"]
 mod more;
+#[path = "store_offers.rs"]
+mod offers;
 #[path = "store_points.rs"]
 mod points;
+#[path = "store_search.rs"]
+mod products;
 #[path = "store_suggest.rs"]
 mod suggest;
 
@@ -48,6 +54,11 @@ enum View {
     Home,
     Section(String),
     Search(String),
+    /// Dedicated Store search page ("All Products") keyed by its URL query string.
+    Products(String),
+    Curators,
+    Curator(u32),
+    Offer(store::offers::OfferKind, u32),
     /// Everything by a developer or publisher: ("developer" | "publisher", name).
     Creator(String, String),
     App(AppId),
@@ -104,6 +115,9 @@ pub struct Store {
     micro: micro::Micro,
     /// Points Shop catalog state.
     points: points::Points,
+    curators: curators::Curators,
+    offers: offers::Offers,
+    products: products::Products,
     /// Discovery Queue walkthrough state.
     discovery: Option<Result<Vec<AppId>, String>>,
     discovery_wait: bool,
@@ -193,6 +207,9 @@ impl Store {
             suggest: Default::default(),
             micro: Default::default(),
             points: Default::default(),
+            curators: Default::default(),
+            offers: Default::default(),
+            products: Default::default(),
             discovery: None,
             discovery_wait: false,
             discovery_late: false,
@@ -388,9 +405,16 @@ impl Store {
         matches!(state, Some(Some(true)))
     }
 
-    /// Follow the wallet's country (prices) and the interface language.
+    /// Follow the account's billing country (handles USD-billed LATAM/MENA
+    /// regions), falling back to wallet currency country and then IP country.
     /// `false` while signed in but Steam hasn't said the country yet.
     fn sync_locale(&mut self, ctx: &Ctx) -> bool {
+        if let Some(cc) = &ctx.state.billing_country {
+            let cc = cc.trim().to_ascii_lowercase();
+            if !cc.is_empty() {
+                return self.sync_locale_to(cc);
+            }
+        }
         let wallet = ctx.state.wallet.map(|w| w.1);
         let Some(country) = model::store_country(wallet, &ctx.state.country) else {
             if ctx.state.steam_id != 0 {
@@ -414,6 +438,10 @@ impl Store {
             self.query = None;
             self.tv_search = None;
             self.tags = None;
+            self.recs = None;
+            self.curators.clear();
+            self.offers.clear();
+            self.products.clear();
             self.ratings.lock().unwrap().clear();
         }
         true
@@ -479,14 +507,6 @@ impl Store {
         self.view = view;
     }
 
-    pub(super) fn start_search(&mut self, q: String) {
-        let api = self.api.clone();
-        let qq = q.clone();
-        let slot = self.fetch(async move { api.search(&qq).await.map(Arc::from) });
-        self.search = Some((q.clone(), slot));
-        self.open(View::Search(q));
-    }
-
     /// This view's address on Steam's store (for "Copy page URL").
     fn page_url(&self, me: model::SteamId) -> String {
         const STORE: &str = "https://store.steampowered.com";
@@ -502,6 +522,21 @@ impl Store {
             },
             View::Search(q) => {
                 crate::links::with_query(&format!("{STORE}/search/"), &[("term", q)])
+            }
+            View::Products(q) => {
+                if q.is_empty() {
+                    format!("{STORE}/search/")
+                } else {
+                    format!("{STORE}/search/?{q}")
+                }
+            }
+            View::Curators => format!("{STORE}/curators/"),
+            View::Curator(id) => format!("{STORE}/curator/{id}/"),
+            View::Offer(store::offers::OfferKind::Bundle, id) => {
+                format!("{STORE}/bundle/{id}/")
+            }
+            View::Offer(store::offers::OfferKind::Package, id) => {
+                format!("{STORE}/sub/{id}/")
             }
             View::Creator(kind, name) => crate::links::with_query(
                 &format!("{STORE}/search/"),
@@ -712,8 +747,15 @@ impl Extension for Store {
     }
 
     fn on_event(&mut self, event: &client::Event, ctx: &mut Ctx) {
+        self.curators_event(event, ctx);
         if let Some(r) = &mut self.reviews {
             r.on_event(event, ctx);
+        }
+        if let client::Event::BillingCountry(Some(cc)) = event {
+            let cc = cc.trim().to_ascii_lowercase();
+            if !cc.is_empty() {
+                self.sync_locale_to(cc);
+            }
         }
         if let client::Event::Wishlist(_) = event {
             self.wish.pending = None;
@@ -725,6 +767,7 @@ impl Extension for Store {
             self.discovery = Some(r.clone());
         }
         if let client::Event::LoggedIn { .. } = event {
+            ctx.send(client::Command::LoadBillingCountry);
             // A new account: its own picks and discovery queue.
             self.recs_asked = false;
             self.recs = None;
@@ -756,7 +799,26 @@ impl Extension for Store {
                 self.open(View::Section(a.trim_start_matches("section:").to_string()))
             }
             Some(a) if a.starts_with("search:") => {
-                self.start_search(a.trim_start_matches("search:").to_string())
+                self.start_products_term(a.trim_start_matches("search:").to_string())
+            }
+            Some(a) if a.starts_with("products:") => {
+                self.open_products(a.trim_start_matches("products:").to_string())
+            }
+            Some("curators") => self.open(View::Curators),
+            Some(a) if a.starts_with("curator:") => {
+                if let Ok(id) = a.trim_start_matches("curator:").parse::<u32>() {
+                    self.open(View::Curator(id));
+                }
+            }
+            Some(a) if a.starts_with("bundle:") => {
+                if let Ok(id) = a.trim_start_matches("bundle:").parse::<u32>() {
+                    self.open(View::Offer(store::offers::OfferKind::Bundle, id));
+                }
+            }
+            Some(a) if a.starts_with("sub:") => {
+                if let Ok(id) = a.trim_start_matches("sub:").parse::<u32>() {
+                    self.open(View::Offer(store::offers::OfferKind::Package, id));
+                }
             }
             Some(a) if a.starts_with("developer:") || a.starts_with("publisher:") => {
                 let (kind, name) = a.split_once(':').unwrap_or_default();
@@ -892,6 +954,10 @@ impl Extension for Store {
                                 View::Search(q) => {
                                     self.search_results(ui, &t, &t!("Results for “{q}”", q = q))
                                 }
+                                View::Products(q) => self.products_page(ui, &t, ctx, &q),
+                                View::Curators => self.curators_page(ui, &t, ctx),
+                                View::Curator(id) => self.curator_page(ui, &t, ctx, id),
+                                View::Offer(kind, id) => self.offer_page(ui, &t, ctx, kind, id),
                                 View::Creator(kind, name) => {
                                     let title = if kind == "publisher" {
                                         t!("Published by {name}", name = name)
@@ -1000,6 +1066,10 @@ fn view_key(v: &View) -> String {
         View::Home => "home".into(),
         View::Section(s) => format!("s:{s}"),
         View::Search(q) => format!("q:{q}"),
+        View::Products(q) => format!("products:{q}"),
+        View::Curators => "curators".into(),
+        View::Curator(id) => format!("curator:{id}"),
+        View::Offer(kind, id) => format!("offer:{kind:?}:{id}"),
         View::Creator(k, n) => format!("c:{k}:{n}"),
         View::App(id) => format!("a:{id}"),
         View::Browse => "browse".into(),
@@ -1125,7 +1195,13 @@ impl Store {
         }
         let in_browse = matches!(
             self.view,
-            View::Browse | View::Section(_) | View::Discovery(_) | View::Points
+            View::Browse
+                | View::Section(_)
+                | View::Discovery(_)
+                | View::Points
+                | View::Curators
+                | View::Curator(_)
+                | View::Products(_)
         );
         let browse_label = format!("{}  {}", t!("Browse|store"), icons::CARET_DOWN);
         let browse_btn = w::nav_tab_icon(
@@ -1169,6 +1245,14 @@ impl Store {
                 }
                 if w::menu_item(ui, t, icons::GIFT, t!("Points Shop")).clicked() {
                     self.open(View::Points);
+                    ui.close();
+                }
+                if w::menu_item(ui, t, icons::USERS, t!("Steam Curators")).clicked() {
+                    self.open(View::Curators);
+                    ui.close();
+                }
+                if w::menu_item(ui, t, icons::SEARCH, t!("All Products")).clicked() {
+                    self.open_products(String::new());
                     ui.close();
                 }
             });
@@ -1938,7 +2022,7 @@ impl Store {
                 }
             });
             ui.add_space(6.0);
-            ui.label(w::text_bold(&d.name, 34.0, Color32::WHITE));
+            ui.add(egui::Label::new(w::text_bold(&d.name, 34.0, Color32::WHITE)).selectable(true));
             ui.add_space(14.0);
 
             let total = ui.available_width();
@@ -1988,7 +2072,9 @@ impl Store {
                     w::image_or_skeleton(ui, t, r, &d.header, t.corner_small());
                     ui.add_space(8.0);
                     ui.add(
-                        egui::Label::new(w::text(&d.short_description, 14.0, t.text_dim)).wrap(),
+                        egui::Label::new(w::text(&d.short_description, 14.0, t.text_dim))
+                            .wrap()
+                            .selectable(true),
                     );
                     ui.add_space(10.0);
                     let info = self.browse_info(id);
@@ -2130,6 +2216,8 @@ impl Store {
                 });
                 ui.vertical(|ui| {
                     ui.set_width(right_w);
+                    self.app_offers(ui, t, id);
+                    self.app_curators(ui, t, ctx, id);
                     self.relevance(ui, t, ctx, id, &d);
                     ui.add_space(12.0);
                     if !d.categories.is_empty() {
@@ -2156,7 +2244,8 @@ impl Store {
                                 12.5,
                                 t.text_dim,
                             ))
-                            .wrap(),
+                            .wrap()
+                            .selectable(true),
                         );
                         if let Some(site) = &d.website {
                             ui.add_space(8.0);
@@ -3139,6 +3228,11 @@ fn view_arg(view: &View) -> Option<String> {
         View::Home => None,
         View::Section(id) => Some(format!("section:{id}")),
         View::Search(q) => Some(format!("search:{q}")),
+        View::Products(q) => Some(format!("products:{q}")),
+        View::Curators => Some("curators".into()),
+        View::Curator(id) => Some(format!("curator:{id}")),
+        View::Offer(store::offers::OfferKind::Bundle, id) => Some(format!("bundle:{id}")),
+        View::Offer(store::offers::OfferKind::Package, id) => Some(format!("sub:{id}")),
         View::Creator(kind, name) => Some(format!("{kind}:{name}")),
         View::App(id) => Some(format!("app:{id}")),
         View::Browse => Some("browse".into()),
@@ -3383,6 +3477,7 @@ impl Store {
             return false;
         };
         // The registry's idle cleanup also runs while Big Picture draws this player.
+        self.drawn_frame = self.frames;
         self.drawn_frame = self.frames;
         if self
             .trailer

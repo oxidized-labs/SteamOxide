@@ -86,6 +86,7 @@ pub struct GroupUiState {
     pub loaded_groups: HashSet<GroupChatId>,
     pub loaded_channels: HashMap<(GroupChatId, ChatRoomId), std::time::Instant>,
     pub modal: Option<GroupModal>,
+    pub settings: super::group_settings::GroupSettingsUi,
     last_search: HashMap<GroupChatId, String>,
 }
 
@@ -99,6 +100,7 @@ impl Default for GroupUiState {
             loaded_groups: HashSet::new(),
             loaded_channels: HashMap::new(),
             modal: None,
+            settings: super::group_settings::GroupSettingsUi::default(),
             last_search: HashMap::new(),
         }
     }
@@ -120,14 +122,7 @@ impl GroupUiState {
     }
 
     pub fn open_settings(&mut self, g: &ChatGroup) {
-        self.modal = Some(GroupModal::GroupSettings {
-            group_id: g.id,
-            name: g.name.clone(),
-            tagline: g.tagline.clone(),
-            unread_muted: g.unread_muted,
-            links_requested: false,
-            bans_requested: false,
-        });
+        self.settings.reset_for(g);
     }
 }
 
@@ -923,10 +918,29 @@ fn message_feed(
                                 .hint_text(w::text(hint, 14.0, t.text_faint))
                                 .font(w::font(14.5))
                                 .frame(egui::Frame::NONE)
-                                .desired_width((ui.available_width() - 80.0).max(0.0)),
+                                .desired_width((ui.available_width() - 124.0).max(0.0)),
                         )
                         .with_edit_menu();
                     let send = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                    let emote_btn = w::icon_button(ui, t, icons::CHAT, t!("Emoticons"), false, 0);
+                    egui::Popup::from_toggle_button_response(&emote_btn)
+                        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                        .show(|ui| {
+                            if let Some((text, send_now)) =
+                                super::chat_render::emoticon_picker(ui, t, &state.emoticons)
+                            {
+                                if send_now {
+                                    client.send(Command::SendGroupMessage {
+                                        group_id: g.id,
+                                        chat_id,
+                                        text,
+                                    });
+                                } else {
+                                    ui_state.input.push_str(&text);
+                                }
+                                ui.close();
+                            }
+                        });
                     chat_attachment_menu(
                         ui,
                         t,
@@ -940,24 +954,49 @@ fn message_feed(
                     let clicked =
                         w::icon_button(ui, t, icons::SEND, t!("Send"), false, 0).clicked();
                     if (send || clicked) && !ui_state.input.trim().is_empty() {
-                        let member_names: Vec<(u32, String)> = g
-                            .members
-                            .iter()
-                            .filter_map(|m| {
-                                let p = state.persona(m.steam_id);
-                                (!p.name.is_empty()).then_some((m.account_id, p.name))
-                            })
-                            .collect();
-                        let refs: Vec<(u32, &str)> = member_names
-                            .iter()
-                            .map(|(id, n)| (*id, n.as_str()))
-                            .collect();
-                        let encoded = model::chat::encode_mentions(ui_state.input.trim(), &refs);
-                        client.send(Command::SendGroupMessage {
-                            group_id: g.id,
-                            chat_id,
-                            text: encoded,
-                        });
+                        let raw = ui_state.input.trim();
+                        let seed = ui.ctx().input(|i| i.time.to_bits());
+                        match model::chat::expand_slash(raw, seed) {
+                            Some(model::chat::SlashResult::TradeOffer) => {
+                                client.send(Command::SendChatAttachment {
+                                    recipient: ChatRecipient::Group {
+                                        group_id: g.id,
+                                        chat_id,
+                                    },
+                                    attachment: client::ChatAttachment::TradeOfferUrl,
+                                });
+                            }
+                            Some(model::chat::SlashResult::OpenStore(q)) => {
+                                actions.push(Action::Navigate {
+                                    page: "store".into(),
+                                    arg: Some(format!("search:{q}")),
+                                });
+                            }
+                            slash_opt => {
+                                let text_to_send = match slash_opt {
+                                    Some(model::chat::SlashResult::Send(s)) => s,
+                                    _ => raw.to_string(),
+                                };
+                                let member_names: Vec<(u32, String)> = g
+                                    .members
+                                    .iter()
+                                    .filter_map(|m| {
+                                        let p = state.persona(m.steam_id);
+                                        (!p.name.is_empty()).then_some((m.account_id, p.name))
+                                    })
+                                    .collect();
+                                let refs: Vec<(u32, &str)> = member_names
+                                    .iter()
+                                    .map(|(id, n)| (*id, n.as_str()))
+                                    .collect();
+                                let encoded = model::chat::encode_mentions(&text_to_send, &refs);
+                                client.send(Command::SendGroupMessage {
+                                    group_id: g.id,
+                                    chat_id,
+                                    text: encoded,
+                                });
+                            }
+                        }
                         ui_state.input.clear();
                         edit.request_focus();
                     }
@@ -1036,11 +1075,11 @@ fn group_message_body(
     chat_id: ChatRoomId,
     perms: &model::ChatRoleActions,
     m: &GroupMessage,
-    _ui_state: &mut GroupUiState,
+    ui_state: &mut GroupUiState,
     actions: &mut Vec<Action>,
 ) {
     let can_delete = m.from == state.steam_id || perms.can_kick;
-    let populate_menu = |ui: &mut Ui| {
+    let mut populate_menu = |ui: &mut Ui| {
         ui.horizontal(|ui| {
             for emoji in QUICK_REACTIONS {
                 if ui.small_button(*emoji).clicked() {
@@ -1061,6 +1100,16 @@ fn group_message_body(
                 }
             }
         });
+        if !m.text.trim().is_empty()
+            && ui
+                .button(format!("{}  {}", icons::NOTE, t!("Quote")))
+                .clicked()
+        {
+            let author = state.persona(m.from).display_name();
+            let q = model::chat::quote(&author, &m.text);
+            ui_state.input.insert_str(0, &q);
+            ui.close();
+        }
         super::chat_render::context_menu_items(ui, t, &m.text, &m.media);
         if can_delete
             && m.ordinal > 0
@@ -1119,31 +1168,27 @@ fn group_message_body(
             }
             if !m.reactions.is_empty() {
                 ui.add_space(2.0);
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
-                    for rx in &m.reactions {
-                        let label = format!("{} {}", rx.reaction, rx.count);
-                        if w::chip(ui, t, &label, rx.reacted).clicked() {
-                            client.send(Command::UpdateGroupReaction {
-                                group_id: g.id,
-                                chat_id,
-                                timestamp: m.time as u32,
-                                ordinal: m.ordinal,
-                                reaction_type: rx.reaction_type,
-                                reaction: rx.reaction.clone(),
-                                add: !rx.reacted,
-                            });
-                        }
-                    }
-                });
+                if let Some((reaction_type, reaction, add)) =
+                    super::chat_render::render_reactions(ui, t, &m.reactions)
+                {
+                    client.send(Command::UpdateGroupReaction {
+                        group_id: g.id,
+                        chat_id,
+                        timestamp: m.time as u32,
+                        ordinal: m.ordinal,
+                        reaction_type,
+                        reaction,
+                        add,
+                    });
+                }
             }
         })
         .response;
 
     if let Some(tr) = text_resp {
-        tr.context_menu(populate_menu);
+        tr.context_menu(&mut populate_menu);
     }
-    resp.context_menu(populate_menu);
+    resp.context_menu(&mut populate_menu);
 }
 
 /// Inline group chat invite card shared by 1:1 chat and group chat messages.
@@ -1303,7 +1348,7 @@ fn member_list(
                     .cloned()
                     .unwrap_or_default();
                 for p in results {
-                    member_row(ui, t, state, g, None, &p, perms, ui_state, actions);
+                    member_row(ui, t, state, client, g, None, &p, perms, ui_state, actions);
                 }
                 return;
             }
@@ -1358,7 +1403,7 @@ fn member_list(
                 }
                 w::caption(ui, t, &format!("{title} · {}", list.len()));
                 for (m, p) in list {
-                    member_row(ui, t, state, g, Some(m), &p, perms, ui_state, actions);
+                    member_row(ui, t, state, client, g, Some(m), &p, perms, ui_state, actions);
                 }
                 ui.add_space(6.0);
             }
@@ -1377,6 +1422,7 @@ fn member_row(
     ui: &mut Ui,
     t: &Theme,
     state: &State,
+    client: &impl Sender,
     g: &ChatGroup,
     m: Option<&ChatGroupMember>,
     p: &Persona,
@@ -1446,6 +1492,7 @@ fn member_row(
             });
             ui.close();
         }
+        super::group_settings::member_roles_menu(ui, state, client, g.id, sid);
         if can_mod && perms.can_kick {
             w::menu_separator(ui, t);
             if w::menu_item_tinted(ui, t, icons::X, t!("Kick from group…"), Some(t.danger))
@@ -1536,6 +1583,15 @@ pub fn modals(
     client: &impl Sender,
     ui_state: &mut GroupUiState,
 ) {
+    if let Some(gid) = ui_state.settings.open_group {
+        let already_loaded = state.group_admin.contains_key(&gid);
+        let in_flight = ui_state.settings.loading_group == Some(gid);
+        if !already_loaded && !in_flight {
+            ui_state.settings.loading_group = Some(gid);
+            client.send(Command::LoadGroupAdmin { group_id: gid });
+        }
+    }
+    super::group_settings::show(ctx, t, state, client, &mut ui_state.settings);
     let Some(mut modal) = ui_state.modal.clone() else {
         return;
     };

@@ -26,6 +26,8 @@ pub struct State {
     pub account: String,
     pub persona_name: String,
     pub country: String,
+    /// Billing country code from Steam's market billing info (lowercase).
+    pub billing_country: Option<String>,
     pub level: Option<u32>,
     /// Wallet balance (cents) and currency code.
     pub wallet: Option<(i64, i32)>,
@@ -121,11 +123,14 @@ pub struct State {
     pub downloads: HashMap<AppId, model::DownloadStatus>,
     pub download_queue: Vec<AppId>,
     pub wishlist: Option<Vec<(AppId, u64)>>,
+    pub user_wishlists: HashMap<SteamId, Result<Vec<(AppId, u64)>, String>>,
+    pub friends_play: HashMap<AppId, Result<model::FriendsPlay, String>>,
     pub cart: Option<Vec<model::CartLine>>,
     pub license_count: usize,
     /// `None` until PICS has answered.
     pub apps: Option<BTreeMap<AppId, OwnedApp>>,
     pub friends: HashMap<SteamId, Relationship>,
+    pub clans: HashMap<SteamId, crate::community_actions::ClanRelationship>,
     pub personas: HashMap<SteamId, Persona>,
     /// Conversations by friend, oldest message first.
     pub chats: crate::read_cache::ReadCache<SteamId, Vec<ChatMessage>, 128>,
@@ -148,8 +153,14 @@ pub struct State {
     pub group_bans: HashMap<GroupChatId, Result<Vec<GroupBanInfo>, String>>,
     /// Member search results for large/virtualized groups.
     pub group_member_search: HashMap<GroupChatId, Vec<Persona>>,
+    /// Administration state (roles, member roles, invites, bans, prefs) per group.
+    pub group_admin: HashMap<GroupChatId, Result<model::chat_admin::GroupAdmin, String>>,
+    /// Owned emoticons, stickers, and chat effects.
+    pub emoticons: model::Emoticons,
     pub launching: Option<AppId>,
     pub playing: Option<AppId>,
+    /// Games being reported as played without launching them.
+    pub idle: crate::IdleStatus,
     /// The running game's lobby, if it's in one ("Invite to lobby").
     pub game_lobby: Option<u64>,
     /// The running game's join string, rich presence `connect` ("Invite to game").
@@ -552,6 +563,13 @@ impl State {
                 crate::launch::clear_mode_cache();
             }
             Event::Friends(list) => self.friends = list.iter().copied().collect(),
+            Event::Clans(list) => self.clans = list.iter().copied().collect(),
+            Event::BillingCountry(cc) => {
+                if cc.is_some() {
+                    self.billing_country = cc.clone();
+                }
+            }
+            Event::StoreUser(_) | Event::CuratorFollowed { .. } => {}
             Event::Personas(list) => {
                 for p in list {
                     let mut p = p.clone();
@@ -812,6 +830,55 @@ impl State {
                     }
                 }
             }
+            Event::FriendMessageReaction {
+                friend,
+                timestamp,
+                ordinal,
+                reaction_type,
+                reaction,
+                reactor,
+                is_add,
+            } => {
+                if let Some(list) = self.chats.get_mut(friend) {
+                    if let Some(msg) = list
+                        .iter_mut()
+                        .find(|m| m.time as u32 == *timestamp && m.ordinal == *ordinal)
+                    {
+                        let mine = *reactor == self.steam_id;
+                        if let Some(r) = msg
+                            .reactions
+                            .iter_mut()
+                            .find(|r| r.reaction_type == *reaction_type && r.reaction == *reaction)
+                        {
+                            if *is_add {
+                                if !mine || !r.reacted {
+                                    r.count = r.count.saturating_add(1);
+                                }
+                                if mine {
+                                    r.reacted = true;
+                                }
+                            } else {
+                                if !mine || r.reacted {
+                                    r.count = r.count.saturating_sub(1);
+                                }
+                                if mine {
+                                    r.reacted = false;
+                                }
+                            }
+                            msg.reactions.retain(|r| r.count > 0);
+                        } else if *is_add {
+                            msg.reactions.push(model::MessageReaction {
+                                reaction_type: *reaction_type,
+                                reaction: reaction.clone(),
+                                count: 1,
+                                reacted: mine,
+                            });
+                        }
+                    }
+                }
+            }
+            Event::GroupAdmin(e) => crate::chat_admin::apply(self, e),
+            Event::Emoticons(e) => self.emoticons = e.clone(),
             Event::GroupAck {
                 group_id,
                 chat_id,
@@ -942,6 +1009,9 @@ impl State {
                     }
                 }
             }
+            Event::Idle(status) => {
+                self.idle = status.clone();
+            }
             Event::AntiCheatWarning { app_id, .. } => {
                 if self.launching == Some(*app_id) {
                     self.launching = None;
@@ -1052,6 +1122,12 @@ impl State {
                 }
             }
             Event::Wishlist(w) => self.wishlist = Some(w.clone()),
+            Event::UserWishlist { steam_id, result } => {
+                self.user_wishlists.insert(*steam_id, result.clone());
+            }
+            Event::FriendsPlay { app_id, result } => {
+                self.friends_play.insert(*app_id, result.clone());
+            }
             Event::PrivateApps(list) => self.private_apps = list.iter().copied().collect(),
             Event::AppPrivacyChanged { app_id, private } => {
                 if *private {

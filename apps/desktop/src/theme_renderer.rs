@@ -987,9 +987,10 @@ fn render_shell_node(rctx: &mut ShellRenderCtx<'_, '_, '_>, ui: &mut Ui, node: &
             highlight_unread_bg,
             style,
         } => {
-            let Some(data) = &rctx.app.state.notifications else {
+            let Some(raw) = &rctx.app.state.notifications else {
                 return;
             };
+            let data = crate::shell::visible_notifications(rctx.app, raw);
             let waiting = data.pending_gifts + data.pending_friends + data.confirmations;
             let badge = (data.unread + waiting) as usize;
             let sz = (*size).max(20.0);
@@ -1048,7 +1049,7 @@ fn render_shell_node(rctx: &mut ShellRenderCtx<'_, '_, '_>, ui: &mut Ui, node: &
             let r = resp
                 .on_hover_text(t!("Notifications"))
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
-            crate::shell::notifications_popup(rctx.app, &r, &t, data, rctx.actions);
+            crate::shell::notifications_popup(rctx.app, &r, &t, &data, rctx.actions);
         }
 
         Node::FriendsButton { icon, size, style } => {

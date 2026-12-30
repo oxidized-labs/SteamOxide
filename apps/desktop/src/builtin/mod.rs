@@ -8,11 +8,13 @@ pub mod chat_render;
 pub mod community;
 pub mod community_home;
 pub(crate) mod downloads;
+pub mod emoticons;
 pub mod group_chat;
+pub mod group_settings;
 pub mod hub;
 pub mod inventory;
 pub mod library;
-mod plugins;
+pub(crate) mod plugins;
 pub(crate) mod profile;
 mod reviews;
 mod screenshots;
@@ -52,12 +54,13 @@ pub fn registry(
     r.register(screenshots::Screenshots::new(rt.clone(), ctx.clone()));
     r.register(servers::Servers::default());
     r.register(support::Support::default());
-    r.register(plugins::Plugins::new());
+    r.register(plugins::Plugins::new(rt.clone(), ctx.clone()));
     r.register(settings::Settings::new(flags, themes));
     r
 }
 
 /// One row of the library: owned and/or installed.
+#[derive(Clone, Copy)]
 pub struct Entry<'a> {
     pub app_id: model::AppId,
     pub name: &'a str,

@@ -2624,6 +2624,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn workshop_steam_order_reads_sections_without_duplicates() {
+        let acf = r#"
+"AppWorkshop"
+{
+    "WorkshopItemDetails"
+    {
+        "200" { "timeupdated" "1" }
+        "100" { "timeupdated" "2" }
+    }
+    "WorkshopItemsInstalled"
+    {
+        "100" { "size" "10" }
+        "300" { "size" "20" }
+        "not_a_number" { "size" "1" }
+    }
+}
+"#;
+        assert_eq!(parse_workshop_steam_order(acf), vec![200, 100, 300]);
+    }
+
+    #[test]
     fn parses_a_manifest() {
         let payload = proto::ContentManifestPayload {
             mappings: vec![
@@ -3317,6 +3338,38 @@ pub fn delete_workshop_files(item: &WorkshopItem) -> Result<(), String> {
         Err(e) => return Err(e.to_string()),
     }
     Ok(())
+}
+
+/// Workshop item IDs in the order they appear in Steam's `appworkshop_<app>.acf`.
+pub fn workshop_steam_order(game: &InstalledGame) -> Vec<u64> {
+    let acf = game
+        .library
+        .join("steamapps")
+        .join("workshop")
+        .join(format!("appworkshop_{}.acf", game.app_id));
+    let Ok(text) = fs::read_to_string(acf) else {
+        return Vec::new();
+    };
+    parse_workshop_steam_order(&text)
+}
+
+fn parse_workshop_steam_order(text: &str) -> Vec<u64> {
+    let Ok(doc) = vdf::parse(text) else {
+        return Vec::new();
+    };
+    let mut ids = Vec::new();
+    for section in ["WorkshopItemDetails", "WorkshopItemsInstalled"] {
+        if let Some(obj) = doc.path(&["AppWorkshop", section]) {
+            for (k, _) in obj.iter() {
+                if let Ok(id) = k.parse::<u64>()
+                    && !ids.contains(&id)
+                {
+                    ids.push(id);
+                }
+            }
+        }
+    }
+    ids
 }
 
 /// Build id and branch Steam has installed (from the app manifest).

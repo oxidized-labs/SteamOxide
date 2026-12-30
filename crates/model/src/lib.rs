@@ -4,6 +4,8 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+pub mod chat_admin;
+
 pub type AppId = u32;
 pub type SteamId = u64;
 pub type GroupChatId = u64;
@@ -295,6 +297,8 @@ pub struct WorkshopTagCategory {
 pub struct CartLine {
     pub line_item_id: u64,
     pub package_id: u32,
+    #[serde(default)]
+    pub bundle_id: u32,
     /// Formatted price as Steam shows it.
     pub price: String,
     /// Friend's account id when bought as a gift.
@@ -1892,8 +1896,85 @@ pub struct Inventory {
     pub error: Option<String>,
 }
 
+/// Where a trade offer stands, as Steam reports it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum TradeState {
+    #[default]
+    Active,
+    Accepted,
+    Countered,
+    Expired,
+    Cancelled,
+    Declined,
+    InvalidItems,
+    NeedsConfirmation,
+    InEscrow,
+    Other,
+}
+
+impl TradeState {
+    pub fn from_steam(n: u64) -> TradeState {
+        match n {
+            2 => TradeState::Active,
+            3 => TradeState::Accepted,
+            4 => TradeState::Countered,
+            5 => TradeState::Expired,
+            6 | 10 => TradeState::Cancelled,
+            7 => TradeState::Declined,
+            8 => TradeState::InvalidItems,
+            9 => TradeState::NeedsConfirmation,
+            11 => TradeState::InEscrow,
+            _ => TradeState::Other,
+        }
+    }
+
+    pub fn open(self) -> bool {
+        matches!(self, TradeState::Active | TradeState::NeedsConfirmation)
+    }
+}
+
+/// One item in a trade offer.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TradeItem {
+    pub app_id: AppId,
+    pub item: InventoryItem,
+    pub missing: bool,
+}
+
+/// A trade offer sent or received.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TradeOffer {
+    pub id: u64,
+    pub partner: SteamId,
+    pub message: String,
+    /// Unix seconds.
+    pub created: u64,
+    pub updated: u64,
+    pub expires: u64,
+    pub escrow_end: u64,
+    pub state: TradeState,
+    pub ours: bool,
+    pub give: Vec<TradeItem>,
+    pub get: Vec<TradeItem>,
+}
+
+/// Active and recently changed trade offers.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TradeOffers {
+    pub received: Vec<TradeOffer>,
+    pub sent: Vec<TradeOffer>,
+}
+
+/// An answer to a trade offer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TradeAction {
+    Accept,
+    Decline,
+    Cancel,
+}
+
 /// An item in a trade offer.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct TradeAsset {
     pub app_id: AppId,
     pub context_id: u64,
@@ -1944,6 +2025,25 @@ pub struct Achievement {
     pub unlock_time: u64,
     /// Share of players who have it, 0..100.
     pub global_percent: f32,
+}
+
+/// Playtime summary for a friend on a game.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct FriendPlay {
+    pub steam_id: SteamId,
+    /// Minutes played in the past two weeks.
+    pub recent_minutes: u64,
+    pub total_minutes: u64,
+}
+
+/// Friends grouped by their relationship to a game.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct FriendsPlay {
+    pub in_game: Vec<FriendPlay>,
+    pub recent: Vec<FriendPlay>,
+    pub before: Vec<FriendPlay>,
+    pub own: Vec<FriendPlay>,
+    pub wishlist: Vec<FriendPlay>,
 }
 
 /// A game on someone's profile, with their playtime.
@@ -2279,6 +2379,29 @@ pub struct ChatMessage {
     /// Embedded media/link previews parsed from BBCode and URLs.
     #[serde(default)]
     pub media: Vec<ChatMedia>,
+    /// Server message ordinal (pairs with timestamp to identify a message).
+    #[serde(default)]
+    pub ordinal: u32,
+    /// Emoticon and sticker reactions on this message.
+    #[serde(default)]
+    pub reactions: Vec<MessageReaction>,
+}
+
+/// An emoticon, sticker, or chat effect owned on Steam.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnedEmote {
+    pub name: String,
+    pub app_id: AppId,
+    pub last_used: u32,
+    pub use_count: u32,
+}
+
+/// Emoticons, stickers, and effects owned by the signed-in account.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Emoticons {
+    pub emoticons: Vec<OwnedEmote>,
+    pub stickers: Vec<OwnedEmote>,
+    pub effects: Vec<OwnedEmote>,
 }
 
 /// Reference to a group chat invitation embedded in a message.
@@ -3013,12 +3136,15 @@ pub mod chat {
         let mut media = Vec::new();
         let mut open_url: Option<(Option<String>, usize)> = None;
         let mut open_img: Option<(Option<String>, String)> = None;
+        let mut in_code = false;
         let mut rest = raw;
         while let Some(c) = rest.chars().next() {
-            // Steam escapes a literal "[" as "\[".
-            if let Some(after) = rest
-                .strip_prefix("\\[")
-                .or_else(|| rest.strip_prefix("\\\\"))
+            // Steam escapes literal brackets as "\[" / "\]".
+            if !in_code
+                && let Some(after) = rest
+                    .strip_prefix("\\[")
+                    .or_else(|| rest.strip_prefix("\\]"))
+                    .or_else(|| rest.strip_prefix("\\\\"))
             {
                 let ch = rest.as_bytes()[1] as char;
                 if let Some((_, buf)) = &mut open_img {
@@ -3038,6 +3164,20 @@ pub mod chat {
                         .split(|c: char| c.is_whitespace() || c == '=')
                         .next()
                         .unwrap_or("");
+                    if in_code {
+                        let lower = name.to_ascii_lowercase();
+                        if closing && (lower == "code" || lower == "pre") {
+                            in_code = false;
+                            out.push('[');
+                            out.push_str(tag);
+                            out.push(']');
+                            rest = &rest[end + 1..];
+                            continue;
+                        }
+                        out.push('[');
+                        rest = &rest[1..];
+                        continue;
+                    }
                     if !name.is_empty()
                         && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
                     {
@@ -3090,6 +3230,17 @@ pub mod chat {
                                     }
                                     push_media_classified(&mut media, &href, Some(label), false);
                                 }
+                            }
+                            "quote" | "spoiler" => {
+                                out.push('[');
+                                out.push_str(tag);
+                                out.push(']');
+                            }
+                            "code" | "pre" => {
+                                in_code = !closing;
+                                out.push('[');
+                                out.push_str(tag);
+                                out.push(']');
                             }
                             _ => {}
                         }
@@ -3197,6 +3348,180 @@ pub mod chat {
         out
     }
 
+    /// Strips surrounding colons and rejects path/query characters for Steam Economy URLs.
+    pub fn emoticon_name(code: &str) -> Option<&str> {
+        let name = code.trim().trim_matches(':');
+        (!name.is_empty()
+            && !name.contains(['/', '\\', '?', '#', ':', ' '])
+            && !name.contains(".."))
+        .then_some(name)
+    }
+
+    /// Validates a Steam sticker name before inserting it into a CDN URL.
+    pub fn sticker_name(raw: &str) -> Option<&str> {
+        let name = raw.trim();
+        (!name.is_empty()
+            && !name.contains(['/', '\\', '?', '#', ':', ' ', '"', '\'', ']'])
+            && !name.contains(".."))
+        .then_some(name)
+    }
+
+    /// Candidate CDN URLs for a Steam Economy emoticon (large first when requested).
+    pub fn emoticon_urls(code: &str, large: bool) -> impl Iterator<Item = String> + '_ {
+        let name = emoticon_name(code);
+        let bases: [&str; 2] = if large {
+            [
+                "https://steamcommunity-a.akamaihd.net/economy/emoticonlarge/",
+                "https://steamcommunity-a.akamaihd.net/economy/emoticon/",
+            ]
+        } else {
+            [
+                "https://steamcommunity-a.akamaihd.net/economy/emoticon/",
+                "https://community.fastly.steamstatic.com/economy/emoticon/",
+            ]
+        };
+        name.into_iter().flat_map(move |n| {
+            bases.into_iter().map(move |base| format!("{base}{n}"))
+        })
+    }
+
+    /// Primary CDN URL for a Steam sticker.
+    pub fn sticker_url(name: &str) -> String {
+        format!("https://steamcommunity-a.akamaihd.net/economy/sticker/{name}")
+    }
+
+    /// Candidate CDN URLs for a Steam sticker (Akamai then Fastly fallback).
+    pub fn sticker_urls(name: &str) -> impl Iterator<Item = String> + '_ {
+        let valid = sticker_name(name);
+        [
+            "https://steamcommunity-a.akamaihd.net/economy/sticker/",
+            "https://community.fastly.steamstatic.com/economy/sticker/",
+        ]
+        .into_iter()
+        .filter_map(move |base| valid.map(|n| format!("{base}{n}")))
+    }
+
+    /// Escapes BBCode brackets for literal text inside quotes or code blocks.
+    pub fn escape(s: &str) -> String {
+        s.replace('[', "\\[").replace(']', "\\]")
+    }
+
+    /// Steam BBCode for a standalone sticker message.
+    pub fn sticker(name: &str) -> String {
+        format!("[sticker type=\"{name}\"][/sticker]")
+    }
+
+    /// Formats a quote in Steam's `[quote author="Name"]...[/quote]` form.
+    pub fn quote(author: &str, text: &str) -> String {
+        format!(
+            "[quote author=\"{}\"]{}[/quote]\n",
+            author.replace([']', '[', '"'], ""),
+            escape(text)
+        )
+    }
+
+    /// Splits a leading `[quote ...]...[/quote]` prefix from the composer draft.
+    pub fn split_quote(input: &str) -> (&str, &str) {
+        if !input.starts_with("[quote") {
+            return ("", input);
+        }
+        if let Some(end) = input.find("[/quote]") {
+            let after = end + "[/quote]".len();
+            let rest = input[after..].strip_prefix('\n').unwrap_or(&input[after..]);
+            return (&input[..after], rest);
+        }
+        ("", input)
+    }
+
+    /// Parsed leading quote block: `(author, quoted_body, remainder)`.
+    pub fn parse_leading_quote(input: &str) -> Option<(String, String, &str)> {
+        let rest = input.strip_prefix("[quote")?;
+        let close_open = rest.find(']')?;
+        let header = &rest[..close_open];
+        let after_open = &rest[close_open + 1..];
+        let end = after_open.find("[/quote]")?;
+        let body = after_open[..end].trim().to_string();
+        let tail = after_open[end + "[/quote]".len()..].trim_start_matches('\n');
+        let author = if let Some(a) = header.strip_prefix('=').map(|v| v.trim().trim_matches('"')) {
+            a.to_string()
+        } else {
+            attr(header.trim(), "author").unwrap_or_default()
+        };
+        Some((author, body, tail))
+    }
+
+    /// Result of expanding a Steam chat slash command.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum SlashResult {
+        Send(String),
+        TradeOffer,
+        OpenStore(String),
+    }
+
+    /// Supported slash commands for autocomplete and help text.
+    pub const SLASH_COMMANDS: &[(&str, &str)] = &[
+        ("/me", "Send an action message"),
+        ("/code", "Send a monospace code block"),
+        ("/pre", "Send preformatted text"),
+        ("/spoiler", "Hide text behind a spoiler"),
+        ("/flip", "Flip a coin"),
+        ("/random", "Roll a number (e.g. /random 1 100)"),
+        ("/store", "Link a Steam store app or search"),
+        ("/tradeoffer", "Insert your trade offer link"),
+        ("/quote", "Quote text"),
+    ];
+
+    /// Expands a slash command if `input` starts with a recognized one.
+    pub fn expand_slash(input: &str, rand_seed: u64) -> Option<SlashResult> {
+        let trimmed = input.trim();
+        let (cmd, arg) = match trimmed.find(char::is_whitespace) {
+            Some(i) => (&trimmed[..i], trimmed[i..].trim()),
+            None => (trimmed, ""),
+        };
+        match cmd.to_ascii_lowercase().as_str() {
+            "/me" if !arg.is_empty() => Some(SlashResult::Send(format!("/me {arg}"))),
+            "/code" if !arg.is_empty() => Some(SlashResult::Send(format!("[code]{arg}[/code]"))),
+            "/pre" if !arg.is_empty() => Some(SlashResult::Send(format!("[pre]{arg}[/pre]"))),
+            "/spoiler" if !arg.is_empty() => {
+                Some(SlashResult::Send(format!("[spoiler]{arg}[/spoiler]")))
+            }
+            "/flip" => {
+                let side = if rand_seed & 1 == 0 {
+                    "Heads"
+                } else {
+                    "Tails"
+                };
+                Some(SlashResult::Send(format!("/flip {side}")))
+            }
+            "/random" => {
+                let mut parts = arg.split_whitespace().filter_map(|s| s.parse::<i64>().ok());
+                let (lo, hi) = match (parts.next(), parts.next()) {
+                    (Some(a), Some(b)) if a <= b => (a, b),
+                    (Some(a), Some(b)) => (b, a),
+                    (Some(max), None) if max >= 1 => (1, max),
+                    _ => (1, 100),
+                };
+                let span = (hi as i128 - lo as i128 + 1).max(1) as u128;
+                let value = (lo as i128 + (rand_seed as u128 % span) as i128) as i64;
+                Some(SlashResult::Send(format!("/random {lo}-{hi}: {value}")))
+            }
+            "/store" if !arg.is_empty() => {
+                if let Ok(app_id) = arg.parse::<u32>() {
+                    Some(SlashResult::Send(format!(
+                        "https://store.steampowered.com/app/{app_id}/"
+                    )))
+                } else {
+                    Some(SlashResult::OpenStore(arg.to_string()))
+                }
+            }
+            "/quote" if !arg.is_empty() => {
+                Some(SlashResult::Send(format!("[quote]{arg}[/quote]")))
+            }
+            "/tradeoffer" => Some(SlashResult::TradeOffer),
+            _ => None,
+        }
+    }
+
     /// The invite in a `steam://run/<app>[//<args>]` link, if any.
     fn link_invite(text: &str) -> Option<GameInvite> {
         let at = text.find("steam://run/")?;
@@ -3252,6 +3577,87 @@ pub mod chat {
             let (_, inv) =
                 parse(r#"[lobbyinvite appid="477160" lobbyid="109775241000000001"][/lobbyinvite]"#);
             assert_eq!(inv.unwrap().connect, "+connect_lobby 109775241000000001");
+        }
+
+        #[test]
+        fn quotes_round_trip_in_steam_format() {
+            let q = quote("Al[i]\"ce", "hi [b]there[/b]");
+            assert_eq!(q, "[quote author=\"Alice\"]hi \\[b\\]there\\[/b\\][/quote]\n");
+            let full = format!("{q}reply");
+            let (prefix, rest) = split_quote(&full);
+            assert_eq!(
+                prefix,
+                "[quote author=\"Alice\"]hi \\[b\\]there\\[/b\\][/quote]"
+            );
+            assert_eq!(rest, "reply");
+            let (author, body, tail) = parse_leading_quote(&full).unwrap();
+            assert_eq!(author, "Alice");
+            assert_eq!(body, "hi \\[b\\]there\\[/b\\]");
+            assert_eq!(tail, "reply");
+            let (legacy_author, legacy_body, legacy_tail) =
+                parse_leading_quote("[quote=Bob]hello[/quote]\nyo").unwrap();
+            assert_eq!((legacy_author.as_str(), legacy_body.as_str(), legacy_tail), ("Bob", "hello", "yo"));
+            let parsed = parse_message(&full);
+            let (p_author, p_body, p_tail) = parse_leading_quote(&parsed.text).unwrap();
+            assert_eq!(p_author, "Alice");
+            assert_eq!(p_body, "hi [b]there[/b]");
+            assert_eq!(p_tail, "reply");
+        }
+
+        #[test]
+        fn emoticon_and_sticker_urls_validate_names() {
+            assert_eq!(emoticon_name(":thehorse:"), Some("thehorse"));
+            assert_eq!(emoticon_name("../bad"), None);
+            assert_eq!(emoticon_name("a/b"), None);
+            let urls: Vec<_> = emoticon_urls("thehorse", true).collect();
+            assert_eq!(urls.len(), 2);
+            assert!(urls[0].ends_with("/emoticonlarge/thehorse"));
+            assert!(urls[1].ends_with("/emoticon/thehorse"));
+            let s_urls: Vec<_> = sticker_urls("cool_sticker").collect();
+            assert_eq!(s_urls.len(), 2);
+            assert!(s_urls[0].ends_with("/sticker/cool_sticker"));
+            assert!(s_urls[1].ends_with("/sticker/cool_sticker"));
+            assert!(sticker_urls("../evil").next().is_none());
+        }
+
+        #[test]
+        fn expands_slash_commands() {
+            assert_eq!(
+                expand_slash("/code fn main() {}", 0),
+                Some(SlashResult::Send("[code]fn main() {}[/code]".into()))
+            );
+            assert_eq!(
+                expand_slash("/spoiler secret", 0),
+                Some(SlashResult::Send("[spoiler]secret[/spoiler]".into()))
+            );
+            assert_eq!(
+                expand_slash("/flip", 2),
+                Some(SlashResult::Send("/flip Heads".into()))
+            );
+            assert_eq!(
+                expand_slash("/random 10 20", 3),
+                Some(SlashResult::Send("/random 10-20: 13".into()))
+            );
+            assert!(matches!(
+                expand_slash(&format!("/random {} {}", i64::MIN, i64::MAX), 42),
+                Some(SlashResult::Send(_))
+            ));
+            let code = parse_message("[code]arr[0][/code]").text;
+            assert_eq!(code, "[code]arr[0][/code]");
+            let pre = parse_message("[pre]arr[0][/pre]").text;
+            assert_eq!(pre, "[pre]arr[0][/pre]");
+            assert_eq!(
+                expand_slash("/store 620", 0),
+                Some(SlashResult::Send(
+                    "https://store.steampowered.com/app/620/".into()
+                ))
+            );
+            assert_eq!(
+                expand_slash("/store portal", 0),
+                Some(SlashResult::OpenStore("portal".into()))
+            );
+            assert_eq!(expand_slash("/tradeoffer", 0), Some(SlashResult::TradeOffer));
+            assert_eq!(expand_slash("normal message", 0), None);
         }
 
         #[test]

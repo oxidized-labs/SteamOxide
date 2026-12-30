@@ -214,6 +214,169 @@ fn new_session_id() -> String {
 
 /// Every game with items in an account's inventory, read from the
 /// `g_rgAppContextData` list that Steam's inventory page is built from.
+/// Fetches another account's inventory from the public Steam Community JSON endpoint.
+pub async fn others_inventory(
+    web: Option<&Web>,
+    steam_id: SteamId,
+    app_id: AppId,
+    context_id: u64,
+    language: &str,
+) -> Result<(Vec<model::InventoryItem>, u32), String> {
+    let plain = crate::http();
+    let http = web.map(|w| &w.http).unwrap_or(&plain);
+    let mut items = Vec::new();
+    let mut total = 0;
+    let mut start: Option<u64> = None;
+    while items.len() < 20_000 {
+        let mut url =
+            format!("{COMMUNITY}/inventory/{steam_id}/{app_id}/{context_id}?l={language}&count=2000");
+        if let Some(s) = start {
+            url.push_str(&format!("&start_assetid={s}"));
+        }
+        let r = http
+            .get(&url)
+            .timeout(Duration::from_secs(20))
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        match r.status().as_u16() {
+            // Without a session Steam returns 403 even for public inventories.
+            403 if web.is_some() => return Err("private".into()),
+            403 => {
+                return Err(
+                    "Couldn't sign in to Steam Community to read this inventory. Try again in a moment."
+                        .into(),
+                );
+            }
+            429 => {
+                return Err("Steam is limiting inventory requests. Try again in a minute.".into());
+            }
+            s if !(200..300).contains(&s) => return Err(format!("Steam answered {s}")),
+            _ => {}
+        }
+        let v: Value = r.json().await.map_err(|e| e.to_string())?;
+        if v.is_null()
+            || v.get("success")
+                .is_some_and(|s| s.as_u64() == Some(0) || s.as_bool() == Some(false))
+        {
+            let is_private = v.is_null()
+                || v.get("error")
+                    .and_then(|e| e.as_str())
+                    .is_some_and(|e| e.to_lowercase().contains("private"));
+            return Err(if is_private {
+                "private".into()
+            } else {
+                "unavailable".into()
+            });
+        }
+        let (page, next, count) = inventory_page(&v, steam_id);
+        total = total.max(count);
+        items.extend(page);
+        match next {
+            Some(n) => start = Some(n),
+            None => break,
+        }
+    }
+    Ok((items, total))
+}
+
+pub(crate) fn inventory_page(v: &Value, owner: SteamId) -> (Vec<model::InventoryItem>, Option<u64>, u32) {
+    let mut info: std::collections::HashMap<(u64, u64, u64), &Value> =
+        std::collections::HashMap::new();
+    for d in v
+        .get("descriptions")
+        .and_then(|d| d.as_array())
+        .into_iter()
+        .flatten()
+    {
+        info.insert(
+            (
+                d.get("appid").and_then(num).unwrap_or(0),
+                d.get("classid").and_then(num).unwrap_or(0),
+                d.get("instanceid").and_then(num).unwrap_or(0),
+            ),
+            d,
+        );
+    }
+    let items = v
+        .get("assets")
+        .and_then(|a| a.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|a| {
+            let app_id = a.get("appid").and_then(num)?;
+            let context_id = a.get("contextid").and_then(num).unwrap_or(0);
+            let asset_id = a.get("assetid").and_then(num)?;
+            let class_id = a.get("classid").and_then(num).unwrap_or(0);
+            let instance_id = a.get("instanceid").and_then(num).unwrap_or(0);
+            let amount = a.get("amount").and_then(num).unwrap_or(1);
+            let d = info.get(&(app_id, class_id, instance_id))?;
+            let flag = |k: &str| d.get(k).and_then(num).unwrap_or(0) != 0;
+            let actions = d
+                .get("actions")
+                .and_then(|l| l.as_array())
+                .into_iter()
+                .flatten()
+                .filter_map(|x| {
+                    let name = str_of(x, "name");
+                    let link = str_of(x, "link")
+                        .replace("%owner_steamid%", &owner.to_string())
+                        .replace("%assetid%", &asset_id.to_string());
+                    (!name.is_empty() && !link.is_empty()).then_some((name, link))
+                })
+                .collect();
+            let tags = d
+                .get("tags")
+                .and_then(|l| l.as_array())
+                .into_iter()
+                .flatten()
+                .map(|t| {
+                    (
+                        str_of(t, "localized_category_name"),
+                        str_of(t, "localized_tag_name"),
+                        Some(str_of(t, "color")).filter(|c| !c.is_empty()),
+                    )
+                })
+                .collect();
+            let descriptions = d
+                .get("descriptions")
+                .and_then(|l| l.as_array())
+                .into_iter()
+                .flatten()
+                .map(|x| {
+                    (
+                        str_of(x, "value"),
+                        Some(str_of(x, "color")).filter(|c| !c.is_empty()),
+                    )
+                })
+                .collect();
+            Some(model::InventoryItem {
+                asset_id,
+                context_id,
+                class_id,
+                amount,
+                name: str_of(d, "name"),
+                market_hash_name: str_of(d, "market_hash_name"),
+                kind: str_of(d, "type"),
+                icon: str_of(d, "icon_url"),
+                name_color: Some(str_of(d, "name_color")).filter(|c| !c.is_empty()),
+                tradable: flag("tradable"),
+                marketable: flag("marketable"),
+                description: descriptions,
+                tags,
+                actions,
+                ..Default::default()
+            })
+        })
+        .collect();
+    let more = v
+        .get("more_items")
+        .is_some_and(|m| m.as_bool().unwrap_or(false) || m.as_u64() == Some(1));
+    let next = v.get("last_assetid").and_then(num).filter(|a| more && *a != 0);
+    let total = v.get("total_inventory_count").and_then(num).unwrap_or(0) as u32;
+    (items, next, total)
+}
+
 pub async fn inventory_apps(
     web: Option<&Web>,
     steam_id: SteamId,
@@ -913,6 +1076,42 @@ var g_strInventoryLoadURL = "x";</script>"#;
         );
         srv.join().unwrap();
     }
+
+    #[test]
+    fn reads_a_public_inventory_page() {
+        let v = serde_json::json!({
+            "assets": [{"appid": 730, "contextid": "2", "assetid": "111", "classid": "9", "instanceid": "0", "amount": "1"}],
+            "descriptions": [{"appid": 730, "classid": "9", "instanceid": "0", "name": "AK-47 | Redline", "type": "Rifle", "icon_url": "abc",
+                "tradable": 1, "marketable": 1, "market_hash_name": "AK-47 | Redline (Field-Tested)",
+                "actions": [{"link": "steam://rungame/730/76561202255233023/+csgo_econ_action_preview%20S%owner_steamid%A%assetid%D1", "name": "Inspect in Game..."}]}],
+            "total_inventory_count": 5, "more_items": 1, "last_assetid": "111", "success": 1
+        });
+        let (items, next, total) = super::inventory_page(&v, 76561197960265729);
+        assert_eq!((items.len(), next, total), (1, Some(111), 5));
+        let it = &items[0];
+        assert_eq!(
+            (it.asset_id, it.name.as_str(), it.tradable, it.marketable),
+            (111, "AK-47 | Redline", true, true)
+        );
+        assert!(it.actions[0].1.contains("S76561197960265729A111D1"));
+        let (_, next, _) = super::inventory_page(
+            &serde_json::json!({"assets": [], "descriptions": [], "more_items": 0, "success": 1}),
+            1,
+        );
+        assert_eq!(next, None);
+    }
+
+    #[test]
+    fn parses_billing_country_code() {
+        let nested = serde_json::json!({"data": {"country_code": " AR "}});
+        assert_eq!(super::parse_billing_country(&nested).as_deref(), Some("ar"));
+        let flat = serde_json::json!({"country_code": "TR"});
+        assert_eq!(super::parse_billing_country(&flat).as_deref(), Some("tr"));
+        assert_eq!(
+            super::parse_billing_country(&serde_json::json!({"data": {"country_code": ""}})),
+            None
+        );
+    }
 }
 
 /// Fetch a signed-in Steam web page (for features without an API).
@@ -925,4 +1124,33 @@ pub async fn page(web: &Web, url: &str) -> Result<String, String> {
         return Err(format!("Steam answered {status}"));
     }
     Ok(body)
+}
+
+/// Read the account's billing country code from Steam's market billing info.
+pub async fn billing_country(web: &Web) -> Result<String, String> {
+    let mut url =
+        reqwest::Url::parse(&format!("{COMMUNITY}/market/actions")).map_err(|e| e.to_string())?;
+    url.query_pairs_mut()
+        .append_pair("q", "QueryUserBillingInfo")
+        .append_pair("qp", "[]");
+    let resp = web
+        .http
+        .get(url)
+        .header("x-valve-request-type", "queryAction")
+        .header("Referer", format!("{COMMUNITY}/market/"))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!("Steam answered {}", resp.status()));
+    }
+    let v: Value = resp.json().await.map_err(|e| e.to_string())?;
+    parse_billing_country(&v).ok_or_else(|| "Steam didn't share your billing country.".into())
+}
+
+/// Extract a lowercase two-letter `country_code` from `QueryUserBillingInfo`.
+pub fn parse_billing_country(v: &Value) -> Option<String> {
+    let data = v.get("data").unwrap_or(v);
+    let cc = data.get("country_code")?.as_str()?.trim();
+    (!cc.is_empty()).then(|| cc.to_ascii_lowercase())
 }

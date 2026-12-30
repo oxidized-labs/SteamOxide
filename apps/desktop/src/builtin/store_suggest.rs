@@ -148,7 +148,7 @@ impl Store {
                     self.bar_query.clear();
                     self.open(View::App(item.app_id));
                 }
-                None => self.start_search(q),
+                None => self.start_products_term(q),
             }
         }
     }

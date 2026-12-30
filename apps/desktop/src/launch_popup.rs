@@ -110,7 +110,8 @@ pub fn show(app: &mut SteamApp, ctx: &egui::Context) {
                                             13.0,
                                             t.danger,
                                         ))
-                                        .wrap(),
+                                        .wrap()
+                                        .selectable(true),
                                     );
                                 }
                                 None => {}
