@@ -177,7 +177,7 @@ impl ksni::Tray for Sni {
         let mut menu = Vec::new();
         if !d.recent.is_empty() {
             for (id, name) in &d.recent {
-                menu.push(item(name, TrayCmd::Play(*id), false));
+                menu.push(item(name, TrayCmd::Play(*id), true));
             }
             menu.push(MenuItem::Separator);
         }

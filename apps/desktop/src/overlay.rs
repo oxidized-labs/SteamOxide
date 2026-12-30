@@ -231,6 +231,9 @@ pub struct Overlay {
     pub pad_mode: bool,
     pub pad_tab: usize,
     pub pad_focus: usize,
+    pub pad_activate: bool,
+    /// Deferred exit request raised from the in-game overlay context.
+    pub pending_exit: bool,
     tab: Option<u64>,
     pages: Vec<PageTab>,
     next_tab: u64,
@@ -349,6 +352,8 @@ impl Overlay {
             pad_mode: false,
             pad_tab: 0,
             pad_focus: 0,
+            pad_activate: false,
+            pending_exit: false,
             tab: None,
             pages: Vec::new(),
             next_tab: 0,
@@ -469,7 +474,8 @@ impl Overlay {
     ) {
         let fallback =
             self.ingame.is_none() && self.game.is_some() && (self.enabled || self.any_pinned());
-        if fallback {
+        let probe_front = self.game.is_some() && (self.enabled || self.any_pinned() || self.ingame.is_some());
+        if probe_front {
             if let Some(rx) = self.foreground_check.as_mut() {
                 match rx.try_recv() {
                     Ok(probe) => {
@@ -1403,6 +1409,9 @@ fn repaint_fallback(ctx: &egui::Context) {
 
 pub fn show(app: &mut SteamApp, ctx: &egui::Context, actions: &mut Vec<Action>) {
     actions.append(&mut app.overlay.pending);
+    if std::mem::take(&mut app.overlay.pending_exit) {
+        app.exit_with_game(ctx);
+    }
     crate::bigpicture::over_game::tick(app, ctx);
     if app.overlay.suspended {
         return;
@@ -3441,7 +3450,10 @@ fn power_window(app: &mut SteamApp, ctx: &egui::Context, t: &Theme) {
                         app.client.send(Command::StopGame { app_id });
                     }
                 }
-                Leave::App => app.exit_with_game(ctx),
+                Leave::App => {
+                    app.overlay.pending_exit = true;
+                    ctx.request_repaint_of(egui::ViewportId::ROOT);
+                }
                 Leave::Pc(what) => crate::power::run(what),
             }
         }
@@ -3523,15 +3535,38 @@ fn bp_overlay_content(
                 }
             });
             c.add_space(16.0);
+            let pad_activate = std::mem::take(&mut app.overlay.pad_activate);
             match tab {
                 0 => {
+                    let asked = app
+                        .overlay
+                        .power_asked
+                        .filter(|(_, at)| at.elapsed() < CONFIRM_LEAVE)
+                        .map(|(what, _)| what);
                     let items = [
-                        (icons::PLAY, t!("Resume game")),
-                        (icons::CAMERA, t!("Take screenshot")),
-                        (icons::STOP, t!("Close the game")),
-                        (icons::POWER, t!("Exit SteamOxide")),
+                        (icons::PLAY, t!("Resume game"), None),
+                        (icons::CAMERA, t!("Take screenshot"), None),
+                        (
+                            icons::STOP,
+                            if asked == Some(Leave::Game) {
+                                t!("Press again to confirm")
+                            } else {
+                                t!("Close the game")
+                            },
+                            Some(Leave::Game),
+                        ),
+                        (
+                            icons::POWER,
+                            if asked == Some(Leave::App) {
+                                t!("Press again to confirm")
+                            } else {
+                                t!("Exit SteamOxide")
+                            },
+                            Some(Leave::App),
+                        ),
                     ];
-                    for (i, (icon, label)) in items.iter().enumerate() {
+                    app.overlay.pad_focus = app.overlay.pad_focus.min(items.len() - 1);
+                    for (i, (icon, label, leave)) in items.iter().enumerate() {
                         let focused = i == app.overlay.pad_focus;
                         let (r, resp) =
                             c.allocate_exact_size(vec2(c.available_width(), 54.0), Sense::click());
@@ -3563,20 +3598,33 @@ fn bp_overlay_content(
                         if resp.hovered() {
                             app.overlay.pad_focus = i;
                         }
-                        if resp.clicked() {
-                            match i {
-                                0 => app.overlay.close(),
-                                1 => app.overlay.take_shot_requested = true,
-                                2 => {
-                                    if let Some(id) = game_id {
-                                        app.client.send(Command::StopGame { app_id: id });
+                        if resp.clicked() || (pad_activate && focused) {
+                            if let Some(what) = *leave {
+                                if asked != Some(what) {
+                                    app.overlay.power_asked = Some((what, Instant::now()));
+                                } else {
+                                    app.overlay.power_asked = None;
+                                    app.overlay.close();
+                                    if !crate::app::demo() {
+                                        match what {
+                                            Leave::Game => {
+                                                if let Some(id) = game_id {
+                                                    app.client
+                                                        .send(Command::StopGame { app_id: id });
+                                                }
+                                            }
+                                            Leave::App => {
+                                                app.overlay.pending_exit = true;
+                                                c.ctx().request_repaint_of(egui::ViewportId::ROOT);
+                                            }
+                                            Leave::Pc(p) => crate::power::run(p),
+                                        }
                                     }
-                                    app.overlay.close();
                                 }
-                                _ => {
-                                    app.overlay.close();
-                                    app.exit_with_game(c.ctx());
-                                }
+                            } else if i == 0 {
+                                app.overlay.close();
+                            } else if i == 1 {
+                                app.overlay.take_shot_requested = true;
                             }
                         }
                         c.add_space(8.0);
@@ -3593,6 +3641,7 @@ fn bp_overlay_content(
                     if online.is_empty() {
                         c.label(w::text(t!("No friends online."), 15.0, t.text_dim));
                     } else {
+                        app.overlay.pad_focus = app.overlay.pad_focus.min(online.len() - 1);
                         for (i, p) in online.iter().enumerate() {
                             let focused = i == app.overlay.pad_focus;
                             let (r, resp) = c.allocate_exact_size(
@@ -3633,7 +3682,7 @@ fn bp_overlay_content(
                                 w::font_semibold(15.0),
                                 t.text,
                             );
-                            if resp.clicked() {
+                            if resp.clicked() || (pad_activate && focused) {
                                 app.overlay.chat_with =
                                     Some(crate::builtin::group_chat::ChatTarget::Friend(p.steam_id));
                                 app.overlay.pad_mode = false;
@@ -3658,21 +3707,33 @@ fn bp_overlay_content(
                         w::Size::Md,
                     )
                     .clicked()
+                        || pad_activate
                     {
                         app.overlay.pad_mode = false;
                         app.overlay.show_panel(Win::Achievements);
                     }
                 }
                 _ => {
-                    c.add_sized(
+                    if c.add_sized(
                         c.available_size() - vec2(0.0, 36.0),
                         egui::TextEdit::multiline(&mut app.overlay.notes)
                             .hint_text(t!("Notes for this game...")),
-                    );
+                    )
+                    .changed()
+                    {
+                        app.overlay.notes_dirty = Some(Instant::now());
+                    }
                 }
             }
             let _ = actions;
         });
+    if app
+        .overlay
+        .notes_dirty
+        .is_some_and(|at| at.elapsed() >= std::time::Duration::from_secs(1))
+    {
+        app.overlay.flush_notes();
+    }
     ui.input(|i| i.key_pressed(Key::Escape) || i.viewport().close_requested())
 }
 

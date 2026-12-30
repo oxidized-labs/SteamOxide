@@ -111,7 +111,7 @@ pub fn tick(app: &mut SteamApp, ctx: &egui::Context) {
     if show_window {
         let vp = egui::ViewportId::from_hash_of("steamoxide-over-game-saver");
         let builder = egui::ViewportBuilder::default()
-            .with_title("SteamOxide screensaver")
+            .with_title(i18n::t!("SteamOxide screensaver"))
             .with_decorations(false)
             .with_always_on_top()
             .with_fullscreen(true)

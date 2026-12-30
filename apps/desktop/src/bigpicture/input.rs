@@ -177,6 +177,9 @@ struct HeldDirections {
     /// Guide button held: Guide + A emits QuickAccess, Guide + X emits ToggleOsk.
     guide_down: bool,
     guide_chorded: bool,
+    /// Continuous right-stick mouse movement vector while Guide is held.
+    mouse_vel: (f32, f32),
+    last_mouse_tick: Option<Instant>,
 }
 
 const SCROLL_REPEAT: Duration = Duration::from_millis(65);
@@ -220,21 +223,18 @@ impl HeldDirections {
         if self.guide_down {
             self.scroll_dir = 0;
             let dead = 0.25;
-            let dx = if sample.rx.abs() > dead {
-                (sample.rx * 18.0).round() as i32
-            } else {
-                0
-            };
-            let dy = if sample.ry.abs() > dead {
-                (-sample.ry * 18.0).round() as i32
-            } else {
-                0
-            };
-            if dx != 0 || dy != 0 {
+            let vx = if sample.rx.abs() > dead { sample.rx } else { 0.0 };
+            let vy = if sample.ry.abs() > dead { -sample.ry } else { 0.0 };
+            self.mouse_vel = (vx, vy);
+            if vx != 0.0 || vy != 0.0 {
                 self.guide_chorded = true;
-                super::mouse::move_by(dx, dy);
+                self.last_mouse_tick.get_or_insert_with(Instant::now);
+            } else {
+                self.last_mouse_tick = None;
             }
         } else {
+            self.mouse_vel = (0.0, 0.0);
+            self.last_mouse_tick = None;
             // Right stick vertical scroll (+Y is up, negative scrolls down).
             let prev = self.scroll_dir;
             let (son, soff) = (0.45, 0.25);
@@ -281,6 +281,8 @@ impl HeldDirections {
             let emit_guide = self.guide_down && !self.guide_chorded;
             self.guide_down = false;
             self.guide_chorded = false;
+            self.mouse_vel = (0.0, 0.0);
+            self.last_mouse_tick = None;
             return emit_guide.then_some(Press::Guide);
         }
         if self.guide_down {
@@ -335,6 +337,26 @@ impl HeldDirections {
                 }
                 Some(dir)
             })
+    }
+
+    fn tick_mouse(&mut self, now: Instant) {
+        let (vx, vy) = self.mouse_vel;
+        if vx == 0.0 && vy == 0.0 {
+            self.last_mouse_tick = None;
+            return;
+        }
+        let dt = self
+            .last_mouse_tick
+            .map(|prev| now.saturating_duration_since(prev).as_secs_f32())
+            .unwrap_or(0.016)
+            .clamp(0.0, 0.1);
+        self.last_mouse_tick = Some(now);
+        let speed = 900.0;
+        let dx = (vx * speed * dt).round() as i32;
+        let dy = (vy * speed * dt).round() as i32;
+        if dx != 0 || dy != 0 {
+            super::mouse::move_by(dx, dy);
+        }
     }
 
     fn due_scroll(&mut self, now: Instant) -> Option<i8> {
@@ -466,6 +488,7 @@ fn read_pads(
         let (first, repeat) = repeat_times(REPEAT_LEVEL.load(Ordering::Relaxed));
         let now = Instant::now();
         for state in held.values_mut() {
+            state.tick_mouse(now);
             for dir in state.due(now, first, repeat) {
                 if !send(PadEvent::Press(Press::Move(dir))) {
                     return;

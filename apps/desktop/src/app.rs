@@ -687,6 +687,7 @@ impl SteamApp {
                 });
             }
         }
+        app.apply_hotkeys();
         app
     }
 
@@ -1721,12 +1722,15 @@ impl SteamApp {
                     let ready =
                         crate::bigpicture::screens::with_library(self, actions, |lib, cx| {
                             let ready = lib.main_action(cx, id) == MainAction::Play;
-                            if ready {
+                            let needs_window = if ready {
                                 lib.run_main_action(cx, id);
-                            }
-                            ready
+                                lib.launch_dialog_pending()
+                            } else {
+                                true
+                            };
+                            (ready, needs_window)
                         });
-                    if ready == Some(true) {
+                    if ready == Some((true, false)) {
                         let name = self
                             .local
                             .games
@@ -1739,6 +1743,8 @@ impl SteamApp {
                             name,
                             ctx.input(|i| i.time),
                         ));
+                    } else if ready == Some((true, true)) {
+                        self.show_window(ctx, frame, event.activation_token);
                     } else {
                         self.show_window(ctx, frame, event.activation_token);
                         actions.push(Action::Navigate {

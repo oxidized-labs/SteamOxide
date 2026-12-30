@@ -37,6 +37,7 @@ const PACED_FROM: f64 = 0.002;
 struct Slide {
     game: AppId,
     urls: Vec<String>,
+    local_path: Option<PathBuf>,
 }
 
 /// Frame pacing while something bounces: redraws every display refresh under
@@ -84,6 +85,7 @@ pub struct Screensaver {
     logo_tex: Option<TextureHandle>,
     games: Vec<Slide>,
     shots: Arc<Mutex<Option<Vec<(AppId, PathBuf)>>>>,
+    shot_tex: std::collections::HashMap<PathBuf, Option<TextureHandle>>,
     slides: Vec<Slide>,
     next: usize,
     shown: Option<Slide>,
@@ -94,6 +96,11 @@ pub struct Screensaver {
 }
 
 impl Screensaver {
+    /// True while the screensaver currently covers the screen.
+    pub fn is_active(&self) -> bool {
+        self.since.is_some()
+    }
+
     /// Start the screensaver immediately without waiting for the idle timeout.
     pub fn show_now(&mut self, kind: u8) {
         self.start_now = Some(kind);
@@ -267,6 +274,7 @@ impl Screensaver {
             .map(|(game, ..)| Slide {
                 game,
                 urls: vec![model::art::hero(game), model::art::header(game)],
+                local_path: None,
             })
             .collect();
         self.slides = self.games.clone();
@@ -293,7 +301,8 @@ impl Screensaver {
                     .filter(|(game, _)| !lib.is_hidden(*game))
                     .map(|(game, path)| Slide {
                         game,
-                        urls: vec![file_uri(&path)],
+                        urls: Vec::new(),
+                        local_path: Some(path),
                     })
                     .collect::<Vec<_>>()
             })
@@ -311,7 +320,7 @@ impl Screensaver {
         }
         let screen = ui.max_rect();
         if let Some(s) = &self.shown {
-            draw(ui, app, screen, s, 1.0);
+            draw(ui, app, screen, s, 1.0, &mut self.shot_tex);
         }
         let mut wait = if self.shown.is_some() {
             (STAY - (now - self.shown_at))
@@ -322,7 +331,7 @@ impl Screensaver {
         };
         if let Some((slide, asked, ready)) = &mut self.coming {
             let e = ready.map_or(0.0, |at| (now - at) / FADE);
-            if draw(ui, app, screen, slide, e as f32) && ready.is_none() {
+            if draw(ui, app, screen, slide, e as f32, &mut self.shot_tex) && ready.is_none() {
                 *ready = Some(now);
             }
             wait = if ready.is_some() { 0.016 } else { 0.1 };
@@ -331,10 +340,15 @@ impl Screensaver {
                 wait = STAY;
             } else if ready.is_none()
                 && (now - *asked > GIVE_UP
+                    || (slide.local_path.is_none()
+                        && slide
+                            .urls
+                            .iter()
+                            .all(|u| w::image_state(ui, u) == w::ImageState::Missing))
                     || slide
-                        .urls
-                        .iter()
-                        .all(|u| w::image_state(ui, u) == w::ImageState::Missing))
+                        .local_path
+                        .as_ref()
+                        .is_some_and(|p| matches!(self.shot_tex.get(p), Some(None))))
             {
                 self.coming = None;
             }
@@ -411,10 +425,35 @@ fn mixed(games: &[Slide], shots: Vec<Slide>) -> Vec<Slide> {
     }
 }
 
-fn draw(ui: &mut Ui, app: &SteamApp, screen: Rect, slide: &Slide, opacity: f32) -> bool {
+fn draw(
+    ui: &mut Ui,
+    app: &SteamApp,
+    screen: Rect,
+    slide: &Slide,
+    opacity: f32,
+    shot_tex: &mut std::collections::HashMap<PathBuf, Option<TextureHandle>>,
+) -> bool {
     let c = paint::faded(ui, screen, super::focus::ease(opacity));
-    let urls: Vec<&str> = slide.urls.iter().map(String::as_str).collect();
-    if !w::paint_cover_first(&c, screen, &urls, CornerRadius::ZERO) {
+    let drawn = if let Some(path) = &slide.local_path {
+        let entry = shot_tex.entry(path.clone()).or_insert_with(|| {
+            let img = decode_within(path, 1920)?;
+            Some(c.ctx().load_texture(
+                format!("saver-shot-{}", path.display()),
+                img,
+                egui::TextureOptions::LINEAR,
+            ))
+        });
+        if let Some(tex) = entry {
+            egui::Image::from_texture(&*tex).paint_at(&c, screen);
+            true
+        } else {
+            false
+        }
+    } else {
+        let urls: Vec<&str> = slide.urls.iter().map(String::as_str).collect();
+        w::paint_cover_first(&c, screen, &urls, CornerRadius::ZERO)
+    };
+    if !drawn {
         return false;
     }
     if let Some(name) = app.state.app_name(slide.game) {
@@ -590,6 +629,7 @@ mod tests {
         let slide = |game| Slide {
             game,
             urls: Vec::new(),
+            local_path: None,
         };
         let order: Vec<AppId> = mixed(&[slide(1), slide(2), slide(3)], vec![slide(11)])
             .iter()

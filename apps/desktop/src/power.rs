@@ -35,9 +35,14 @@ pub fn run(what: Power) {
 pub fn run(what: Power) {
     match what {
         Power::Sleep => {
-            let _ = std::process::Command::new("rundll32.exe")
-                .args(["powrprof.dll,SetSuspendState", "0,1,0"])
-                .spawn();
+            #[link(name = "powrprof")]
+            unsafe extern "system" {
+                fn SetSuspendState(hibernate: u8, force: u8, wakeup_events_disabled: u8) -> u8;
+            }
+            // SAFETY: SetSuspendState takes three BOOLEAN flags with no pointer arguments.
+            unsafe {
+                let _ = SetSuspendState(0, 0, 0);
+            }
         }
         Power::Restart => {
             let _ = std::process::Command::new("shutdown.exe")

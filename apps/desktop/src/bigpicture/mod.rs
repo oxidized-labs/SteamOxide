@@ -782,6 +782,9 @@ pub fn poll(app: &mut SteamApp, ctx: &egui::Context, visible: bool) -> bool {
                     if app.overlay.open {
                         match press {
                             Press::B => app.overlay.open = false,
+                            Press::A if app.overlay.pad_mode => {
+                                app.overlay.pad_activate = true;
+                            }
                             Press::Lb => {
                                 app.overlay.pad_tab = app.overlay.pad_tab.saturating_sub(1);
                                 app.overlay.pad_focus = 0;
@@ -1062,6 +1065,17 @@ impl BigPicture {
             && !self.launch_dialog;
         let osk_active = self.osk_open() && !drawer_open && !self.launch_dialog;
         let mut submit = false;
+
+        // Check the screensaver before physical text editing so a wake key never modifies a hidden field.
+        let saver_busy = self.video_on || self.launch_dialog;
+        let saver_active = self.saver.is_active();
+        if saver_active {
+            let wake_presses = self.drain_pad_and_keys(&ctx, false);
+            let mut saver = std::mem::take(&mut self.saver);
+            let _ = saver.frame(app, ui, actions, !wake_presses.is_empty(), saver_busy);
+            self.saver = saver;
+            return;
+        }
 
         let field_focused = match page {
             Page::Search => self.focus.current == Some(screens::search_input_id()),
@@ -2531,6 +2545,7 @@ fn is_bar_id(id: Id) -> bool {
         || id == top_playing_id()
         || id == top_bell_id()
         || id == top_qa_id()
+        || id == top_saver_id()
         || id == top_exit_id()
         || id == top_avatar_id()
 }

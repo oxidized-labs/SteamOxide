@@ -950,7 +950,7 @@ static SUMMARY: OnceLock<Mutex<ConnectedPadSummary>> = OnceLock::new();
 static UI_LAST_POLL_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static FORCE_RESCAN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static TEST_RUMBLE_ID: OnceLock<Mutex<Option<String>>> = OnceLock::new();
-static LAUNCHER_SUB: OnceLock<Mutex<Option<std::sync::mpsc::Sender<LauncherPadFrame>>>> =
+static LAUNCHER_SUB: OnceLock<Mutex<Vec<std::sync::mpsc::Sender<LauncherPadFrame>>>> =
     OnceLock::new();
 static VPAD_USERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static VPAD_INCLUDE_XBOX: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -967,15 +967,15 @@ fn rumble_lock() -> &'static Mutex<Option<String>> {
     TEST_RUMBLE_ID.get_or_init(|| Mutex::new(None))
 }
 
-fn launcher_sub_lock() -> &'static Mutex<Option<std::sync::mpsc::Sender<LauncherPadFrame>>> {
-    LAUNCHER_SUB.get_or_init(|| Mutex::new(None))
+fn launcher_sub_lock() -> &'static Mutex<Vec<std::sync::mpsc::Sender<LauncherPadFrame>>> {
+    LAUNCHER_SUB.get_or_init(|| Mutex::new(Vec::new()))
 }
 
 fn has_launcher_subscriber() -> bool {
-    launcher_sub_lock()
+    !launcher_sub_lock()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .is_some()
+        .is_empty()
 }
 
 fn emit_launcher_frame(last: &mut Option<LauncherPadFrame>, frame: LauncherPadFrame) {
@@ -985,12 +985,7 @@ fn emit_launcher_frame(last: &mut Option<LauncherPadFrame>, frame: LauncherPadFr
     let mut guard = launcher_sub_lock()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    if let Some(tx) = guard.as_ref() {
-        if tx.send(frame.clone()).is_err() {
-            *guard = None;
-            return;
-        }
-    }
+    guard.retain(|tx| tx.send(frame.clone()).is_ok());
     *last = Some(frame);
 }
 
@@ -1008,9 +1003,10 @@ pub fn connected_summary() -> ConnectedPadSummary {
 /// Subscribe to normalized gamepad frames from SteamOxide's single SDL3 host reader.
 pub fn subscribe_launcher_pads() -> std::sync::mpsc::Receiver<LauncherPadFrame> {
     let (tx, rx) = std::sync::mpsc::channel();
-    *launcher_sub_lock()
+    launcher_sub_lock()
         .lock()
-        .unwrap_or_else(|e| e.into_inner()) = Some(tx);
+        .unwrap_or_else(|e| e.into_inner())
+        .push(tx);
     platform::ensure_ui_reader();
     rx
 }

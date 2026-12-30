@@ -5,39 +5,45 @@ use egui::Ui;
 use i18n::t;
 use ui::{Theme, widgets as w};
 
-pub const PLAY_OPTIONS: &[(u64, &str)] = &[
-    (2, "Ready to play"),
-    (1, "Installed"),
-    (3, "Played"),
-    (4, "Never played"),
-    (5, "Runs on this computer"),
-];
+fn play_options() -> [(u64, &'static str); 5] {
+    [
+        (2, t!("Ready to play")),
+        (1, t!("Installed")),
+        (3, t!("Played")),
+        (4, t!("Never played")),
+        (5, t!("Runs on this computer")),
+    ]
+}
 
-pub const FEATURE_OPTIONS: &[(u64, &str)] = &[
-    (7, "Single-player"),
-    (8, "Multi-player"),
-    (9, "Co-op"),
-    (27, "Shared/split screen"),
-    (1, "Full controller support"),
-    (2, "Partial controller support"),
-    (6, "Steam Achievements"),
-    (10, "Steam Cloud"),
-    (5, "Steam Workshop"),
-    (11, "Remote Play Together"),
-];
+fn feature_options() -> [(u64, &'static str); 10] {
+    [
+        (7, t!("Single-player")),
+        (8, t!("Multi-player")),
+        (9, t!("Co-op")),
+        (27, t!("Shared/split screen")),
+        (1, t!("Full controller support")),
+        (2, t!("Partial controller support")),
+        (6, t!("Steam Achievements")),
+        (10, t!("Steam Cloud")),
+        (5, t!("Steam Workshop")),
+        (11, t!("Remote Play Together")),
+    ]
+}
 
-pub const GENRE_OPTIONS: &[(u64, &str)] = &[
-    (19, "Action"),
-    (21, "Adventure"),
-    (597, "Casual"),
-    (492, "Indie"),
-    (128, "Massively Multiplayer"),
-    (699, "Racing"),
-    (122, "RPG"),
-    (599, "Simulation"),
-    (701, "Sports"),
-    (9, "Strategy"),
-];
+fn genre_options() -> [(u64, &'static str); 10] {
+    [
+        (19, t!("Action")),
+        (21, t!("Adventure")),
+        (597, t!("Casual")),
+        (492, t!("Indie")),
+        (128, t!("Massively Multiplayer")),
+        (699, t!("Racing")),
+        (122, t!("RPG")),
+        (599, t!("Simulation")),
+        (701, t!("Sports")),
+        (9, t!("Strategy")),
+    ]
+}
 
 /// Mutable state for creating or editing a dynamic collection in the library.
 #[derive(Clone, Debug)]
@@ -81,10 +87,13 @@ impl DynamicEditor {
 
 /// Draw dynamic filter toggle groups inside a collection editor dialog.
 pub fn filter_picker(ui: &mut Ui, t: &Theme, ed: &mut DynamicEditor) {
+    let play = play_options();
+    let features = feature_options();
+    let genres = genre_options();
     for (group, heading, options, union_default) in [
-        (PLAY_STATE, t!("Play state"), PLAY_OPTIONS, false),
-        (FEATURES, t!("Features"), FEATURE_OPTIONS, false),
-        (TAGS, t!("Genres"), GENRE_OPTIONS, true),
+        (PLAY_STATE, t!("Play state"), &play[..], false),
+        (FEATURES, t!("Features"), &features[..], false),
+        (TAGS, t!("Genres"), &genres[..], true),
     ] {
         if ed.filter.groups.len() <= group {
             ed.filter
@@ -99,7 +108,7 @@ pub fn filter_picker(ui: &mut Ui, t: &Theme, ed: &mut DynamicEditor) {
         ui.horizontal_wrapped(|ui| {
             for (opt, label) in options {
                 let on = ed.has_option(group, *opt);
-                if w::chip(ui, t, i18n::tr_dyn(label).as_str(), on).clicked() {
+                if w::chip(ui, t, label, on).clicked() {
                     ed.toggle_option(group, *opt);
                 }
             }

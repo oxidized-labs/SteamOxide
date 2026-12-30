@@ -4881,10 +4881,23 @@ impl Library {
         }
     }
 
-    /// Recent local screenshots for this game, as a horizontal strip.
+    /// Recent local screenshots for this game, cached with managed thumbnail textures.
     fn screenshots_strip(&self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, id: AppId) {
         let account = model::account_id(ctx.state.steam_id);
-        let shots = client::ingame::list_screenshots(&ctx.local.steam_root, account, id);
+        let cache_id = egui::Id::unique(("lib-shots-cache", account, id));
+        let now = std::time::Instant::now();
+        let cached = ui.ctx().data(|d| {
+            d.get_temp::<(std::time::Instant, Vec<client::ingame::LocalScreenshot>)>(cache_id)
+        });
+        let shots = match cached {
+            Some((at, list)) if at.elapsed() < std::time::Duration::from_secs(5) => list,
+            _ => {
+                let list = client::ingame::list_screenshots(&ctx.local.steam_root, account, id);
+                ui.ctx()
+                    .data_mut(|d| d.insert_temp(cache_id, (now, list.clone())));
+                list
+            }
+        };
         if shots.is_empty() {
             return;
         }
@@ -4907,16 +4920,45 @@ impl Library {
             });
         });
         ui.add_space(8.0);
+        let tex_cache_id = egui::Id::unique("lib-shots-tex-cache");
+        let mut tex_map = ui.ctx().data(|d| {
+            d.get_temp::<std::collections::HashMap<std::path::PathBuf, Option<egui::TextureHandle>>>(
+                tex_cache_id,
+            )
+            .unwrap_or_default()
+        });
+        let mut changed = false;
         egui::ScrollArea::horizontal()
             .id_salt(("lib-shots-strip", id))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     for s in shots.iter().take(12) {
                         let path = s.thumb.as_deref().unwrap_or(&s.path);
-                        let uri = format!("file://{}", path.to_string_lossy().replace('\\', "/"));
+                        let tex = tex_map.entry(path.to_path_buf()).or_insert_with(|| {
+                            changed = true;
+                            let img = image::open(path).ok()?;
+                            let img =
+                                img.resize(352, 198, image::imageops::FilterType::Triangle);
+                            let rgba = img.to_rgba8();
+                            let ci = egui::ColorImage::from_rgba_unmultiplied(
+                                [rgba.width() as usize, rgba.height() as usize],
+                                rgba.as_raw(),
+                            );
+                            Some(ui.ctx().load_texture(
+                                format!("lib-shot-{}", path.display()),
+                                ci,
+                                egui::TextureOptions::LINEAR,
+                            ))
+                        });
                         let (r, resp) =
                             ui.allocate_exact_size(vec2(176.0, 99.0), egui::Sense::click());
-                        w::paint_cover(ui, r, &uri, t.corner_small());
+                        if let Some(tex) = tex {
+                            egui::Image::from_texture(&*tex)
+                                .corner_radius(t.corner_small())
+                                .paint_at(ui, r);
+                        } else {
+                            ui.painter().rect_filled(r, t.corner_small(), t.surface);
+                        }
                         if resp.clicked() {
                             ctx.navigate("screenshots", Some(id.to_string()));
                         }
@@ -4924,6 +4966,10 @@ impl Library {
                     }
                 });
             });
+        if changed {
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(tex_cache_id, tex_map));
+        }
     }
 
     /// DLC owned for this game, as a horizontal strip.

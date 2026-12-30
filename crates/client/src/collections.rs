@@ -42,6 +42,8 @@ pub struct FilterGroup {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DynamicFilter {
     pub groups: Vec<FilterGroup>,
+    #[serde(default)]
+    pub search_text: String,
 }
 
 /// Game metadata evaluated against a [`DynamicFilter`].
@@ -76,7 +78,15 @@ impl DynamicFilter {
                 accept_union,
             });
         }
-        Some(Self { groups })
+        let search_text = v
+            .get("strSearchText")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        Some(Self {
+            groups,
+            search_text,
+        })
     }
 
     /// Encode this filter as a Steam `filterSpec` JSON object.
@@ -95,7 +105,10 @@ impl DynamicFilter {
         }
         let mut root = Map::new();
         root.insert("nFormatVersion".into(), Value::from(2));
-        root.insert("strSearchText".into(), Value::String(String::new()));
+        root.insert(
+            "strSearchText".into(),
+            Value::String(self.search_text.clone()),
+        );
         root.insert("filterGroups".into(), Value::Array(groups));
         root.insert("setSuggestions".into(), Value::Array(Vec::new()));
         Value::Object(root)
@@ -464,9 +477,13 @@ mod tests {
             options: vec![1, 8],
             accept_union: true,
         };
-        let filter = DynamicFilter { groups };
+        let filter = DynamicFilter {
+            groups,
+            search_text: "Portal".into(),
+        };
         let parsed = DynamicFilter::from_json(&filter.to_json()).unwrap();
         assert_eq!(parsed, filter);
+        assert_eq!(parsed.search_text, "Portal");
 
         let match_facts = GameFacts {
             installed: true,

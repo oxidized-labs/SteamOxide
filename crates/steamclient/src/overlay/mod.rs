@@ -404,6 +404,7 @@ mod shared {
                 shot_vk,
             } => super::set_hotkeys(overlay_mods, overlay_vk, shot_mods, shot_vk),
             ToGame::TakeScreenshot => super::screenshot_key(),
+            ToGame::Point { .. } => {}
         }
         Ok(())
     }

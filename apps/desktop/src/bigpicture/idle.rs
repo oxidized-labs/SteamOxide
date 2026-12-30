@@ -89,8 +89,20 @@ impl Drop for Watch {
 const STICK_DEADZONE: f32 = 0.15;
 const TRIGGER_DEADZONE: f32 = 0.12;
 
+fn pad_deflected(s: &client::LauncherPadSample) -> bool {
+    s.buttons != 0
+        || s.misc
+        || s.lt > TRIGGER_DEADZONE
+        || s.rt > TRIGGER_DEADZONE
+        || [s.lx, s.ly, s.rx, s.ry]
+            .into_iter()
+            .any(|v| v.abs() > STICK_DEADZONE)
+        || s.touchpads.iter().any(|tp| tp.down || tp.click)
+}
+
 fn pad_moved(was: &client::LauncherPadSample, now: &client::LauncherPadSample) -> bool {
-    was.buttons != now.buttons
+    pad_deflected(now)
+        || was.buttons != now.buttons
         || was.misc != now.misc
         || (was.lt - now.lt).abs() > TRIGGER_DEADZONE
         || (was.rt - now.rt).abs() > TRIGGER_DEADZONE
@@ -102,6 +114,7 @@ fn pad_moved(was: &client::LauncherPadSample, now: &client::LauncherPadSample) -
         ]
         .into_iter()
         .any(|(a, b)| (a - b).abs() > STICK_DEADZONE)
+        || was.touchpads != now.touchpads
 }
 
 fn watch_pads(shared: Arc<Shared>) {
@@ -112,12 +125,16 @@ fn watch_pads(shared: Arc<Shared>) {
         match rx.recv_timeout(Duration::from_millis(200)) {
             Ok(frame) => {
                 for sample in frame.pads {
-                    if let Some(old) = prev.get(&sample.id) {
-                        if pad_moved(old, &sample) {
+                    match prev.get(&sample.id) {
+                        Some(old) if pad_moved(old, &sample) => {
                             shared.touch_pad();
+                            prev.insert(sample.id, sample);
                         }
+                        None => {
+                            prev.insert(sample.id, sample);
+                        }
+                        Some(_) => {}
                     }
-                    prev.insert(sample.id, sample);
                 }
             }
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
@@ -233,5 +250,13 @@ mod tests {
         assert!(pad_moved(&base, &pad(0, 0.4, 0.0)));
         assert!(pad_moved(&base, &pad(0, 0.0, 0.5)));
         assert!(pad_moved(&base, &pad(1, 0.0, 0.0)));
+        // Gradual ramp from rest detects activity once beyond deadzone.
+        assert!((0..=10).any(|step| pad_moved(&base, &pad(0, step as f32 * 0.1, 0.0))));
+        // Held stick past deadzone continues to count as active.
+        assert!(pad_moved(&pad(0, 0.9, 0.0), &pad(0, 0.9, 0.0)));
+        // Touchpad contact counts as active.
+        let mut tp = pad(0, 0.0, 0.0);
+        tp.touchpads[0].down = true;
+        assert!(pad_moved(&base, &tp));
     }
 }

@@ -1826,9 +1826,12 @@ fn interface(
     });
 }
 
-fn hotkey_row(ui: &mut Ui, t: &Theme, label: &str, id_salt: &str, current: &mut String) {
-    let cap_id = egui::Id::unique(("hk-cap", id_salt));
-    let mut capturing = ui.ctx().data(|d| d.get_temp::<bool>(cap_id).unwrap_or(false));
+fn hotkey_row(ui: &mut Ui, t: &Theme, label: &str, id_salt: &'static str, current: &mut String) {
+    let active_id = egui::Id::unique("hk-cap-active");
+    let active_slot = ui
+        .ctx()
+        .data(|d| d.get_temp::<Option<&'static str>>(active_id).flatten());
+    let mut capturing = active_slot == Some(id_salt);
     let held = if capturing {
         ui.ctx().input(|i| i.modifiers)
     } else {
@@ -1865,8 +1868,10 @@ fn hotkey_row(ui: &mut Ui, t: &Theme, label: &str, id_salt: &str, current: &mut 
                             captured = Some(None);
                             continue;
                         }
-                        let effective = physical_key.unwrap_or(*key);
-                        if let Some(key_name) = hotkey_key_name(effective) {
+                        // Prefer logical key (AZERTY etc.) with physical fallback (Cyrillic etc.).
+                        if let Some(key_name) =
+                            hotkey_key_name(*key).or_else(|| physical_key.and_then(hotkey_key_name))
+                        {
                             let mut parts = Vec::new();
                             if mods.ctrl || mods.command {
                                 parts.push("ctrl".to_string());
@@ -1902,7 +1907,8 @@ fn hotkey_row(ui: &mut Ui, t: &Theme, label: &str, id_salt: &str, current: &mut 
             if let Some(spec) = result {
                 *current = spec;
             }
-            ui.ctx().data_mut(|d| d.insert_temp(cap_id, false));
+            ui.ctx()
+                .data_mut(|d| d.insert_temp::<Option<&'static str>>(active_id, None));
         } else {
             ui.ctx().request_repaint();
         }
@@ -1943,7 +1949,9 @@ fn hotkey_row(ui: &mut Ui, t: &Theme, label: &str, id_salt: &str, current: &mut 
             )
             .clicked()
             {
-                ui.ctx().data_mut(|d| d.insert_temp(cap_id, !capturing));
+                let next = if capturing { None } else { Some(id_salt) };
+                ui.ctx()
+                    .data_mut(|d| d.insert_temp::<Option<&'static str>>(active_id, next));
             }
         });
     });
