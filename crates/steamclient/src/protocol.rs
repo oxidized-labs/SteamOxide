@@ -1,5 +1,5 @@
 //! Messages between the steamclient DLL (inside a game) and the running
-//! Aurora app. Shared source: the app includes this file with
+//! SteamOxide app. Shared source: the app includes this file with
 //! `#[path]`, so both sides always agree.
 //!
 //! Transport: a named pipe. Each request opens a connection, writes one JSON
@@ -10,9 +10,9 @@
 use serde::{Deserialize, Serialize};
 
 /// Environment variable with `<pipe name>|<token>`, set only for games
-/// Aurora starts with its own steamclient.
+/// SteamOxide starts with its own steamclient.
 pub const ENV_IPC: &str = "STEAMINRUST_IPC";
-/// Lobby chat messages starting with this are Aurora's own (P2P
+/// Lobby chat messages starting with this are SteamOxide's own (P2P
 /// set-up between players), never shown to the game.
 pub const SIGNAL_PREFIX: &[u8] = b"\0SIR-P2P\0";
 /// Optional log file for the DLL.
@@ -118,7 +118,7 @@ pub enum Request {
         lobby: u64,
         user: u64,
     },
-    /// Send a small signalling message to another player's Aurora
+    /// Send a small signalling message to another player's SteamOxide
     /// (P2P connection setup). With `lobby`, also as a lobby message
     /// addressed to that player.
     Signal {
@@ -251,7 +251,7 @@ pub enum Request {
     },
     /// Steam's DRM wrapped around the game asked for Steam itself (not
     /// through steam_api): it will refuse to start on this DLL ("Application
-    /// load error 3:0000065432"). Aurora starts it on Valve's engine.
+    /// load error 3:0000065432"). SteamOxide starts it on Valve's engine.
     SteamDrm,
     /// Invite a friend to play with this connect string (ISteamFriends::InviteUserToGame).
     GameInvite {
@@ -495,7 +495,7 @@ pub struct Lobby {
     pub members: Vec<LobbyMember>,
 }
 
-/// Something Steam told Aurora that the game needs to hear.
+/// Something Steam told SteamOxide that the game needs to hear.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "e")]
 pub enum GameEvent {
@@ -536,6 +536,9 @@ pub enum GameEvent {
         friend: u64,
         connect: String,
     },
+    /// A friend's game, lobby, server or rich presence changed while the
+    /// game runs (PersonaStateChange_t).
+    FriendChanged(Friend),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -714,7 +717,7 @@ pub struct Session {
     pub beta: String,
     /// The player's stats for this game, when they could be loaded.
     pub stats: Option<Stats>,
-    /// Aurora isn't connected to Steam (offline mode): `BLoggedOn`
+    /// SteamOxide isn't connected to Steam (offline mode): `BLoggedOn`
     /// is false, stats come from the local cache and are sent later.
     #[serde(default)]
     pub offline: bool,
@@ -730,6 +733,17 @@ pub struct Friend {
     pub relationship: u32,
     /// Game they're playing (0 = none).
     pub game: u32,
+    /// Lobby the friend is in (0 = none), exposed via `FriendGameInfo_t`.
+    #[serde(default)]
+    pub lobby: u64,
+    /// Their game server (IPv4, host order) and its port, 0 when none.
+    #[serde(default)]
+    pub server_ip: u32,
+    #[serde(default)]
+    pub server_port: u16,
+    /// Their rich presence (key, value).
+    #[serde(default)]
+    pub rich: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

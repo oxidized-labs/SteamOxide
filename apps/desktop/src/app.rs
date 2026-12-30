@@ -54,6 +54,9 @@ pub struct Prefs {
     /// The first-launch language question was answered.
     pub language_asked: bool,
     pub close_to_tray: bool,
+    /// Close an official Steam client started for a game once it exits.
+    #[serde(default = "yes")]
+    pub close_steam: bool,
     /// Show the account picker at startup instead of signing in automatically.
     pub ask_account: bool,
     #[serde(default = "yes")]
@@ -73,6 +76,9 @@ pub struct Prefs {
     pub persona_state: model::PersonaState,
     /// Start in offline mode by itself when Steam can't be reached.
     pub auto_offline: bool,
+    /// Hide bell notifications at or before this Unix timestamp per account ("Clear all").
+    #[serde(default)]
+    pub cleared_notifications_at: std::collections::BTreeMap<model::SteamId, u64>,
     /// Friends pinned to the top of the list ("Favorites"), like Steam.
     #[serde(default)]
     pub favorite_friends: Vec<u64>,
@@ -117,7 +123,7 @@ pub struct Prefs {
     pub win_pos: Option<[f32; 2]>,
     #[serde(default)]
     pub win_maximized: bool,
-    /// Active installed theme id (`None` = Default Aurora UI).
+    /// Active installed theme id (`None` = Default SteamOxide UI).
     #[serde(default)]
     pub active_theme_id: Option<String>,
     /// Watch active theme files on disk and hot-reload on change.
@@ -142,9 +148,49 @@ pub struct Prefs {
     /// Which button glyphs Big Picture shows in its hint bar (Auto / Controller / Keyboard).
     #[serde(default)]
     pub bigpicture_hints: crate::bigpicture::ButtonHintMode,
+    /// Big Picture screensaver mode (0 off, 1 bouncing logo, 2 slideshow).
+    #[serde(default = "default_saver_mode")]
+    pub bigpicture_saver: u8,
+    /// Minutes without input before the Big Picture screensaver starts.
+    #[serde(default = "default_saver_minutes")]
+    pub bigpicture_saver_minutes: u8,
+    /// Bounce user-chosen pictures instead of the app logo.
+    #[serde(default)]
+    pub bigpicture_saver_own: bool,
+    /// Also show the screensaver over an idle foreground game.
+    #[serde(default = "yes")]
+    pub bigpicture_saver_games: bool,
+    /// Mute the foreground game while the screensaver covers it.
+    #[serde(default = "yes")]
+    pub bigpicture_saver_mute: bool,
+    /// User-chosen pictures for the bouncing screensaver.
+    #[serde(default)]
+    pub bigpicture_saver_pictures: Vec<PathBuf>,
+    /// Shortcut that opens the in-game overlay (e.g. `"shift+Tab"`).
+    #[serde(default = "default_overlay_hotkey")]
+    pub overlay_hotkey: String,
+    /// Shortcut that captures an in-game screenshot (e.g. `"F12"`).
+    #[serde(default = "default_screenshot_hotkey")]
+    pub screenshot_hotkey: String,
     /// Subtle haptic ticks on Steam Deck touchpads when crossing OSK keys (click feedback is always on).
     #[serde(default = "yes")]
     pub osk_touchpad_haptics: bool,
+}
+
+fn default_saver_mode() -> u8 {
+    1
+}
+
+fn default_saver_minutes() -> u8 {
+    5
+}
+
+fn default_overlay_hotkey() -> String {
+    crate::overlay::DEFAULT_HOTKEY.into()
+}
+
+fn default_screenshot_hotkey() -> String {
+    crate::overlay::DEFAULT_SCREENSHOT_KEY.into()
 }
 
 fn yes() -> bool {
@@ -174,6 +220,7 @@ impl Default for Prefs {
             language: None,
             language_asked: false,
             close_to_tray: true,
+            close_steam: true,
             ask_account: false,
             auto_updates: true,
             cloud: true,
@@ -184,6 +231,7 @@ impl Default for Prefs {
             persona_state: model::PersonaState::Online,
             auto_offline: false,
             favorite_friends: Vec::new(),
+            cleared_notifications_at: std::collections::BTreeMap::new(),
             scroll_speed: 2.0,
             smooth_scroll: true,
             cap_fps: false,
@@ -209,6 +257,14 @@ impl Default for Prefs {
             bigpicture_repeat: 1,
             bigpicture_stick: 1,
             bigpicture_hints: crate::bigpicture::ButtonHintMode::Auto,
+            bigpicture_saver: default_saver_mode(),
+            bigpicture_saver_minutes: default_saver_minutes(),
+            bigpicture_saver_own: false,
+            bigpicture_saver_games: true,
+            bigpicture_saver_mute: true,
+            bigpicture_saver_pictures: Vec::new(),
+            overlay_hotkey: default_overlay_hotkey(),
+            screenshot_hotkey: default_screenshot_hotkey(),
             osk_touchpad_haptics: true,
         }
     }
@@ -225,6 +281,15 @@ pub struct Toast {
     pub title: String,
     pub body: String,
     pub until: f64,
+    /// Error text and log snapshot used when the toast opens the report modal.
+    pub report_error: Option<(String, String)>,
+}
+
+pub struct ReportDialog {
+    pub error: String,
+    pub note: String,
+    pub logs: String,
+    pub dll_logs: String,
 }
 
 struct AntiCheatNotice {
@@ -232,6 +297,12 @@ struct AntiCheatNotice {
     install_dir: PathBuf,
     args: client::LaunchArgs,
     skip_cloud: bool,
+}
+
+/// Whether this process was launched with `--demo`.
+pub fn demo() -> bool {
+    static DEMO: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *DEMO.get_or_init(|| std::env::args().any(|a| a == "--demo"))
 }
 
 pub struct SteamApp {
@@ -249,6 +320,8 @@ pub struct SteamApp {
     pub ask_language: Option<i18n::Lang>,
     pub login: crate::login::LoginForm,
     pub toasts: Vec<Toast>,
+    pub report_dialog: Option<ReportDialog>,
+    pub last_crash: Option<String>,
     /// Friend-in-game notices waiting for the name of a game outside the library.
     waiting_game_notices: crate::desktop_notify::Waiting,
     pub friend_filter: String,
@@ -281,7 +354,7 @@ pub struct SteamApp {
     pending_size: Option<([f32; 2], bool, u32)>,
     /// True once the current window mode has been clamped against `monitor_size`.
     monitor_clamped: bool,
-    /// Last `ViewportCommand::IMEAllowed` state sent to suppress OS virtual keyboards while Aurora's OSK is active.
+    /// Last `ViewportCommand::IMEAllowed` state sent to suppress OS virtual keyboards while SteamOxide's OSK is active.
     last_ime_allowed: Option<bool>,
     pub tray: crate::tray::Tray,
     taskbar: crate::taskbar::Taskbar,
@@ -318,6 +391,7 @@ impl SteamApp {
         // screen). Other systems keep grayscale text: only Linux gets the
         // per-channel blending (see vendor/egui_glow).
         ui::install_fonts_with(&cc.egui_ctx, lcd_subpixel_enabled());
+        cc.egui_ctx.add_plugin(OtherWindowsScrollSpeed);
         let mut prefs: Prefs = cc
             .storage
             .and_then(|s| eframe::get_value(s, "prefs"))
@@ -412,7 +486,7 @@ impl SteamApp {
             })
         };
 
-        let demo = std::env::args().any(|a| a == "--demo");
+        let demo = demo();
         let (tx, events) = mpsc::channel();
         let repaint = cc.egui_ctx.clone();
         let sink: client::Sink = Arc::new(move |e| {
@@ -421,7 +495,12 @@ impl SteamApp {
             repaint.request_repaint_of(egui::ViewportId::from_hash_of("friends-window"));
         });
         let client = if demo {
-            crate::demo::spawn(rt.handle(), &local, sink)
+            let c = crate::demo::spawn(rt.handle(), &local, sink.clone());
+            // Send economy samples after base demo events so the empty 753/6 inventory doesn't overwrite them.
+            for e in crate::builtin::inventory::economy_demo::install(sink.clone()) {
+                sink(e);
+            }
+            c
         } else {
             let c = Client::spawn(rt.handle(), sink);
             // Tell the session the setting before it signs in and would otherwise
@@ -431,9 +510,11 @@ impl SteamApp {
             c
         };
 
+        client::set_close_steam(prefs.close_steam);
         let flags =
             std::sync::Arc::new(std::sync::Mutex::new(crate::builtin::settings::AppFlags {
                 close_to_tray: prefs.close_to_tray,
+                close_steam: prefs.close_steam,
                 ask_account: prefs.ask_account,
                 auto_updates: prefs.auto_updates,
                 cloud: prefs.cloud,
@@ -445,6 +526,8 @@ impl SteamApp {
                 cap_fps: prefs.cap_fps,
                 drm_host_ack: prefs.drm_host_ack,
                 overlay_enabled: prefs.overlay_enabled,
+                overlay_hotkey: prefs.overlay_hotkey.clone(),
+                screenshot_hotkey: prefs.screenshot_hotkey.clone(),
                 fps_counter: prefs.fps_counter,
                 fps_high_contrast: prefs.fps_high_contrast,
                 show_whats_new: prefs.show_whats_new,
@@ -520,6 +603,8 @@ impl SteamApp {
             ask_language,
             login: Default::default(),
             toasts: Vec::new(),
+            report_dialog: None,
+            last_crash: None,
             waiting_game_notices: Default::default(),
             friend_filter: String::new(),
             friend_dialog: None,
@@ -589,6 +674,16 @@ impl SteamApp {
             }
             app.overlay.open = true;
         }
+        if !demo && let Some(crash) = crate::diagnostics::take_last_crash() {
+            app.last_crash = Some(crash.clone());
+            app.toasts.push(Toast {
+                title: i18n::t!("SteamOxide closed unexpectedly").into(),
+                body: i18n::t!("Send a bug report with the scrubbed crash log?").into(),
+                until: 60.0,
+                report_error: Some((crash, String::new())),
+            });
+        }
+        app.apply_hotkeys();
         app
     }
 
@@ -597,7 +692,47 @@ impl SteamApp {
             title: title.into(),
             body: body.into(),
             until: now + 5.0,
+            report_error: None,
         });
+    }
+
+    pub fn toast_error(
+        &mut self,
+        now: f64,
+        title: impl Into<String>,
+        body: impl Into<String>,
+        raw_error: String,
+    ) {
+        let logs = crate::diagnostics::recent_logs();
+        self.toasts.push(Toast {
+            title: title.into(),
+            body: body.into(),
+            until: now + 10.0,
+            report_error: Some((raw_error, logs)),
+        });
+    }
+
+    pub fn open_report(&mut self, mut error: String, logs: Option<String>) {
+        if error.is_empty() {
+            if let Some(crash) = self.last_crash.take() {
+                error = crash;
+            }
+        } else if self.last_crash.as_deref() == Some(error.as_str()) {
+            self.last_crash = None;
+        }
+        self.report_dialog = Some(ReportDialog {
+            error,
+            note: String::new(),
+            logs: logs.unwrap_or_else(crate::diagnostics::recent_logs),
+            dll_logs: crate::diagnostics::steamclient_log_tail(),
+        });
+    }
+
+    pub fn reveal_window(&mut self, ctx: &egui::Context) {
+        self.hidden = false;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
     }
 
     fn notify(
@@ -832,9 +967,12 @@ impl SteamApp {
                         .filter(|p| matches!(p.stage, crate::launch_popup::Stage::Launching))
                     {
                         Some(p) => p.stage = crate::launch_popup::Stage::Failed(msg.clone()),
-                        None => {
-                            self.toast(now, i18n::t!("Something went wrong"), i18n::tr_dyn(msg))
-                        }
+                        None => self.toast_error(
+                            now,
+                            i18n::t!("Something went wrong"),
+                            i18n::tr_dyn(msg),
+                            msg.clone(),
+                        ),
                     }
                 }
                 Event::ChatAttachmentFailed(msg) => {
@@ -844,14 +982,6 @@ impl SteamApp {
                     if let Some(a) = &mut self.activate {
                         a.busy = false;
                         a.result = Some(r.clone());
-                    }
-                    if r.is_ok() {
-                        self.client.send(Command::SetPersonaState(
-                            self.state
-                                .me()
-                                .map(|m| m.state)
-                                .unwrap_or(self.prefs.persona_state),
-                        ));
                     }
                 }
                 _ => {}
@@ -954,6 +1084,25 @@ impl SteamApp {
                 }
                 Action::MarkRead(id) => {
                     self.state.unread.remove(&id);
+                }
+                Action::ClearNotifications(ts) => {
+                    if self.state.steam_id != 0 {
+                        let entry = self
+                            .prefs
+                            .cleared_notifications_at
+                            .entry(self.state.steam_id)
+                            .or_insert(0);
+                        *entry = (*entry).max(ts);
+                    }
+                    if self
+                        .state
+                        .notifications
+                        .as_ref()
+                        .is_some_and(|n| n.unread > 0)
+                    {
+                        self.client
+                            .send(Command::MarkNotificationsRead { ids: vec![] });
+                    }
                 }
                 Action::MarkGroupRead { group_id, chat_id } => {
                     if let Some(ts) = self.state.mark_group_read(group_id, chat_id) {
@@ -1288,7 +1437,7 @@ impl SteamApp {
             ui.label(w::text_bold(t!("Play anti-cheat games at your own risk"), 20.0, theme.text));
             ui.add_space(6.0);
             for text in [
-                t!("{name} uses anti-cheat. Aurora will start it through the windowless Steam host.", name = name).to_string(),
+                t!("{name} uses anti-cheat. SteamOxide will start it through the windowless Steam host.", name = name).to_string(),
                 t!("The anti-cheat may see this as an unsupported setup. That can mean a kick, a game ban or a Steam (VAC) ban on your account, and bans are usually permanent.").to_string(),
                 t!("Some games won't start, or can't go online, without the official client.").to_string(),
             ] {
@@ -1376,7 +1525,7 @@ impl SteamApp {
     ) {
         while let Ok(request) = self.links.try_recv() {
             let in_game = self.state.phase == Phase::LoggedIn
-                && crate::links::is_aurora_link(&request.arg)
+                && crate::links::is_steamoxide_link(&request.arg)
                 && (self.overlay.is_visible() || self.overlay.game_has_focus(&self.local));
             if in_game {
                 self.overlay.open_for_game_request(ctx);
@@ -1426,7 +1575,7 @@ impl SteamApp {
         use crate::builtin::hub::{HubTab, View};
         let accepts = self.overlay.accepts_game_request(app_id);
         if dialog == "url" {
-            if accepts && crate::links::is_aurora_link(target) {
+            if accepts && crate::links::is_steamoxide_link(target) {
                 self.overlay.open_for_game_request(ctx);
                 let mut routed = Vec::new();
                 self.route_link(ctx, target, &mut routed);
@@ -1559,6 +1708,42 @@ impl SteamApp {
                 }
                 TrayCmd::Friends => self.friends_window.open = true,
                 TrayCmd::Status(s) => self.set_persona_state(s),
+                TrayCmd::Play(id) => {
+                    use crate::builtin::library::MainAction;
+                    let ready =
+                        crate::bigpicture::screens::with_library(self, actions, |lib, cx| {
+                            let ready = lib.main_action(cx, id) == MainAction::Play;
+                            let needs_window = if ready {
+                                lib.run_main_action(cx, id);
+                                lib.launch_dialog_pending()
+                            } else {
+                                true
+                            };
+                            (ready, needs_window)
+                        });
+                    if ready == Some((true, false)) {
+                        let name = self
+                            .local
+                            .games
+                            .iter()
+                            .find(|g| g.app_id == id)
+                            .map(|g| g.name.clone())
+                            .unwrap_or_default();
+                        self.launch_popup = Some(crate::launch_popup::LaunchPopup::new(
+                            id,
+                            name,
+                            ctx.input(|i| i.time),
+                        ));
+                    } else if ready == Some((true, true)) {
+                        self.show_window(ctx, frame, event.activation_token);
+                    } else {
+                        self.show_window(ctx, frame, event.activation_token);
+                        actions.push(Action::Navigate {
+                            page: "library".into(),
+                            arg: Some(id.to_string()),
+                        });
+                    }
+                }
                 TrayCmd::Exit => {
                     if self.downloading() {
                         self.show_window(ctx, frame, event.activation_token);
@@ -1571,6 +1756,15 @@ impl SteamApp {
 }
 
 impl SteamApp {
+    /// Last up to 5 installed, non-hidden games played on this account.
+    pub(crate) fn recent_tray_games(&mut self) -> Vec<(model::AppId, String)> {
+        let mut actions = Vec::new();
+        crate::bigpicture::screens::with_library(self, &mut actions, |lib, cx| {
+            lib.recent_installed_games(cx, 5)
+        })
+        .unwrap_or_default()
+    }
+
     /// A download is running, paused or queued.
     pub(crate) fn shared_flags(&self) -> crate::builtin::settings::SharedFlags {
         self.flags.clone()
@@ -1592,11 +1786,36 @@ impl SteamApp {
 
     /// Exit the app, asking first if a download is in progress (like Steam).
     pub fn request_exit(&mut self, ctx: &egui::Context) {
+        if crate::updater::block_exit_if_installing() {
+            return;
+        }
         if self.downloading() {
             self.confirm_exit = true;
         } else {
             self.exiting = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+
+    /// Stop the running game (if any) and exit SteamOxide.
+    pub fn exit_with_game(&mut self, ctx: &egui::Context) {
+        if let Some(app_id) = self.state.playing {
+            self.client.send(Command::StopGame { app_id });
+        }
+        self.request_exit(ctx);
+    }
+
+    /// Apply configured overlay and screenshot hotkeys to the desktop grabber,
+    /// future game launches, and any live in-game overlay session.
+    pub fn apply_hotkeys(&mut self) {
+        self.overlay.set_hotkey(&self.prefs.overlay_hotkey);
+        let (ov_mods, ov_vk) = crate::overlay::parse_hotkey_vk(&self.prefs.overlay_hotkey)
+            .unwrap_or((client::ingame::wire::MOD_SHIFT, 0x09));
+        let (sh_mods, sh_vk) =
+            crate::overlay::parse_hotkey_vk(&self.prefs.screenshot_hotkey).unwrap_or((0, 0x7B));
+        client::set_overlay_hotkeys(ov_mods, ov_vk, sh_mods, sh_vk);
+        if let Some(s) = &self.overlay.ingame {
+            s.send_config(ov_mods, ov_vk, sh_mods, sh_vk);
         }
     }
 
@@ -1624,7 +1843,7 @@ impl SteamApp {
             ui.set_width(500.0);
             ui.label(ui::widgets::text_bold(i18n::tr("A download is in progress"), 19.0, t.text));
             ui.add_space(10.0);
-            let body = i18n::trf("{game} is still downloading. If you exit, it continues the next time you open Aurora.", &[("game", name.clone())]);
+            let body = i18n::trf("{game} is still downloading. If you exit, it continues the next time you open SteamOxide.", &[("game", name.clone())]);
             ui.add(egui::Label::new(ui::widgets::text(body, 14.0, t.text_dim)).wrap());
             ui.add_space(26.0);
             // No tray icon: the window minimizes instead.
@@ -1764,21 +1983,17 @@ impl eframe::App for SteamApp {
 
     /// Scroll faster than egui's default (Settings → Accessibility → Scroll
     /// speed). Ctrl/Cmd + wheel zooms, so those events stay as they are.
-    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         self.bigpicture.feed_input(raw_input);
-        let speed = self.prefs.scroll_speed;
-        let scale_scroll = (speed - 1.0).abs() >= f32::EPSILON;
-        for event in &mut raw_input.events {
+        let speed = self.prefs.scroll_speed.clamp(0.5, 3.0);
+        ctx.data_mut(|d| d.insert_temp(egui::Id::unique(OtherWindowsScrollSpeed::ID), speed));
+        for event in &raw_input.events {
             if matches!(event, egui::Event::Touch { .. }) {
                 self.bigpicture.system.mark_touchscreen();
-            } else if scale_scroll
-                && let egui::Event::MouseWheel {
-                    delta, modifiers, ..
-                } = event
-                && !modifiers.command
-            {
-                *delta *= speed;
             }
+        }
+        if raw_input.viewport_id == egui::ViewportId::ROOT {
+            scale_wheel(raw_input, speed);
         }
         // After the speed setting: autoscroll's speed follows the pointer.
         if self.bigpicture.active {
@@ -1789,7 +2004,7 @@ impl eframe::App for SteamApp {
         if !self.prefs.smooth_scroll {
             instant_wheel(
                 raw_input,
-                _ctx.options(|o| o.input_options.line_scroll_speed),
+                ctx.options(|o| o.input_options.line_scroll_speed),
             );
         }
     }
@@ -1819,21 +2034,31 @@ impl eframe::App for SteamApp {
         }
         self.last_frame = Some(std::time::Instant::now());
         let ctx = ui.ctx().clone();
+        crate::texture_cache::tick(&ctx);
         self.sync_theme_state(&ctx);
         self.autoscroll.paint(&ctx, self.prefs.theme.accent);
         if self.applied_zoom != self.prefs.zoom {
             ctx.set_zoom_factor(self.prefs.zoom);
             self.applied_zoom = self.prefs.zoom;
         }
-        // Update checks (not in demo/preview runs).
-        if !self.demo {
-            crate::updater::tick(self, &ctx);
-        }
+        // Update checks (automatic checks are skipped in demo/preview runs).
+        crate::updater::tick(self, &ctx);
 
         let mut actions = Vec::new();
         {
-            let f = *self.flags.lock().unwrap();
+            let f = self.flags.lock().unwrap().clone();
+            if self.prefs.overlay_hotkey != f.overlay_hotkey
+                || self.prefs.screenshot_hotkey != f.screenshot_hotkey
+            {
+                self.prefs.overlay_hotkey = f.overlay_hotkey.clone();
+                self.prefs.screenshot_hotkey = f.screenshot_hotkey.clone();
+                self.apply_hotkeys();
+            }
             self.prefs.close_to_tray = f.close_to_tray;
+            if self.prefs.close_steam != f.close_steam {
+                self.prefs.close_steam = f.close_steam;
+                client::set_close_steam(f.close_steam);
+            }
             self.prefs.ask_account = f.ask_account;
             if self.prefs.auto_updates != f.auto_updates {
                 self.client.send(Command::SetAutoDownloads(f.auto_updates));
@@ -2276,6 +2501,7 @@ impl eframe::App for SteamApp {
             0.0
         };
         crate::shell::toasts(self, &ctx, keyboard_inset);
+        crate::shell::report_dialog(self, &ctx);
         crate::builtin::chat_render::show_lightbox(&ctx, &self.prefs.theme);
         if !big_picture || self.bigpicture.is_windowed() {
             if signed_in || self.bigpicture.is_windowed() {
@@ -2693,5 +2919,104 @@ mod memory_trim_tests {
         pending_memory_trim = 1;
         assert!(finish_memory_trim(&ctx, &mut pending_memory_trim));
         assert!(!finish_memory_trim(&ctx, &mut pending_memory_trim));
+    }
+}
+
+fn scale_wheel(raw_input: &mut egui::RawInput, speed: f32) {
+    if (speed - 1.0).abs() <= f32::EPSILON {
+        return;
+    }
+    for event in &mut raw_input.events {
+        if let egui::Event::MouseWheel {
+            delta, modifiers, ..
+        } = event
+        {
+            // Ctrl/Cmd + wheel zooms; leave its speed alone.
+            if !modifiers.command && !modifiers.ctrl {
+                delta.x *= speed;
+                delta.y *= speed;
+            }
+        }
+    }
+}
+
+/// eframe skips `raw_input_hook` for secondary viewports; a plugin sees all of them.
+struct OtherWindowsScrollSpeed;
+
+impl OtherWindowsScrollSpeed {
+    const ID: &str = "scroll_speed";
+}
+
+impl egui::Plugin for OtherWindowsScrollSpeed {
+    fn debug_name(&self) -> &'static str {
+        Self::ID
+    }
+
+    fn input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        if input.viewport_id != egui::ViewportId::ROOT {
+            let speed = ctx
+                .data(|d| d.get_temp(egui::Id::unique(Self::ID)))
+                .unwrap_or(1.0);
+            scale_wheel(input, speed);
+        }
+    }
+}
+
+#[cfg(test)]
+mod scroll_speed_tests {
+    use super::OtherWindowsScrollSpeed;
+    use egui::{
+        Event, Modifiers, MouseWheelSource, MouseWheelUnit, Plugin, RawInput, TouchPhase,
+        ViewportId, vec2,
+    };
+
+    fn wheel(viewport_id: ViewportId, modifiers: Modifiers) -> RawInput {
+        RawInput {
+            viewport_id,
+            events: vec![Event::MouseWheel {
+                unit: MouseWheelUnit::Line,
+                delta: vec2(0.0, 1.0),
+                phase: TouchPhase::Move,
+                source: MouseWheelSource::Unknown,
+                modifiers,
+            }],
+            ..Default::default()
+        }
+    }
+
+    fn dy(input: &RawInput) -> f32 {
+        match input.events[0] {
+            Event::MouseWheel { delta, .. } => delta.y,
+            _ => unreachable!(),
+        }
+    }
+
+    fn scrolled(viewport_id: ViewportId, modifiers: Modifiers) -> f32 {
+        let ctx = egui::Context::default();
+        ctx.data_mut(|d| d.insert_temp(egui::Id::unique(OtherWindowsScrollSpeed::ID), 2.5_f32));
+        let mut input = wheel(viewport_id, modifiers);
+        OtherWindowsScrollSpeed.input_hook(&ctx, &mut input);
+        dy(&input)
+    }
+
+    #[test]
+    fn friends_window_scrolls_at_the_set_speed() {
+        assert_eq!(
+            scrolled(ViewportId::from_hash_of("friends-window"), Modifiers::NONE),
+            2.5
+        );
+    }
+
+    #[test]
+    fn ctrl_wheel_zoom_keeps_its_own_speed() {
+        assert_eq!(
+            scrolled(ViewportId::from_hash_of("friends-window"), Modifiers::CTRL),
+            1.0
+        );
+    }
+
+    #[test]
+    fn main_window_is_left_to_raw_input_hook() {
+        assert_eq!(scrolled(ViewportId::ROOT, Modifiers::NONE), 1.0);
     }
 }

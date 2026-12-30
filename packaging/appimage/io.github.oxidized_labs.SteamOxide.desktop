@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=SteamOxide
+GenericName=Steam client
+Comment=Unofficial Steam client written in Rust
+Exec=steamoxide
+Icon=io.github.oxidized_labs.SteamOxide
+Terminal=false
+Categories=Game;
+StartupWMClass=SteamOxide

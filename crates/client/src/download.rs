@@ -27,6 +27,87 @@ pub struct InstallRequest {
     /// installed (updates), else Windows.
     #[serde(default)]
     pub platform: String,
+    /// Queued automatically rather than requested by the user.
+    #[serde(default)]
+    pub auto: bool,
+    /// Verification found damaged files: check every file even if up to date.
+    #[serde(default)]
+    pub check: bool,
+}
+
+/// Returns whether automatic updates may run at `hour` (0..=23), supporting overnight windows.
+pub(crate) fn in_hours(hours: Option<(u8, u8)>, hour: u8) -> bool {
+    match hours {
+        Some((from, to)) if from < to => (from..to).contains(&hour),
+        Some((from, to)) if from > to => hour >= from || hour < to,
+        _ => true,
+    }
+}
+
+/// Pops the first runnable download, skipping automatic updates outside their hours.
+pub(crate) fn take_next(
+    queue: &mut std::collections::VecDeque<InstallRequest>,
+    in_hours: bool,
+) -> Option<InstallRequest> {
+    let at = queue.iter().position(|q| in_hours || !q.auto)?;
+    queue.remove(at)
+}
+
+/// Shown when the chosen library folder is not writable by this user.
+pub const LIBRARY_READ_ONLY: &str = "SteamOxide can't write to this library folder, so the game would download but never show as installed. Install it in another folder, or give your user account write access to this one.";
+
+/// Returns whether `steamapps` and the game folder (or `common`) are writable.
+pub fn can_install_into(library: &Path, dir: &Path) -> bool {
+    let apps = library.join("steamapps");
+    let common = apps.join("common");
+    if std::fs::create_dir_all(&common).is_err() {
+        return false;
+    }
+    let files = if dir.is_dir() { dir } else { common.as_path() };
+    can_write_in(&apps) && can_write_in(files)
+}
+
+/// Same check as [`can_install_into`] without creating any directories.
+pub fn could_install_into(library: &Path, dir: &Path) -> bool {
+    let apps = library.join("steamapps");
+    if !apps.is_dir() {
+        return apps
+            .ancestors()
+            .skip(1)
+            .find(|a| a.is_dir())
+            .is_some_and(can_write_in);
+    }
+    let common = apps.join("common");
+    let files = if dir.is_dir() {
+        dir
+    } else if common.is_dir() {
+        common.as_path()
+    } else {
+        apps.as_path()
+    };
+    can_write_in(&apps) && (files == apps.as_path() || can_write_in(files))
+}
+
+fn can_write_in(dir: &Path) -> bool {
+    for n in 0..8 {
+        let probe = dir.join(format!(".sirwrite-{}-{n}", std::process::id()));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&probe)
+        {
+            Ok(f) => {
+                drop(f);
+                let _ = std::fs::remove_file(&probe);
+                return true;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                let _ = std::fs::remove_file(&probe);
+            }
+            Err(_) => return false,
+        }
+    }
+    false
 }
 
 /// The build an install or update downloads: the one asked for, else the
@@ -251,12 +332,139 @@ pub(crate) async fn request_code(
     .unwrap_or(0)
 }
 
+/// StateFlags added while patching installed files: corrupt (128) | update started (1024).
+const UPDATING: u64 = 128 | 1024;
+
+/// Shown when a non-journaled in-place update is cancelled after modifying files.
+const HALFWAY: &str =
+    "The update was already changing the game's files. It has to finish before you can play.";
+
+/// Marks a game folder created for an install that has not finished yet.
+const NEW_INSTALL: &str = ".sirnew";
+
+fn app_manifest_path(library: &Path, app_id: AppId) -> PathBuf {
+    library
+        .join("steamapps")
+        .join(format!("appmanifest_{app_id}.acf"))
+}
+
+fn app_state(library: &Path, app_id: AppId, key: &str) -> Option<String> {
+    let doc =
+        vdf::parse(&std::fs::read_to_string(app_manifest_path(library, app_id)).ok()?).ok()?;
+    doc.obj("AppState")?.str(key).map(String::from)
+}
+
+fn is_updating(library: &Path, app_id: AppId) -> bool {
+    app_state(library, app_id, "StateFlags")
+        .and_then(|f| f.parse::<u64>().ok())
+        .is_some_and(|f| f & UPDATING == UPDATING)
+}
+
+fn set_updating(req: &InstallRequest, on: bool) -> std::io::Result<()> {
+    use std::io::Write;
+    let path = app_manifest_path(&req.library, req.app_id);
+    let invalid = |e: String| std::io::Error::new(std::io::ErrorKind::InvalidData, e);
+    let mut doc =
+        vdf::parse(&std::fs::read_to_string(&path)?).map_err(|e| invalid(e.to_string()))?;
+    let state = doc
+        .0
+        .iter_mut()
+        .find(|(k, _)| k.eq_ignore_ascii_case("AppState"))
+        .map(|(_, v)| v);
+    let Some(vdf::Value::Obj(state)) = state else {
+        return Err(invalid("no AppState".into()));
+    };
+    let flags = state.u64("StateFlags").unwrap_or(4);
+    let flags = vdf::Value::Str(
+        (if on {
+            flags | UPDATING
+        } else {
+            flags & !UPDATING
+        })
+        .to_string(),
+    );
+    match state
+        .0
+        .iter_mut()
+        .find(|(k, _)| k.eq_ignore_ascii_case("StateFlags"))
+    {
+        Some((_, v)) => *v = flags,
+        None => state.0.push(("StateFlags".into(), flags)),
+    }
+    let tmp = path.with_extension("acf.tmp");
+    let mut file = std::fs::File::create(&tmp)?;
+    file.write_all(vdf::write(&doc).as_bytes())?;
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(&tmp, &path)
+}
+
+/// Finds the Steam library root containing `dir`, handling nested `installdir` paths.
+fn library_root(dir: &Path) -> &Path {
+    dir.ancestors()
+        .find(|p| {
+            p.file_name()
+                .is_some_and(|n| n.eq_ignore_ascii_case("steamapps"))
+        })
+        .and_then(|p| p.parent())
+        .unwrap_or_else(|| dir.ancestors().nth(3).unwrap_or(dir))
+}
+
+/// Returns true if the game in `dir` has an unfinished in-place update.
+pub(crate) fn half_updated(app_id: AppId, dir: &Path) -> bool {
+    is_updating(library_root(dir), app_id) && depot::patch::begun(dir)
+}
+
+static TAKING_BACK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn take_back(req: &InstallRequest, dir: &Path) -> bool {
+    let _guard = TAKING_BACK.lock().unwrap_or_else(|e| e.into_inner());
+    if !is_updating(&req.library, req.app_id) {
+        let _ = depot::patch::remove_journal(dir);
+        depot::resume::Record::remove(dir);
+        return true;
+    }
+    match depot::patch::undo(dir) {
+        Ok(true) => {
+            if let Err(e) = set_updating(req, false) {
+                tracing::warn!("couldn't update the app manifest of {}: {e}", req.app_id);
+            }
+            true
+        }
+        Ok(false) => false,
+        Err(e) => {
+            tracing::warn!("couldn't take back the update of {}: {e}", req.app_id);
+            false
+        }
+    }
+}
+
+fn is_new_install(installed: &[(u32, u64)], dir: &Path) -> bool {
+    installed.is_empty() && (!dir.exists() || dir.join(NEW_INSTALL).exists())
+}
+
+/// Cleans up files left by a queued download cancelled before restarting.
+pub fn discard(req: &InstallRequest, app: &OwnedApp) {
+    let Ok(folder) = install_folder_name(app) else {
+        return;
+    };
+    let common = req.library.join("steamapps").join("common");
+    let Ok(dir) = depot::install::resolve_inside(&common, &folder) else {
+        return;
+    };
+    if !dir.exists() {
+        return;
+    }
+    let fresh = is_new_install(&installed_manifests(req), &dir);
+    if !fresh {
+        take_back(req, &dir);
+    }
+    remove_unfinished(req, &dir, fresh);
+}
+
 /// Read what's installed now: depot -> manifest id (from the app manifest).
 fn installed_manifests(req: &InstallRequest) -> Vec<(u32, u64)> {
-    let path = req
-        .library
-        .join("steamapps")
-        .join(format!("appmanifest_{}.acf", req.app_id));
+    let path = app_manifest_path(&req.library, req.app_id);
     let Ok(text) = std::fs::read_to_string(path) else {
         return Vec::new();
     };
@@ -296,7 +504,7 @@ pub fn status(app_id: AppId, p: &depot::Progress, speed: u64) -> DownloadStatus 
     }
 }
 
-pub(crate) fn install_folder_name(app: &OwnedApp) -> Result<String, String> {
+pub fn install_folder_name(app: &OwnedApp) -> Result<String, String> {
     if !app.install_dir.is_empty() {
         return depot::install::validate_folder_name(&app.install_dir).map_err(|e| e.to_string());
     }
@@ -323,6 +531,7 @@ pub(crate) fn install_folder_name(app: &OwnedApp) -> Result<String, String> {
 }
 
 /// Run one install/update to completion.
+#[allow(clippy::too_many_arguments)]
 pub async fn run(
     conn: Connection,
     app: OwnedApp,
@@ -331,12 +540,22 @@ pub async fn run(
     cell_id: u32,
     preferred_host: Option<String>,
     owner: u64,
+    patching: depot::Patching,
     progress: Arc<depot::Progress>,
 ) -> Result<depot::Report, String> {
     progress.set_phase(depot::Phase::Preparing);
+    let _ = tokio::task::spawn_blocking(|| drop(TAKING_BACK.lock())).await;
     let folder = install_folder_name(&app)?;
     let common = req.library.join("steamapps").join("common");
     let dir = depot::install::resolve_inside(&common, &folder).map_err(|e| e.to_string())?;
+    if !can_install_into(&req.library, &dir) {
+        tracing::warn!(
+            "can't write to {}: refusing to download {}",
+            req.library.display(),
+            app.app_id
+        );
+        return Err(LIBRARY_READ_ONLY.into());
+    }
     let old = installed_manifests(&req);
     let on_disk: HashSet<u32> = old.iter().map(|(d, _)| *d).collect();
     let depots = pick_depots(&app, &owned, &req, &on_disk);
@@ -351,20 +570,11 @@ pub async fn run(
             app.name
         ));
     }
-    let mut servers = content_servers(&conn, cell_id).await?;
-    // A host the player picked goes first (the others stay as fallbacks).
-    if let Some(host) = preferred_host.filter(|h| depot::cdn::valid_host(h)) {
-        servers.retain(|s| s.host != host);
-        servers.insert(
-            0,
-            depot::Server {
-                host,
-                https: true,
-                load: 0.0,
-            },
-        );
+    let mut cdn = depot::Cdn::new(content_servers(&conn, cell_id).await?);
+    if let Some(host) = preferred_host {
+        cdn = cdn.prefer(&host);
     }
-    let cdn = Arc::new(depot::Cdn::new(servers));
+    let cdn = Arc::new(cdn);
     if cdn.server_count() == 0 {
         return Err("Steam returned no HTTPS content servers".into());
     }
@@ -456,15 +666,41 @@ pub async fn run(
         }
     }
     installed.extend(kept.iter().copied());
-    // A new install creates its folder; an update writes into the game's.
-    let fresh = !dir.exists();
-    let report = match depot::install(cdn, &dir, jobs, progress).await {
+    let fresh = is_new_install(&old, &dir);
+    let marker = dir.join(NEW_INSTALL);
+    if fresh {
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let _ = std::fs::write(&marker, b"");
+    }
+    let mut how = depot::Patching {
+        in_place: patching.in_place && !old.is_empty(),
+        unfinished: is_updating(&req.library, req.app_id),
+        installed_at: app_state(&req.library, req.app_id, "LastUpdated")
+            .and_then(|t| t.parse().ok()),
+        check: req.check,
+        ..patching
+    };
+    if how.in_place
+        && let Err(e) = set_updating(&req, true)
+    {
+        tracing::warn!(
+            "couldn't update the app manifest of {}, building changed files anew: {e}",
+            app.name
+        );
+        how.in_place = false;
+    }
+    let result = depot::update(cdn, &dir, jobs, how, progress).await;
+    if result.is_err() && (how.in_place || how.unfinished) && !depot::patch::begun(&dir) {
+        let _ = set_updating(&req, false);
+    }
+    let report = match result {
         Ok(r) => r,
         Err(depot::Error::Cancelled) => {
-            // Unfinished files are reserved at full size: give the space back.
+            let (at, back) = (dir.clone(), req.clone());
+            let as_before = tokio::task::spawn_blocking(move || take_back(&back, &at))
+                .await
+                .unwrap_or(false);
             remove_unfinished(&req, &dir, fresh);
-            // An update that was adding depots (e.g. DLC): undo those too,
-            // finished files included, so the game is as it was.
             let added: Vec<&depot::Manifest> = manifests
                 .iter()
                 .filter(|m| !on_disk.contains(&m.depot))
@@ -472,7 +708,11 @@ pub async fn run(
             if !fresh && !added.is_empty() {
                 remove_added(&req, &dir, &added, &old);
             }
-            return Err(depot::Error::Cancelled.to_string());
+            return Err(if as_before {
+                depot::Error::Cancelled.to_string()
+            } else {
+                HALFWAY.into()
+            });
         }
         Err(e) => return Err(e.to_string()),
     };
@@ -492,6 +732,7 @@ pub async fn run(
         );
     }
     write_app_manifest(&req, &app, &folder, &installed, need, owner).map_err(|e| e.to_string())?;
+    let _ = std::fs::remove_file(&marker);
     Ok(report)
 }
 
@@ -628,6 +869,7 @@ fn remove_unfinished(req: &InstallRequest, dir: &Path, fresh: bool) {
         }
         return;
     }
+    depot::resume::Record::forget_parts(dir);
     let mut stack = vec![dir.to_path_buf()];
     let mut freed = 0u64;
     while let Some(d) = stack.pop() {
@@ -799,6 +1041,8 @@ mod tests {
             skip_dlc: vec![],
             add_dlc: vec![],
             platform: String::new(),
+            auto: false,
+            check: false,
         };
         let fresh = HashSet::new();
         let ids: Vec<u32> = pick_depots(&app, &HashSet::new(), &req, &fresh)
@@ -920,6 +1164,8 @@ mod tests {
             skip_dlc: vec![],
             add_dlc: vec![],
             platform: String::new(),
+            auto: false,
+            check: false,
         };
         // Fresh install picks only global/unrestricted depots, never Steam China
         // (even through the English language fallback).
@@ -972,6 +1218,8 @@ mod uninstall_tests {
             skip_dlc: vec![],
             add_dlc: vec![],
             platform: String::new(),
+            auto: false,
+            check: false,
         };
 
         for bad_dir in [
@@ -1051,6 +1299,8 @@ mod cancel_tests {
             skip_dlc: vec![],
             add_dlc: vec![],
             platform: String::new(),
+            auto: false,
+            check: false,
         };
         // An update: the finished file stays, the unfinished one goes.
         remove_unfinished(&req, &game, false);
@@ -1114,6 +1364,8 @@ mod cancel_tests {
             skip_dlc: vec![],
             add_dlc: vec![],
             platform: String::new(),
+            auto: false,
+            check: false,
         };
         remove_dropped(&req, &game, &[(77, 1)], &[]);
         assert!(
@@ -1164,5 +1416,125 @@ mod cancel_tests {
             install_folder_name(&mk("", "Half-Life: Source")).unwrap(),
             "Half-Life_ Source"
         );
+    }
+
+    #[test]
+    fn cancelling_a_queued_download_cleans_up_after_a_restart() {
+        let lib = std::env::temp_dir().join(format!("sir-discard-{}", std::process::id()));
+        let game = lib.join("steamapps").join("common").join("Game");
+        let app = OwnedApp {
+            app_id: 7,
+            name: "Game".into(),
+            ..Default::default()
+        };
+        let req = InstallRequest {
+            app_id: 7,
+            library: lib.clone(),
+            steam_root: lib.clone(),
+            branch: "public".into(),
+            language: "english".into(),
+            skip_dlc: vec![],
+            add_dlc: vec![],
+            platform: String::new(),
+            auto: false,
+            check: false,
+        };
+        let leave = |game: &Path| {
+            std::fs::create_dir_all(game).unwrap();
+            std::fs::write(game.join("done.pak"), b"done").unwrap();
+            std::fs::write(game.join("big.pak.sirpart"), b"half").unwrap();
+            std::fs::write(game.join(".sirresume"), b"sirresume 1\n").unwrap();
+        };
+        leave(&game);
+        std::fs::write(game.join(NEW_INSTALL), b"").unwrap();
+        assert!(is_new_install(&[], &game));
+        discard(&req, &app);
+        assert!(!game.exists());
+
+        leave(&game);
+        std::fs::write(
+            lib.join("steamapps").join("appmanifest_7.acf"),
+            "\"AppState\" { \"InstalledDepots\" { \"8\" { \"manifest\" \"1\" } } }",
+        )
+        .unwrap();
+        discard(&req, &app);
+        assert!(game.join("done.pak").exists());
+        assert!(!game.join("big.pak.sirpart").exists() && !game.join(".sirresume").exists());
+
+        std::fs::remove_file(lib.join("steamapps").join("appmanifest_7.acf")).unwrap();
+        assert!(!is_new_install(&[], &game));
+        let _ = std::fs::remove_dir_all(lib);
+    }
+
+    #[test]
+    fn half_updated_handles_nested_installdir() {
+        let lib = std::env::temp_dir().join(format!("sir-half-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&lib);
+        let game = lib
+            .join("steamapps")
+            .join("common")
+            .join("Vendor")
+            .join("Game");
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::write(
+            lib.join("steamapps").join("appmanifest_42.acf"),
+            "\"AppState\" { \"StateFlags\" \"1156\" }",
+        )
+        .unwrap();
+        std::fs::write(game.join(".sirjournal"), b"sirjournal 1\n").unwrap();
+        assert_eq!(library_root(&game), lib.as_path());
+        assert!(half_updated(42, &game));
+        let _ = std::fs::remove_dir_all(&lib);
+    }
+
+    #[test]
+    fn update_hours_and_queue_selection() {
+        assert!(in_hours(None, 0));
+        assert!(in_hours(Some((3, 3)), 15));
+        assert!(in_hours(Some((1, 7)), 1) && in_hours(Some((1, 7)), 6));
+        assert!(!in_hours(Some((1, 7)), 0) && !in_hours(Some((1, 7)), 7));
+        assert!(in_hours(Some((22, 6)), 23) && in_hours(Some((22, 6)), 5));
+        assert!(!in_hours(Some((22, 6)), 12));
+
+        let mk = |app_id, auto| InstallRequest {
+            app_id,
+            library: PathBuf::new(),
+            steam_root: PathBuf::new(),
+            branch: "public".into(),
+            language: "english".into(),
+            skip_dlc: vec![],
+            add_dlc: vec![],
+            platform: String::new(),
+            auto,
+            check: false,
+        };
+        let mut q = std::collections::VecDeque::from([mk(1, true), mk(2, false), mk(3, true)]);
+        assert_eq!(take_next(&mut q, false).unwrap().app_id, 2);
+        assert!(take_next(&mut q, false).is_none());
+        assert_eq!(take_next(&mut q, true).unwrap().app_id, 1);
+        assert_eq!(take_next(&mut q, true).unwrap().app_id, 3);
+    }
+
+    #[test]
+    fn checks_writable_library_folders() {
+        let root = std::env::temp_dir().join(format!("sir-write-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("steamapps").join("common").join("Game");
+        assert!(could_install_into(&root, &dir));
+        assert!(can_install_into(&root, &dir));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let apps = root.join("steamapps");
+            std::fs::set_permissions(&apps, std::fs::Permissions::from_mode(0o555)).unwrap();
+            let ro_ok = could_install_into(&root, &dir);
+            std::fs::set_permissions(&apps, std::fs::Permissions::from_mode(0o755)).unwrap();
+            // Root ignores POSIX read-only bits, so only assert when non-root.
+            // SAFETY: geteuid reads process metadata and has no preconditions.
+            if unsafe { libc::geteuid() } != 0 {
+                assert!(!ro_ok);
+            }
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

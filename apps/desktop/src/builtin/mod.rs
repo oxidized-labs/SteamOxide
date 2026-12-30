@@ -8,11 +8,15 @@ pub mod chat_render;
 pub mod community;
 pub mod community_home;
 pub(crate) mod downloads;
+pub mod emoticons;
 pub mod group_chat;
+pub mod group_settings;
 pub mod hub;
 pub mod inventory;
 pub mod library;
-mod plugins;
+pub(crate) mod library_dynamic;
+pub(crate) mod library_shortcuts;
+pub(crate) mod plugins;
 pub(crate) mod profile;
 mod reviews;
 mod screenshots;
@@ -52,12 +56,13 @@ pub fn registry(
     r.register(screenshots::Screenshots::new(rt.clone(), ctx.clone()));
     r.register(servers::Servers::default());
     r.register(support::Support::default());
-    r.register(plugins::Plugins::new());
+    r.register(plugins::Plugins::new(rt.clone(), ctx.clone()));
     r.register(settings::Settings::new(flags, themes));
     r
 }
 
 /// One row of the library: owned and/or installed.
+#[derive(Clone, Copy)]
 pub struct Entry<'a> {
     pub app_id: model::AppId,
     pub name: &'a str,
@@ -72,11 +77,18 @@ pub fn entries<'a>(state: &'a client::State, local: &'a local::LocalState) -> Ve
     let mut out =
         Vec::with_capacity(state.apps.as_ref().map_or(0, |apps| apps.len()) + installed.len());
     if let Some(apps) = &state.apps {
-        for a in apps.values().filter(|a| !a.is_dlc()) {
+        for a in apps.values() {
+            if a.is_dlc() {
+                continue;
+            }
+            let inst = installed.remove(&a.app_id);
+            if !a.listed() && inst.is_none() {
+                continue;
+            }
             out.push(Entry {
                 app_id: a.app_id,
                 name: &a.name,
-                installed: installed.remove(&a.app_id),
+                installed: inst,
                 owned: Some(a),
             });
         }

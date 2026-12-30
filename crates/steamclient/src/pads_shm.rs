@@ -169,7 +169,7 @@ impl State {
 }
 
 /// Calibration, deadzone, gyro, rumble, and layout preferences shared between
-/// Aurora and the injected `steamclient` DLL.
+/// SteamOxide and the injected `steamclient` DLL.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct PadCalibration {
@@ -676,7 +676,9 @@ mod win_shm {
     }
 }
 
+// Re-exported for crates/client/src/pads.rs (included via #[path]) and tests.
 #[cfg(windows)]
+#[allow(unused_imports)]
 pub use win_shm::{MappedShm, Shm, open_shm, open_shm_with_error};
 
 #[cfg(not(windows))]

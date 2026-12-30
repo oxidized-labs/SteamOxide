@@ -21,11 +21,11 @@ struct ChatLightbox {
 }
 
 fn lightbox_id() -> egui::Id {
-    egui::Id::unique("aurora_chat_image_lightbox")
+    egui::Id::unique("steamoxide_chat_image_lightbox")
 }
 
 fn revealed_id() -> egui::Id {
-    egui::Id::unique("aurora_chat_revealed_images")
+    egui::Id::unique("steamoxide_chat_revealed_images")
 }
 
 fn short_url_label(url: &str) -> String {
@@ -122,7 +122,8 @@ fn media_context_menu(resp: egui::Response, url: &str) {
     });
 }
 
-/// Render selectable chat message text with highlighted, clickable `http(s)://` links.
+/// Render selectable chat message text with quote blocks, emoticons, code/spoiler
+/// tags, and highlighted clickable `http(s)://` links.
 pub fn render_message_text(
     ui: &mut Ui,
     t: &Theme,
@@ -130,6 +131,113 @@ pub fn render_message_text(
     _media: &[ChatMedia],
     text_color: Color32,
 ) -> egui::Response {
+    if let Some((author, body, tail)) = model::chat::parse_leading_quote(text) {
+        let quote_resp = egui::Frame::new()
+            .fill(t.surface)
+            .corner_radius(t.corner_small())
+            .inner_margin(Margin::symmetric(10, 6))
+            .stroke(Stroke::new(1.0, t.border))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let (bar, _) = ui.allocate_exact_size(vec2(3.0, 14.0), Sense::hover());
+                    ui.painter()
+                        .rect_filled(bar, CornerRadius::same(1), t.accent);
+                    if !author.is_empty() {
+                        ui.label(w::text_semibold(&author, 12.0, t.accent_text()));
+                    } else {
+                        ui.label(w::text_semibold(t!("Quote"), 12.0, t.text_dim));
+                    }
+                });
+                ui.add(
+                    egui::Label::new(w::text(body, 13.0, t.text_dim))
+                        .wrap()
+                        .selectable(true),
+                );
+            })
+            .response;
+        if tail.trim().is_empty() {
+            return quote_resp;
+        }
+        ui.add_space(4.0);
+        return render_message_text(ui, t, tail, _media, text_color);
+    }
+
+    if let Some(inner) = text
+        .strip_prefix("[code]")
+        .and_then(|s| s.strip_suffix("[/code]"))
+        .or_else(|| {
+            text.strip_prefix("[pre]")
+                .and_then(|s| s.strip_suffix("[/pre]"))
+        })
+    {
+        return egui::Frame::new()
+            .fill(t.raised)
+            .corner_radius(t.corner_small())
+            .inner_margin(Margin::symmetric(8, 5))
+            .show(ui, |ui| {
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(inner)
+                            .monospace()
+                            .size(13.0)
+                            .color(text_color),
+                    )
+                    .wrap()
+                    .selectable(true),
+                )
+            })
+            .inner;
+    }
+
+    if let Some(inner) = text
+        .strip_prefix("[spoiler]")
+        .and_then(|s| s.strip_suffix("[/spoiler]"))
+    {
+        let id = ui.scope_id().with(("spoiler-reveal", inner));
+        let mut shown = ui.ctx().data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+        let resp = if shown {
+            ui.add(
+                egui::Label::new(w::text(inner, 14.0, text_color))
+                    .wrap()
+                    .sense(Sense::click()),
+            )
+        } else {
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(format!("██ {} ██", t!("Spoiler (click to reveal)")))
+                        .size(13.0)
+                        .background_color(t.surface_hover)
+                        .color(t.text_dim),
+                )
+                .sense(Sense::click()),
+            )
+        };
+        if resp
+            .clone()
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+        {
+            shown = !shown;
+            ui.ctx().data_mut(|d| d.insert_temp(id, shown));
+        }
+        return resp;
+    }
+
+    // Standalone sticker token formatted by `model::chat::parse_message`.
+    if let Some(name) = text
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .and_then(model::chat::sticker_name)
+        && !text.contains(' ')
+    {
+        return super::emoticons::sticker_block(ui, t, name, 128.0);
+    }
+
+    // Inline `:emoticon:` tokens render with real Steam Economy images.
+    if has_emoticon_token(text) {
+        return render_text_with_emoticons(ui, t, text, text_color);
+    }
+
     let url_hits: Vec<(std::ops::Range<usize>, String)> = model::chat::find_http_urls(text)
         .into_iter()
         .filter(|(_, u)| links::validate_http_url(u).is_some())
@@ -252,6 +360,310 @@ pub fn context_menu_items(ui: &mut Ui, _t: &Theme, text: &str, media: &[ChatMedi
             links::open_http(&url);
             ui.close();
         }
+    }
+}
+
+/// Renders clickable reaction pills; returns the toggled reaction `(reaction_type, reaction, add)`.
+pub fn render_reactions(
+    ui: &mut Ui,
+    t: &Theme,
+    reactions: &[model::MessageReaction],
+) -> Option<(i32, String, bool)> {
+    if reactions.is_empty() {
+        return None;
+    }
+    let mut toggled = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+        for rx in reactions {
+            let (rect, resp) = ui.allocate_exact_size(vec2(52.0, 24.0), Sense::click());
+            let bg = if rx.reacted {
+                t.accent.gamma_multiply(0.28)
+            } else if resp.hovered() {
+                t.surface_hover
+            } else {
+                t.surface
+            };
+            let stroke = if rx.reacted { t.accent } else { t.border };
+            ui.painter().rect_filled(rect, CornerRadius::same(12), bg);
+            ui.painter().rect_stroke(
+                rect,
+                CornerRadius::same(12),
+                Stroke::new(1.0, stroke),
+                egui::StrokeKind::Inside,
+            );
+            let icon_rect = Rect::from_min_size(rect.min + vec2(6.0, 3.0), vec2(18.0, 18.0));
+            if rx.reaction_type == 2 {
+                super::emoticons::sticker_cell(ui, t, icon_rect, &rx.reaction);
+            } else if model::chat::emoticon_name(&rx.reaction).is_some()
+                && rx.reaction.is_ascii()
+                && rx
+                    .reaction
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+            {
+                super::emoticons::cell(ui, t, icon_rect, &rx.reaction);
+            } else {
+                ui.painter().text(
+                    icon_rect.center(),
+                    Align2::CENTER_CENTER,
+                    &rx.reaction,
+                    w::font(13.0),
+                    t.text,
+                );
+            }
+            ui.painter().text(
+                egui::pos2(icon_rect.right() + 6.0, rect.center().y),
+                Align2::LEFT_CENTER,
+                rx.count.to_string(),
+                w::font(12.0),
+                if rx.reacted {
+                    t.accent_text()
+                } else {
+                    t.text_dim
+                },
+            );
+            if resp
+                .on_hover_text(&rx.reaction)
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+            {
+                toggled = Some((rx.reaction_type, rx.reaction.clone(), !rx.reacted));
+            }
+        }
+    });
+    toggled
+}
+
+/// Emoticon and sticker picker popup; returns text to append/send.
+pub fn emoticon_picker(
+    ui: &mut Ui,
+    t: &Theme,
+    emotes: &model::Emoticons,
+) -> Option<(String, bool)> {
+    let tab_id = egui::Id::unique("chat-emote-picker-tab");
+    let query_id = egui::Id::unique("chat-emote-picker-query");
+    let mut stickers = ui
+        .ctx()
+        .data(|d| d.get_temp::<bool>(tab_id))
+        .unwrap_or(false);
+    let mut query = ui
+        .ctx()
+        .data(|d| d.get_temp::<String>(query_id))
+        .unwrap_or_default();
+    let mut picked = None;
+    ui.set_min_width(280.0);
+    ui.horizontal(|ui| {
+        if ui.selectable_label(!stickers, t!("Emoticons")).clicked() {
+            stickers = false;
+            ui.ctx().data_mut(|d| d.insert_temp(tab_id, false));
+        }
+        if ui.selectable_label(stickers, t!("Stickers")).clicked() {
+            stickers = true;
+            ui.ctx().data_mut(|d| d.insert_temp(tab_id, true));
+        }
+    });
+    if ui
+        .add(
+            egui::TextEdit::singleline(&mut query)
+                .hint_text(t!("Filter…"))
+                .desired_width(f32::INFINITY),
+        )
+        .changed()
+    {
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(query_id, query.clone()));
+    }
+    let q = query.trim().to_ascii_lowercase();
+    ui.separator();
+    egui::ScrollArea::vertical()
+        .max_height(220.0)
+        .show(ui, |ui| {
+            if stickers {
+                let items: Vec<_> = emotes
+                    .stickers
+                    .iter()
+                    .filter(|s| q.is_empty() || s.name.to_ascii_lowercase().contains(&q))
+                    .take(120)
+                    .collect();
+                if items.is_empty() {
+                    ui.label(w::text(t!("No stickers available."), 12.5, t.text_faint));
+                } else {
+                    ui.horizontal_wrapped(|ui| {
+                        for s in items {
+                            let (r, resp) =
+                                ui.allocate_exact_size(vec2(52.0, 52.0), Sense::click());
+                            if resp.hovered() {
+                                ui.painter()
+                                    .rect_filled(r, t.corner_small(), t.surface_hover);
+                            }
+                            super::emoticons::sticker_cell(ui, t, r.shrink(4.0), &s.name);
+                            if resp
+                                .on_hover_text(&s.name)
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .clicked()
+                            {
+                                picked = Some((model::chat::sticker(&s.name), true));
+                            }
+                        }
+                    });
+                }
+            } else {
+                let items: Vec<_> = emotes
+                    .emoticons
+                    .iter()
+                    .filter(|e| q.is_empty() || e.name.to_ascii_lowercase().contains(&q))
+                    .take(160)
+                    .collect();
+                if items.is_empty() {
+                    ui.label(w::text(t!("No emoticons available."), 12.5, t.text_faint));
+                } else {
+                    ui.horizontal_wrapped(|ui| {
+                        for e in items {
+                            let (r, resp) =
+                                ui.allocate_exact_size(vec2(30.0, 30.0), Sense::click());
+                            if resp.hovered() {
+                                ui.painter()
+                                    .rect_filled(r, t.corner_small(), t.surface_hover);
+                            }
+                            super::emoticons::cell(ui, t, r.shrink(3.0), &e.name);
+                            if resp
+                                .on_hover_text(format!(":{}:", e.name))
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .clicked()
+                            {
+                                picked = Some((format!(":{}:", e.name), false));
+                            }
+                        }
+                    });
+                }
+            }
+        });
+    picked
+}
+
+fn has_emoticon_token(text: &str) -> bool {
+    let mut rest = text;
+    while let Some(start) = rest.find(':') {
+        let after = &rest[start + 1..];
+        if let Some(end) = after.find(':') {
+            let name = &after[..end];
+            if !name.is_empty()
+                && name.len() <= 40
+                && name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+            {
+                return true;
+            }
+            rest = &after[end..];
+        } else {
+            break;
+        }
+    }
+    false
+}
+
+fn render_text_with_emoticons(
+    ui: &mut Ui,
+    t: &Theme,
+    text: &str,
+    text_color: Color32,
+) -> egui::Response {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
+        let mut rest = text;
+        while let Some(start) = rest.find(':') {
+            if start > 0 {
+                render_plain_segment(ui, t, &rest[..start], text_color);
+            }
+            let after = &rest[start + 1..];
+            if let Some(end) = after.find(':') {
+                let name = &after[..end];
+                if !name.is_empty()
+                    && name.len() <= 40
+                    && name
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+                {
+                    super::emoticons::inline(ui, t, name, 22.0, false);
+                    rest = &after[end + 1..];
+                    continue;
+                }
+            }
+            ui.scope(|ui| {
+                ui.style_mut().interaction.selectable_labels = true;
+                ui.add(
+                    egui::Label::new(w::text(":", 14.0, text_color))
+                        .wrap()
+                        .selectable(true),
+                );
+            });
+            rest = after;
+        }
+        if !rest.is_empty() {
+            render_plain_segment(ui, t, rest, text_color);
+        }
+    })
+    .response
+}
+
+fn render_plain_segment(ui: &mut Ui, t: &Theme, segment: &str, text_color: Color32) {
+    let url_hits: Vec<(std::ops::Range<usize>, String)> = model::chat::find_http_urls(segment)
+        .into_iter()
+        .filter(|(_, u)| links::validate_http_url(u).is_some())
+        .collect();
+    if url_hits.is_empty() {
+        ui.scope(|ui| {
+            ui.style_mut().interaction.selectable_labels = true;
+            ui.add(
+                egui::Label::new(w::text(segment, 14.0, text_color))
+                    .wrap()
+                    .selectable(true),
+            );
+        });
+        return;
+    }
+    let mut cursor = 0;
+    for (range, url) in url_hits {
+        if range.start > cursor {
+            let chunk = &segment[cursor..range.start];
+            ui.scope(|ui| {
+                ui.style_mut().interaction.selectable_labels = true;
+                ui.add(
+                    egui::Label::new(w::text(chunk, 14.0, text_color))
+                        .wrap()
+                        .selectable(true),
+                );
+            });
+        }
+        let link = ui
+            .add(
+                egui::Label::new(
+                    egui::RichText::new(&segment[range.clone()])
+                        .size(14.0)
+                        .color(t.accent_text())
+                        .underline(),
+                )
+                .sense(Sense::click()),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(&url);
+        if link.clicked() {
+            links::open_http(&url);
+        }
+        cursor = range.end;
+    }
+    if cursor < segment.len() {
+        let tail = &segment[cursor..];
+        ui.scope(|ui| {
+            ui.style_mut().interaction.selectable_labels = true;
+            ui.add(
+                egui::Label::new(w::text(tail, 14.0, text_color))
+                    .wrap()
+                    .selectable(true),
+            );
+        });
     }
 }
 
@@ -424,7 +836,7 @@ pub fn show_lightbox(ctx: &egui::Context, t: &Theme) {
 
     let screen = ctx.content_rect();
     let mut close = false;
-    egui::Area::new(egui::Id::unique("aurora_chat_image_lightbox_area"))
+    egui::Area::new(egui::Id::unique("steamoxide_chat_image_lightbox_area"))
         .order(egui::Order::Foreground)
         .fixed_pos(screen.min)
         .show(ctx, |ui| {

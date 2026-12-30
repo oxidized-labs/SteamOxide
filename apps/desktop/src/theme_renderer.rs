@@ -1,7 +1,7 @@
 //! Generic `egui` renderer for declarative [`themes::Node`] UI trees.
 //!
 //! Renders any theme's `layout.shell` and `layout.library` trees using the
-//! CSS-like box model (`NodeStyle`) and Aurora's built-in interactive widgets.
+//! CSS-like box model (`NodeStyle`) and SteamOxide's built-in interactive widgets.
 
 use crate::app::SteamApp;
 use client::Command;
@@ -212,6 +212,8 @@ fn icon_for_name(name: &str) -> &str {
         "tag" => icons::TAG,
         "plugs" | "plugins" => icons::PLUGS,
         "refresh" => icons::REFRESH,
+        "warning" => icons::WARNING,
+        "folder" => icons::FOLDER,
         "users" | "friends" => icons::USERS,
         "users_three" | "community" => icons::USERS_THREE,
         "power" | "exit" => icons::POWER,
@@ -363,6 +365,13 @@ fn dispatch_shell_action(app: &mut SteamApp, ui: &Ui, actions: &mut Vec<Action>,
             "back" => app.go_back(),
             "forward" => app.go_forward(),
             "check_updates" => crate::updater::check(ui.ctx().clone(), true),
+            "report_issue" => app.open_report(String::new(), None),
+            "open_logs" => {
+                if let Some(dir) = crate::diagnostics::logs_dir() {
+                    let _ = std::fs::create_dir_all(&dir);
+                    local::open_folder(&dir);
+                }
+            }
             "logout" => app.client.send(Command::LogOut),
             "exit" => app.request_exit(ui.ctx()),
             "window:close" => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
@@ -399,7 +408,7 @@ fn interpolate_shell_text(app: &SteamApp, template: &str) -> String {
             .state
             .apps
             .as_ref()
-            .map(|a| a.values().filter(|o| !o.is_dlc()).count())
+            .map(|a| a.values().filter(|o| o.listed()).count())
             .unwrap_or(app.local.games.len());
         text = text.replace("{total_games}", &total.to_string());
     }
@@ -978,9 +987,10 @@ fn render_shell_node(rctx: &mut ShellRenderCtx<'_, '_, '_>, ui: &mut Ui, node: &
             highlight_unread_bg,
             style,
         } => {
-            let Some(data) = &rctx.app.state.notifications else {
+            let Some(raw) = &rctx.app.state.notifications else {
                 return;
             };
+            let data = crate::shell::visible_notifications(rctx.app, raw);
             let waiting = data.pending_gifts + data.pending_friends + data.confirmations;
             let badge = (data.unread + waiting) as usize;
             let sz = (*size).max(20.0);
@@ -1039,7 +1049,7 @@ fn render_shell_node(rctx: &mut ShellRenderCtx<'_, '_, '_>, ui: &mut Ui, node: &
             let r = resp
                 .on_hover_text(t!("Notifications"))
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
-            crate::shell::notifications_popup(rctx.app, &r, &t, data, rctx.actions);
+            crate::shell::notifications_popup(rctx.app, &r, &t, &data, rctx.actions);
         }
 
         Node::FriendsButton { icon, size, style } => {

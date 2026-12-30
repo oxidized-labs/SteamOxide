@@ -3,7 +3,7 @@
 //! XInput can't see, which the app reads with SDL3: see pads.rs); which
 //! button does which action comes from the game's Steam Input bindings (a controller_mappings VDF:
 //! the player's configuration, the one the game ships, or the game's
-//! official one), which Aurora finds like Steam's client does.
+//! official one), which SteamOxide finds like Steam's client does.
 //!
 //! Without bindings no controller is reported, so the game uses its own
 //! controller support, as it would without Steam Input. Gyro, trackpads,
@@ -351,10 +351,10 @@ fn origin_text(o: i32) -> &'static str {
 enum LoadState {
     #[default]
     Idle,
-    Loading(Instant),
+    Loading,
     Loaded,
     Absent,
-    TransientError(Instant),
+    TransientError,
 }
 
 #[derive(Default)]
@@ -487,7 +487,7 @@ pub(crate) fn load() {
     START.call_once(|| {
         {
             let mut s = st();
-            s.load_state = LoadState::Loading(Instant::now());
+            s.load_state = LoadState::Loading;
         }
         let spawned = std::thread::Builder::new()
             .name("controller-layout".into())
@@ -497,8 +497,8 @@ pub(crate) fn load() {
                     fn drop(&mut self) {
                         if !self.0 {
                             let mut s = st();
-                            if matches!(s.load_state, LoadState::Loading(_)) {
-                                s.load_state = LoadState::TransientError(Instant::now());
+                            if matches!(s.load_state, LoadState::Loading) {
+                                s.load_state = LoadState::TransientError;
                             }
                             LOAD_CV.notify_all();
                         }
@@ -528,7 +528,7 @@ pub(crate) fn load() {
                         }
                         Some(Reply::Ok) => {}
                         _ if known_revision.is_none() => {
-                            // Older Aurora builds only answer the legacy request.
+                            // Older SteamOxide builds only answer the legacy request.
                             match crate::ipc::request(Request::InputConfig) {
                                 Some(Reply::InputConfig { bindings, source }) => {
                                     let has = replace(&bindings, &source);
@@ -545,7 +545,7 @@ pub(crate) fn load() {
                                 }
                                 _ => {
                                     let mut s = st();
-                                    s.load_state = LoadState::TransientError(Instant::now());
+                                    s.load_state = LoadState::TransientError;
                                     drop(s);
                                     LOAD_CV.notify_all();
                                 }
@@ -555,7 +555,7 @@ pub(crate) fn load() {
                             // Stop keyboard/mouse output if the session disappeared.
                             replace("", "");
                             let mut s = st();
-                            s.load_state = LoadState::TransientError(Instant::now());
+                            s.load_state = LoadState::TransientError;
                             drop(s);
                             LOAD_CV.notify_all();
                             known_revision = None;
@@ -575,7 +575,7 @@ pub(crate) fn load() {
             });
         if spawned.is_err() {
             let mut s = st();
-            s.load_state = LoadState::TransientError(Instant::now());
+            s.load_state = LoadState::TransientError;
             LOAD_CV.notify_all();
         }
     });
@@ -735,10 +735,10 @@ extern "C" fn connected(_t: This, out: *mut u64) -> i32 {
     let mut s = st();
     // Avoid returning 0 on the very first frame right after Init() while the
     // background IPC fetch is still in flight.
-    if !has_bindings(&s) && matches!(s.load_state, LoadState::Loading(_)) && !s.waited_once {
+    if !has_bindings(&s) && matches!(s.load_state, LoadState::Loading) && !s.waited_once {
         s.waited_once = true;
         let deadline = Instant::now() + Duration::from_millis(400);
-        while !has_bindings(&s) && matches!(s.load_state, LoadState::Loading(_)) {
+        while !has_bindings(&s) && matches!(s.load_state, LoadState::Loading) {
             let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
                 break;
             };
@@ -1144,7 +1144,7 @@ mod tests {
     #[test]
     fn manifest_path_loads_adjacent_xbox_bindings() {
         let dir =
-            std::env::temp_dir().join(format!("aurora-input-manifest-{}", std::process::id()));
+            std::env::temp_dir().join(format!("steamoxide-input-manifest-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let xbox_vdf = dir.join("xbox.vdf");

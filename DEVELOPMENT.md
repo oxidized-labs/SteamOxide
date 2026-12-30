@@ -1,6 +1,6 @@
 # Development
 
-This guide covers setting up a Linux development environment for Aurora,
+This guide covers setting up a Linux development environment for SteamOxide,
 running focused and workspace-wide checks, isolating parallel AI agent sessions,
 and cross-building the Proton `steamclient` DLLs.
 
@@ -56,7 +56,7 @@ cargo xtask check
 cargo xtask install-hooks
 
 # Build all Linux runtime artifacts
-cargo build --locked -p aurora -p steamhost -p vk_overlay -p gl_overlay -p html_shim -p html_helper
+cargo build --locked -p steamoxide -p steamhost -p vk_overlay -p gl_overlay -p html_shim -p html_helper
 
 # Fast check on a single crate while editing
 cargo check --locked -p client
@@ -91,7 +91,7 @@ To hide the one-time Wave 2 formatting commit from `git blame`, configure:
 git config blame.ignoreRevsFile .git-blame-ignore-revs
 ```
 
-## Running Aurora safely in `--demo` mode
+## Running SteamOxide safely in `--demo` mode
 
 Use `--demo --separate` with disposable XDG directories so testing never reads
 or modifies your real Steam session, tokens, or settings:
@@ -101,7 +101,7 @@ TMP_XDG="$(mktemp -d)"
 XDG_CONFIG_HOME="$TMP_XDG/config" \
 XDG_DATA_HOME="$TMP_XDG/data" \
 XDG_CACHE_HOME="$TMP_XDG/cache" \
-  cargo run --locked -p aurora -- --demo --separate
+  cargo run --locked -p steamoxide -- --demo --separate
 ```
 
 You can jump directly to a specific page at startup for UI checks:
@@ -110,7 +110,7 @@ You can jump directly to a specific page at startup for UI checks:
 XDG_CONFIG_HOME="$TMP_XDG/config" \
 XDG_DATA_HOME="$TMP_XDG/data" \
 XDG_CACHE_HOME="$TMP_XDG/cache" \
-  cargo run --locked -p aurora -- --demo --separate --page=store
+  cargo run --locked -p steamoxide -- --demo --separate --page=store
 ```
 
 Clean up `$TMP_XDG` after testing. Never commit live Steam tokens, account
@@ -124,14 +124,14 @@ When two developers or multiple AI agent sessions work concurrently:
    main checkout:
 
    ```bash
-   git worktree add ../aurora-task-xyz -b feat/task-xyz
+   git worktree add ../steamoxide-task-xyz -b feat/task-xyz
    ```
 
 2. **Dedicated `CARGO_TARGET_DIR` per agent.** Prevent `Waiting for file lock on
    build directory` stalls between a human build and an agent build:
 
    ```bash
-   export CARGO_TARGET_DIR="/tmp/aurora-target-agent-$USER"
+   export CARGO_TARGET_DIR="/tmp/steamoxide-target-agent-$USER"
    ```
 
 3. **Machine-specific agent notes.** Shared project instructions live in
@@ -149,9 +149,12 @@ When two developers or multiple AI agent sessions work concurrently:
 
 ## Packaging and releases
 
-Linux packages (Arch `.pkg.tar.zst`, `.deb`, `.rpm`, AppImage, Flatpak, tarball,
-and `scripts/install.sh`) are built by [.github/workflows/release.yml](.github/workflows/release.yml)
-and [.github/workflows/build.yml](.github/workflows/build.yml).
+Follow the [release checklist](CONTRIBUTING.md#publish-a-new-version) to
+prepare and publish a version, including the first stable release.
+
+[Release](.github/workflows/release.yml) builds and publishes the Linux
+packages, tarball and installer. [Build](.github/workflows/build.yml)
+creates a preview tarball and checksum without publishing a release.
 
 Release builds run on Ubuntu 22.04 and assert that all Linux ELF artifacts stay
 at or below `GLIBC_2.35` so binaries run on Ubuntu 22.04, Mint 21, and Debian
@@ -159,11 +162,13 @@ at or below `GLIBC_2.35` so binaries run on Ubuntu 22.04, Mint 21, and Debian
 
 ## Commit and pull request workflow
 
-- Follow Conventional Commits: `feat:`, `fix:`, `perf:`, `ui:`, `i18n:`,
+- Create a separate branch from `main` for each feature.
+- Write commit messages and PR titles in English using Conventional Commits: `feat:`, `fix:`, `perf:`, `ui:`, `i18n:`,
   `docs:`, `chore:`, `ci:`, `refactor:`, `test:` (optional scope in
   parentheses, e.g. `fix(vk_overlay): ...`).
-- All changes to `main` go through a squash-merged PR; the PR title becomes the
-  changelog line.
+- All changes to `main` go through a PR. Use **Squash and merge** (PR title,
+  blank body) so Release Please generates one clean changelog entry per PR
+  without duplicates. Never create a merge commit or rebase-merge.
 - Fill out [.github/pull_request_template.md](.github/pull_request_template.md)
   with user impact, cause, regression/verification evidence, and any pending
   manual or hardware/Proton checks.

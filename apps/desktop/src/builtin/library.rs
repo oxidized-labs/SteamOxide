@@ -28,6 +28,8 @@ use ui::{Theme, icons, widgets as w};
 struct GameSettings {
     /// Extra launch arguments.
     args: String,
+    /// Optional index into `OwnedApp::launch` selected by the player.
+    launch_index: Option<usize>,
     /// DLC the user turned off.
     disabled_dlc: BTreeSet<AppId>,
     /// DLC the user turned on after installing (added on the next update).
@@ -48,12 +50,17 @@ struct GameSettings {
     notes: String,
     /// Steam Cloud turned off for this game (on by default, like Steam).
     cloud_off: bool,
+    /// Player-defined Workshop addon load order (item IDs).
+    workshop_order: Vec<u64>,
+    /// Workshop addons toggled off without unsubscribing.
+    workshop_disabled: BTreeSet<u64>,
 }
 
 impl Default for GameSettings {
     fn default() -> Self {
         Self {
             args: String::new(),
+            launch_index: None,
             disabled_dlc: BTreeSet::new(),
             enabled_dlc: BTreeSet::new(),
             branch: String::new(),
@@ -65,6 +72,8 @@ impl Default for GameSettings {
             language: String::new(),
             notes: String::new(),
             cloud_off: false,
+            workshop_order: Vec::new(),
+            workshop_disabled: BTreeSet::new(),
         }
     }
 }
@@ -96,7 +105,8 @@ fn is_steam_drm(mode: &client::LaunchMode) -> bool {
 }
 
 /// Library filters like Steam's: any choice within a group, every group must match.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(default)]
 struct AdvFilters {
     /// 0 installed, 1 not installed, 2 played, 3 never played.
     play: BTreeSet<u8>,
@@ -158,6 +168,9 @@ struct Collection {
     /// Set when it came from Steam (its id there), so it stays in step.
     #[serde(default)]
     steam_id: Option<String>,
+    /// Present for dynamic collections backed by Steam `filterSpec`.
+    #[serde(default)]
+    filter: Option<client::collections::DynamicFilter>,
 }
 
 /// A launch held back because saves changed both here and in Steam Cloud.
@@ -197,6 +210,11 @@ struct Saved {
     recent_order: bool,
     /// Last selected sort order in the library view.
     sort: Sort,
+    /// "Installed games first" turned off (stored inverted so missing means on).
+    installed_mixed: bool,
+    /// Saved filter popup choices and "Ready to play" toggle.
+    filters: AdvFilters,
+    ready_only: bool,
     /// Collections as Steam last had them, for the account they belong to:
     /// the base of the three-way merge at sign-in.
     collections_base: Option<(u64, client::collections::Collections)>,
@@ -204,6 +222,8 @@ struct Saved {
     through_steam: bool,
     /// Kept across restarts so a shortcut still appears if the app was
     /// closed during the download.
+    #[serde(default)]
+    seen_news: BTreeSet<String>,
     pending_shortcuts: BTreeMap<AppId, std::path::PathBuf>,
 }
 
@@ -230,6 +250,7 @@ enum MenuAct {
     Restore,
     Uninstall,
     Store,
+    CopyTitle,
     Help,
     Properties,
     ToggleCollection(usize),
@@ -271,6 +292,12 @@ pub(crate) enum Setup {
     Queued,
     Downloading(model::DownloadStatus),
     Installed,
+}
+
+/// The two fields the library needs from the account's play history.
+struct PlayStats {
+    last_played: Option<u64>,
+    minutes: u64,
 }
 
 /// A game's main button, see [`Library::main_action`].
@@ -319,7 +346,7 @@ pub type SharedLibraryLayout = Arc<Mutex<Vec<themes::Node>>>;
 
 #[derive(Default)]
 pub struct Library {
-    /// Declarative library layout tree from the active theme (empty = default Aurora library).
+    /// Declarative library layout tree from the active theme (empty = default SteamOxide library).
     layout: Option<SharedLibraryLayout>,
     /// This frame's downloads (paused?) and queue, for the right-click menu.
     downloading: HashMap<AppId, bool>,
@@ -393,6 +420,12 @@ pub struct Library {
     cloud_delete: Option<(AppId, Vec<String>, String)>,
     /// A right-click menu choice, applied after the frame's drawing.
     menu_request: Option<(AppId, MenuAct)>,
+    /// Text queued to be copied to the clipboard on the next UI pass.
+    pending_copy: Option<String>,
+    /// Account play history indexed by app ID for O(1) sorting and filtering.
+    play_history: HashMap<AppId, PlayStats>,
+    /// Installed games are NOT listed before the others when true.
+    installed_mixed: bool,
     /// Games to put on the desktop once installed, with their library folder.
     shortcut_after_install: BTreeMap<AppId, std::path::PathBuf>,
     seen_finished: BTreeSet<AppId>,
@@ -403,6 +436,10 @@ pub struct Library {
     preferred_copy_request_id: u64,
     /// A Family load initiated by the game page is still pending.
     family_loading: bool,
+    /// When each game's friends gameplay info was last requested.
+    asked_friends_play: BTreeMap<AppId, std::time::Instant>,
+    /// News post IDs opened in the reader (persisted across restarts).
+    pub(super) seen_news: BTreeSet<String>,
     /// Sidebar grouped by recent activity instead of the theme's grouping.
     recent_order: bool,
     /// Backfilled `steam_app_id` from `shortcuts.vdf` for legacy non-Steam games.
@@ -419,7 +456,7 @@ impl Extension for Library {
         Manifest {
             id: "library",
             name: "Library",
-            author: "Aurora",
+            author: "SteamOxide",
             description: "Your games, owned and installed",
             core: true,
             ..Manifest::DEFAULT
@@ -572,6 +609,8 @@ impl Extension for Library {
                 Err(e) => ctx.toast(i18n::tr_dyn(e)),
             },
             client::Event::LoggedIn { steam_id, .. } => {
+                self.refresh_play_history(ctx.state);
+                self.asked_friends_play.clear();
                 self.family_loading = false;
                 self.preferred_copy = None;
                 self.pending_preferred_copy = None;
@@ -585,10 +624,14 @@ impl Extension for Library {
                     language: i18n::language().steam_name().into(),
                 });
             }
-            client::Event::LoggedOut { .. } => {
+            client::Event::LoggedOut { .. } | client::Event::LoginFailed(_) => {
+                self.play_history.clear();
                 self.family_loading = false;
                 self.preferred_copy = None;
                 self.pending_preferred_copy = None;
+            }
+            client::Event::PlayerGames { steam_id, .. } if *steam_id == ctx.state.steam_id => {
+                self.refresh_play_history(ctx.state);
             }
             client::Event::Family { steam_id, .. } if ctx.state.steam_id == *steam_id => {
                 self.family_loading = false;
@@ -701,7 +744,7 @@ impl Extension for Library {
                         ctx.act(extensions::Action::ReloadLocal);
                         self.shortcut_for_finished(ctx, *app_id);
                     }
-                    Err(e) => ctx.toast(t!("Download failed: {error}", error = e)),
+                    Err(e) => ctx.toast(t!("Download failed: {error}", error = i18n::tr_dyn(e))),
                 }
             }
         }
@@ -709,6 +752,9 @@ impl Extension for Library {
 
     fn page(&mut self, _page: &str, ui: &mut Ui, ctx: &mut Ctx) {
         self.suppress_nav = None;
+        if let Some(text) = self.pending_copy.take() {
+            ui.ctx().copy_text(text);
+        }
         let t = ctx.theme.clone();
         self.finish_uninstalls(ctx);
         if !self.uninstalling.is_empty()
@@ -865,8 +911,17 @@ impl Extension for Library {
             &mut show,
         );
         self.hide_collections = !show;
+        let mut first = !self.installed_mixed;
+        super::settings::switch(
+            ui,
+            &t,
+            t!("Installed games first"),
+            t!("List installed games above uninstalled ones in the library."),
+            &mut first,
+        );
+        self.installed_mixed = !first;
         if let Some(flags) = &self.flags {
-            let mut f = *flags.lock().unwrap();
+            let mut f = flags.lock().unwrap().clone();
             super::settings::switch(
                 ui,
                 &t,
@@ -881,7 +936,7 @@ impl Extension for Library {
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
                     ui.label(w::text_medium(t!("Non-Steam games from Steam"), 14.0, t.text));
-                    ui.add(egui::Label::new(w::text(t!("Adds the non-Steam games you added in the official Steam client (shortcuts.vdf) to Aurora's library."), 12.5, t.text_dim)).wrap());
+                    ui.add(egui::Label::new(w::text(t!("Adds the non-Steam games you added in the official Steam client (shortcuts.vdf) to SteamOxide's library."), 12.5, t.text_dim)).wrap());
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if w::button(ui, &t, Some(icons::DOWNLOAD), t!("Import"), w::Kind::Secondary, w::Size::Sm).clicked() {
@@ -900,7 +955,7 @@ impl Extension for Library {
                 &t,
                 t!("Start games through the official Steam client"),
                 t!(
-                    "Aurora uses the windowless Steam host by default. Turn this on for games that need the official Steam client."
+                    "SteamOxide uses the windowless Steam host by default. Turn this on for games that need the official Steam client."
                 ),
                 &mut self.through_steam,
             );
@@ -922,9 +977,13 @@ impl Extension for Library {
             collapsed_groups: self.collapsed_groups.clone(),
             recent_order: self.recent_order,
             sort: self.sort,
+            installed_mixed: self.installed_mixed,
+            filters: self.adv.clone(),
+            ready_only: self.filter == Filter::Installed,
             collections_base: self.collections_base.clone(),
             through_steam: self.through_steam,
             pending_shortcuts: self.shortcut_after_install.clone(),
+            seen_news: self.seen_news.clone(),
         })
         .ok()
     }
@@ -948,12 +1007,20 @@ impl Extension for Library {
         self.collapsed_groups = saved.collapsed_groups;
         self.recent_order = saved.recent_order;
         self.sort = saved.sort;
+        self.installed_mixed = saved.installed_mixed;
+        self.adv = saved.filters;
+        self.filter = if saved.ready_only {
+            Filter::Installed
+        } else {
+            Filter::All
+        };
         self.collections_base = saved.collections_base;
         self.through_steam = saved.through_steam;
         client::launch_through_steam(self.through_steam);
         self.sync_controller_overrides();
         self.sync_overlay_overrides();
         self.shortcut_after_install = saved.pending_shortcuts;
+        self.seen_news = saved.seen_news;
     }
 }
 
@@ -1038,6 +1105,28 @@ impl Library {
 
     /// Favorites, Hidden and the collections as Steam ids → contents. Gives
     /// collections made here a Steam id first.
+    /// Whether the user hid this game from the library.
+    pub(crate) fn is_hidden(&self, id: AppId) -> bool {
+        self.hidden.contains(&id)
+    }
+
+    /// Up to `limit` installed, non-hidden games sorted by last played descending.
+    pub(crate) fn recent_installed_games(&self, ctx: &Ctx, limit: usize) -> Vec<(AppId, String)> {
+        let mut rows: Vec<(u64, AppId, String)> = ctx
+            .local
+            .games
+            .iter()
+            .filter(|g| !self.hidden.contains(&g.app_id) && g.install_dir.is_dir())
+            .filter_map(|g| {
+                let played = g.last_played.unwrap_or(0);
+                (played > 0).then(|| (played, g.app_id, g.name.clone()))
+            })
+            .collect();
+        rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        rows.truncate(limit);
+        rows.into_iter().map(|(_, id, name)| (id, name)).collect()
+    }
+
     fn collections_local(&mut self) -> client::collections::Collections {
         use client::collections::{Entry, new_id};
         let mut m = client::collections::Collections::new();
@@ -1046,6 +1135,7 @@ impl Library {
             Entry {
                 name: String::new(),
                 games: self.favorites.clone(),
+                filter: None,
             },
         );
         m.insert(
@@ -1053,6 +1143,7 @@ impl Library {
             Entry {
                 name: String::new(),
                 games: self.hidden.clone(),
+                filter: None,
             },
         );
         for c in &mut self.collections {
@@ -1062,6 +1153,7 @@ impl Library {
                 Entry {
                     name: c.name.clone(),
                     games: c.games.clone(),
+                    filter: c.filter.clone(),
                 },
             );
         }
@@ -1089,6 +1181,7 @@ impl Library {
                     Entry {
                         name,
                         games: c.games.iter().copied().collect(),
+                        filter: None,
                     },
                 )
             })
@@ -1127,6 +1220,7 @@ impl Library {
                     name: e.name.clone(),
                     games: e.games.clone(),
                     steam_id: Some(id),
+                    filter: e.filter.clone(),
                 });
             }
         }
@@ -1142,6 +1236,7 @@ impl Library {
                 name: e.name.clone(),
                 games: e.games.clone(),
                 steam_id: Some(id.clone()),
+                filter: e.filter.clone(),
             })
             .collect();
         new.sort_by_key(|c| c.name.to_lowercase());
@@ -1254,6 +1349,7 @@ impl Library {
                             name,
                             games: game.into_iter().collect(),
                             steam_id: Some(client::collections::new_id()),
+                            filter: None,
                         };
                         self.collapsed_groups.remove(&collection_key(&col));
                         self.collections.push(col);
@@ -1717,6 +1813,7 @@ impl Library {
             {
                 item(ui, icons::STORE, t!("Store page"), MenuAct::Store);
             }
+            item(ui, icons::COPY, t!("Copy game title"), MenuAct::CopyTitle);
             item(
                 ui,
                 icons::INFO,
@@ -1818,6 +1915,18 @@ impl Library {
                 self.dialog = Some(Dialog::Uninstall);
             }
             MenuAct::Store => ctx.navigate("store", Some(format!("app:{id}"))),
+            MenuAct::CopyTitle => {
+                let name = ctx
+                    .state
+                    .apps
+                    .as_ref()
+                    .and_then(|a| a.get(&id).map(|g| g.name.clone()))
+                    .or_else(|| local.map(|g| g.name));
+                if let Some(name) = name {
+                    ctx.toast(t!("Copied"));
+                    self.pending_copy = Some(name);
+                }
+            }
             MenuAct::Help => ctx.navigate("support", Some(format!("game:{id}"))),
             MenuAct::Properties => {
                 self.props = Some(props::Props {
@@ -1918,22 +2027,130 @@ impl Library {
             .map(|g| (g.app_id, g.library.clone()))
             .collect();
         for (id, lib) in due {
-            self.queue_install(ctx, id, Some(lib));
+            self.queue_request(ctx, id, Some(lib), String::new(), true, false);
+        }
+    }
+
+    /// Requests friends gameplay info for `id` (30 min after success, 60 s after error).
+    pub(crate) fn load_friends_play(&mut self, ctx: &mut Ctx, id: AppId) {
+        let ttl = if matches!(ctx.state.friends_play.get(&id), Some(Err(_))) {
+            std::time::Duration::from_secs(60)
+        } else {
+            std::time::Duration::from_secs(30 * 60)
+        };
+        let stale = self
+            .asked_friends_play
+            .get(&id)
+            .is_none_or(|t| t.elapsed() >= ttl);
+        if stale {
+            self.asked_friends_play
+                .insert(id, std::time::Instant::now());
+            ctx.send(Command::LoadFriendsPlay { app_id: id });
+        }
+    }
+
+    pub(crate) fn friend_groups(
+        state: &client::State,
+        id: AppId,
+    ) -> Vec<(
+        &'static str,
+        &'static str,
+        Vec<client::friends_play::Friend>,
+    )> {
+        let play = state.friends_play.get(&id).and_then(|r| r.as_ref().ok());
+        let g = client::friends_play::groups(id, state.friend_list(), play);
+        [
+            ("playing", t!("Friends playing now"), g.playing),
+            ("recent", t!("Friends who played recently"), g.recent),
+            ("before", t!("Friends who played before"), g.before),
+            ("own", t!("Friends who own this game"), g.own),
+            (
+                "wishlist",
+                t!("Friends who have it on their wishlist"),
+                g.wishlist,
+            ),
+        ]
+        .into_iter()
+        .filter(|(_, _, list)| !list.is_empty())
+        .collect()
+    }
+
+    pub(crate) fn friend_times(f: &client::friends_play::Friend) -> Vec<String> {
+        let mut lines = Vec::new();
+        if f.recent_minutes > 0 {
+            lines.push(t!(
+                "{time} past 2 weeks",
+                time = ui::playtime(f.recent_minutes)
+            ));
+        }
+        if f.total_minutes > 0 {
+            lines.push(t!("{time} total", time = ui::playtime(f.total_minutes)));
+        }
+        lines
+    }
+
+    fn friends_card(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, id: AppId) {
+        if ctx.state.online() {
+            self.load_friends_play(ctx, id);
+        }
+        let groups = Self::friend_groups(ctx.state, id);
+        if groups.is_empty() {
+            return;
+        }
+        w::card(t).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            for (idx, (key, title, friends)) in groups.iter().enumerate() {
+                if idx > 0 {
+                    ui.add_space(10.0);
+                }
+                ui.label(w::caption_text(t, &title.to_uppercase()));
+                ui.add_space(4.0);
+                let row_id = ui.scope_id().with(("game-friends", id, *key));
+                if let Some(who) = friends_row(ui, t, row_id, friends) {
+                    ctx.navigate("profile", Some(who.to_string()));
+                }
+            }
+        });
+    }
+
+    fn refresh_play_history(&mut self, state: &client::State) {
+        self.play_history.clear();
+        if let Some(Ok(games)) = state.player_games.get(&state.steam_id) {
+            self.play_history.reserve(games.len());
+            for g in games {
+                self.play_history.entry(g.app_id).or_insert(PlayStats {
+                    last_played: g.last_played,
+                    minutes: g.playtime_minutes,
+                });
+            }
+        }
+    }
+
+    fn last_played(&self, e: &Entry) -> Option<u64> {
+        let local = e.installed.and_then(|g| g.last_played).filter(|t| *t > 0);
+        let remote = self
+            .play_history
+            .get(&e.app_id)
+            .and_then(|g| g.last_played)
+            .filter(|t| *t > 0);
+        local.into_iter().chain(remote).max()
+    }
+
+    fn minutes_played(&self, e: &Entry) -> Option<u64> {
+        e.installed
+            .and_then(|g| g.playtime_minutes)
+            .or_else(|| self.play_history.get(&e.app_id).map(|g| g.minutes))
+    }
+
+    fn installed_first(&self, items: &mut [Entry]) {
+        if !self.installed_mixed {
+            items.sort_by_key(|e| e.installed.is_none());
         }
     }
 
     fn filtered<'a>(&self, ctx: &'a Ctx) -> Vec<Entry<'a>> {
         let mut items = entries(ctx.state, ctx.local);
         let q = self.search.to_lowercase();
-        let mut playtime = HashMap::new();
-        if self.adv.play.iter().any(|p| *p >= 2)
-            && let Some(Ok(games)) = ctx.state.player_games.get(&ctx.state.steam_id)
-        {
-            playtime.reserve(games.len());
-            for game in games {
-                playtime.entry(game.app_id).or_insert(game.playtime_minutes);
-            }
-        }
         items.retain(|e| {
             (model::contains_ignore_case(e.name, &q))
                 && match self.filter {
@@ -1951,24 +2168,26 @@ impl Library {
                 } else {
                     self.show_hidden || !self.hidden.contains(&e.app_id)
                 }
-                && self.adv_match(e, &playtime)
+                && self.adv_match(e)
         });
         match self.sort {
             Sort::Name => items.sort_by(|a, b| model::cmp_ignore_case(a.name, b.name)),
             Sort::Recent => {
-                items.sort_by_key(|e| std::cmp::Reverse(e.installed.and_then(|g| g.last_played)))
+                items.sort_by_cached_key(|e| std::cmp::Reverse(self.last_played(e)));
             }
-            Sort::Playtime => items
-                .sort_by_key(|e| std::cmp::Reverse(e.installed.and_then(|g| g.playtime_minutes))),
+            Sort::Playtime => {
+                items.sort_by_cached_key(|e| std::cmp::Reverse(self.minutes_played(e)));
+            }
             Sort::Size => {
                 items.sort_by_key(|e| std::cmp::Reverse(e.installed.map(|g| g.size_on_disk)))
             }
         }
+        self.installed_first(&mut items);
         items
     }
 
     /// Whether a game passes the advanced filters.
-    fn adv_match(&self, e: &Entry, playtime: &HashMap<AppId, u64>) -> bool {
+    fn adv_match(&self, e: &Entry) -> bool {
         let f = &self.adv;
         let o = e.owned;
         // Like Steam, the library lists games unless other types are picked
@@ -1984,17 +2203,13 @@ impl Library {
         if f.count() == 0 {
             return true;
         }
-        let minutes = e
-            .installed
-            .and_then(|g| g.playtime_minutes)
-            .or_else(|| playtime.get(&e.app_id).copied())
-            .unwrap_or(0);
+        let minutes = || self.minutes_played(e).unwrap_or(0);
         let play_ok = f.play.is_empty()
             || f.play.iter().any(|p| match p {
                 0 => e.installed.is_some(),
                 1 => e.installed.is_none(),
-                2 => minutes > 0,
-                _ => minutes == 0,
+                2 => minutes() > 0,
+                _ => minutes() == 0,
             });
         let kind_ok = self.soundtracks_only
             || f.kinds.is_empty()
@@ -2010,11 +2225,17 @@ impl Library {
     /// The filter popup, like Steam's library filters.
     fn adv_panel(&mut self, ui: &mut Ui, t: &Theme, ctx: &Ctx) {
         // Only offer what this library has.
+        let installed_ids: std::collections::HashSet<AppId> =
+            ctx.local.games.iter().map(|g| g.app_id).collect();
         let apps: Vec<&model::OwnedApp> = ctx
             .state
             .apps
             .as_ref()
-            .map(|a| a.values().filter(|a| !a.is_dlc()).collect())
+            .map(|a| {
+                a.values()
+                    .filter(|a| a.listed() || installed_ids.contains(&a.app_id))
+                    .collect()
+            })
             .unwrap_or_default();
         let has_genre = |g: u32| apps.iter().any(|a| a.genres.contains(&g));
         let has_feature = |c: u32| apps.iter().any(|a| a.categories.contains(&c));
@@ -2144,28 +2365,12 @@ impl Library {
     fn sidebar_groups<'a>(
         &self,
         items: &'a [Entry<'a>],
-        ctx: &Ctx,
+        _ctx: &Ctx,
         group_by: themes::LibraryGrouping,
         rest_label: &str,
         use_collections: bool,
     ) -> Vec<SidebarGroup<'a>> {
-        let history = if group_by == themes::LibraryGrouping::LastPlayed {
-            Some(
-                themed_recent_games(ctx)
-                    .into_iter()
-                    .map(|g| (g.0, g.2))
-                    .collect(),
-            )
-        } else {
-            None
-        };
-        self.sidebar_groups_with_history(
-            items,
-            history.as_ref(),
-            group_by,
-            rest_label,
-            use_collections,
-        )
+        self.sidebar_groups_with_history(items, None, group_by, rest_label, use_collections)
     }
 
     fn sidebar_groups_with_history<'a>(
@@ -2221,19 +2426,17 @@ impl Library {
                 .unwrap_or(0);
             let year = ui::calendar_date(now).0;
             let mut dated: BTreeMap<PlayedGroup, Vec<&Entry>> = BTreeMap::new();
+            let last_for = |e: &Entry| {
+                history
+                    .and_then(|h| h.get(&e.app_id).copied())
+                    .or_else(|| self.last_played(e))
+            };
             for e in items.iter().filter(|e| !self.favorites.contains(&e.app_id)) {
-                let played = history.and_then(|h| h.get(&e.app_id).copied());
+                let played = last_for(e);
                 dated.entry(played_group(played, now)).or_default().push(e);
             }
             for (group, mut games) in dated {
-                games.sort_by_key(|e| {
-                    (
-                        std::cmp::Reverse(
-                            history.and_then(|h| h.get(&e.app_id).copied()).unwrap_or(0),
-                        ),
-                        e.name,
-                    )
-                });
+                games.sort_by_key(|e| (std::cmp::Reverse(last_for(e).unwrap_or(0)), e.name));
                 let label = group.label(year);
                 groups.push(SidebarGroup {
                     key: format!("played:{label}"),
@@ -3187,7 +3390,7 @@ impl Library {
     }
 
     /// Steam's non-Steam games for this account, each with whether it's
-    /// new here (not in Aurora's list yet).
+    /// new here (not in SteamOxide's list yet).
     fn steam_shortcuts(&self, ctx: &Ctx) -> Vec<(local::shortcuts::Shortcut, bool)> {
         let root = &ctx.local.steam_root;
         if root.as_os_str().is_empty() {
@@ -3226,7 +3429,7 @@ impl Library {
         ui::widgets::modal(ui.ctx(), egui::Id::unique("import-shortcuts")).show(ui.ctx(), |ui| {
             ui.set_width(520.0);
             ui.label(w::text_bold(t!("Import from Steam"), 20.0, t.text));
-            ui.add(egui::Label::new(w::text(t!("Non-Steam games you added in the official Steam client. Ones already in Aurora are left out."), 12.5, t.text_dim)).wrap());
+            ui.add(egui::Label::new(w::text(t!("Non-Steam games you added in the official Steam client. Ones already in SteamOxide are left out."), 12.5, t.text_dim)).wrap());
             ui.add_space(8.0);
             if list.is_empty() {
                 ui.label(w::text(t!("Steam has no non-Steam games for this account."), 13.0, t.text_faint));
@@ -3532,16 +3735,18 @@ impl Library {
             .filter(|e| game_ids.contains(&e.app_id))
             .collect();
         match self.sort {
-            Sort::Name => items.sort_by_key(|e| e.name.to_lowercase()),
+            Sort::Name => items.sort_by(|a, b| model::cmp_ignore_case(a.name, b.name)),
             Sort::Recent => {
-                items.sort_by_key(|e| std::cmp::Reverse(e.installed.and_then(|g| g.last_played)))
+                items.sort_by_cached_key(|e| std::cmp::Reverse(self.last_played(e)));
             }
-            Sort::Playtime => items
-                .sort_by_key(|e| std::cmp::Reverse(e.installed.and_then(|g| g.playtime_minutes))),
+            Sort::Playtime => {
+                items.sort_by_cached_key(|e| std::cmp::Reverse(self.minutes_played(e)));
+            }
             Sort::Size => {
                 items.sort_by_key(|e| std::cmp::Reverse(e.installed.map(|g| g.size_on_disk)))
             }
         }
+        self.installed_first(&mut items);
 
         let viewport_bottom = ui.max_rect().bottom();
         egui::ScrollArea::vertical()
@@ -4303,6 +4508,7 @@ impl Library {
             w::centered(ui, 1300.0, 24.0, |ui| {
                 egui::Frame::new().fill(t.chrome).corner_radius(t.corner()).inner_margin(Margin::symmetric(20, 14)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
+                let launch_idx = self.launch_index(id);
                 let draw_stats = |ui: &mut Ui| {
                     if let Some(g) = &installed {
                         w::stat(ui, t, t!("Last played"), &g.last_played.map(ui::ago).unwrap_or_else(|| t!("Never").to_string()));
@@ -4313,7 +4519,10 @@ impl Library {
                         // Where the game's Steam features come from (see docs/steam-compatibility.md).
                         // Worked out in the background: reading the install folder
                         // would hold up the frame (the stat appears a moment later).
-                        let (mode, refreshing) = owned.as_ref().map(|o| client::launch_mode_peek(o, &g.install_dir)).unwrap_or((None, false));
+                        let (mode, refreshing) = owned
+                            .as_ref()
+                            .map(|o| client::launch_mode_peek(o, &g.install_dir, launch_idx))
+                            .unwrap_or((None, false));
                         if owned.is_some() && (mode.is_none() || refreshing) {
                             ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
                         } else if matches!(mode, Some(client::LaunchMode::OfficialSteam { .. })) {
@@ -4321,7 +4530,7 @@ impl Library {
                         }
                         if let Some(mode) = mode {
                             let (mode, why) = match mode {
-                                client::LaunchMode::Aurora => (t!("Aurora"), t!("Achievements, cloud saves and friends work through Aurora.").to_string()),
+                                client::LaunchMode::SteamOxide => (t!("SteamOxide"), t!("Achievements, cloud saves and friends work through SteamOxide.").to_string()),
                                 client::LaunchMode::OfficialSteam { anti_cheat } => (if anti_cheat == client::STEAM_DRM { t!("Runs through Steam (Steam DRM)") } else if cfg!(windows) { t!("Runs through Steam (anti-cheat)") } else { t!("Runs through Steam") }, t!("Uses {name}: starts through the official Steam client, which opens in the background.", name = anti_cheat)),
                                 client::LaunchMode::HeadlessHost { .. } => (t!("Your Steam (no window)"), t!("Starts a limited, windowless instance of your own installed Steam in the background, with no store or friends. It signs in and closes when the game does.").to_string()),
                                 client::LaunchMode::NoSteam { reason } => (t!("Starts without Steam"), i18n::tr_dyn(&reason)),
@@ -4506,6 +4715,7 @@ impl Library {
                         ui.vertical(|ui| {
                             ui.set_width(total - side - 24.0);
                             self.dlc_strip(ui, t, ctx, id);
+                            self.screenshots_strip(ui, t, ctx, id);
                             self.updates_feed(ui, t, id);
                         });
                         ui.vertical(|ui| {
@@ -4517,6 +4727,7 @@ impl Library {
                     self.side_panels(ui, t, ctx, id, installed.as_ref(), owned.as_ref());
                     ui.add_space(16.0);
                     self.dlc_strip(ui, t, ctx, id);
+                    self.screenshots_strip(ui, t, ctx, id);
                     self.updates_feed(ui, t, id);
                 }
                 ui.add_space(40.0);
@@ -4675,6 +4886,125 @@ impl Library {
         }
     }
 
+    /// Recent local screenshots for this game, cached with managed thumbnail textures.
+    fn screenshots_strip(&self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, id: AppId) {
+        let account = model::account_id(ctx.state.steam_id);
+        let cache_id = egui::Id::unique(("lib-shots-cache", account, id));
+        let now = std::time::Instant::now();
+        let cached = ui.ctx().data(|d| {
+            d.get_temp::<(std::time::Instant, Vec<client::ingame::LocalScreenshot>)>(cache_id)
+        });
+        let shots = match cached {
+            Some((at, list)) if at.elapsed() < std::time::Duration::from_secs(5) => list,
+            _ => {
+                let list = client::ingame::list_screenshots(&ctx.local.steam_root, account, id);
+                ui.ctx()
+                    .data_mut(|d| d.insert_temp(cache_id, (now, list.clone())));
+                list
+            }
+        };
+        if shots.is_empty() {
+            return;
+        }
+        ui.add_space(16.0);
+        ui.horizontal(|ui| {
+            ui.label(w::text_semibold(t!("Screenshots"), 16.0, t.text));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if w::button(
+                    ui,
+                    t,
+                    None,
+                    t!("Manage screenshots"),
+                    w::Kind::Ghost,
+                    w::Size::Sm,
+                )
+                .clicked()
+                {
+                    ctx.navigate("screenshots", Some(id.to_string()));
+                }
+            });
+        });
+        ui.add_space(8.0);
+        let tex_cache_id = egui::Id::unique("lib-shots-tex-cache");
+        let (cached_app, mut tex_map) = ui.ctx().data(|d| {
+            d.get_temp::<(
+                AppId,
+                std::collections::HashMap<std::path::PathBuf, Option<egui::TextureHandle>>,
+            )>(tex_cache_id)
+                .unwrap_or_else(|| (id, std::collections::HashMap::new()))
+        });
+        let mut changed = false;
+        if cached_app != id {
+            tex_map.clear();
+            changed = true;
+        }
+        egui::ScrollArea::horizontal()
+            .id_salt(("lib-shots-strip", id))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    for s in shots.iter().take(12) {
+                        let path = s.thumb.as_deref().unwrap_or(&s.path);
+                        let tex = tex_map.entry(path.to_path_buf()).or_insert_with(|| {
+                            changed = true;
+                            let img = image::open(path).ok()?;
+                            let img = img.resize(352, 198, image::imageops::FilterType::Triangle);
+                            let rgba = img.to_rgba8();
+                            let ci = egui::ColorImage::from_rgba_unmultiplied(
+                                [rgba.width() as usize, rgba.height() as usize],
+                                rgba.as_raw(),
+                            );
+                            Some(ui.ctx().load_texture(
+                                format!("lib-shot-{}", path.display()),
+                                ci,
+                                egui::TextureOptions::LINEAR,
+                            ))
+                        });
+                        let (r, resp) =
+                            ui.allocate_exact_size(vec2(176.0, 99.0), egui::Sense::click());
+                        if let Some(tex) = tex {
+                            let img = tex.size_vec2();
+                            let dst = r.size();
+                            let uv = if img.x > 0.0 && img.y > 0.0 {
+                                let img_ar = img.x / img.y;
+                                let dst_ar = dst.x / dst.y;
+                                if img_ar > dst_ar {
+                                    let w = (dst_ar / img_ar).clamp(0.0, 1.0);
+                                    let x0 = (1.0 - w) * 0.5;
+                                    egui::Rect::from_min_max(
+                                        egui::pos2(x0, 0.0),
+                                        egui::pos2(x0 + w, 1.0),
+                                    )
+                                } else {
+                                    let h = (img_ar / dst_ar).clamp(0.0, 1.0);
+                                    let y0 = (1.0 - h) * 0.5;
+                                    egui::Rect::from_min_max(
+                                        egui::pos2(0.0, y0),
+                                        egui::pos2(1.0, y0 + h),
+                                    )
+                                }
+                            } else {
+                                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0))
+                            };
+                            egui::Image::from_texture(&*tex)
+                                .uv(uv)
+                                .corner_radius(t.corner_small())
+                                .paint_at(ui, r);
+                        } else {
+                            ui.painter().rect_filled(r, t.corner_small(), t.surface);
+                        }
+                        if resp.clicked() {
+                            ctx.navigate("screenshots", Some(id.to_string()));
+                        }
+                        ui.add_space(6.0);
+                    }
+                });
+            });
+        if changed {
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(tex_cache_id, (id, tex_map)));
+        }
+    }
+
     /// DLC owned for this game, as a horizontal strip.
     fn dlc_strip(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, id: AppId) {
         let dlc: Vec<(AppId, String)> = ctx
@@ -4829,32 +5159,8 @@ impl Library {
         });
         ui.add_space(12.0);
 
-        // Friends who are playing.
-        let friends = ctx.state.friends_playing(id);
-        w::card(t).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(w::caption_text(t, t!("FRIENDS PLAYING NOW")));
-            ui.add_space(4.0);
-            if friends.is_empty() {
-                ui.label(w::text(
-                    t!("None of your friends are playing this right now."),
-                    13.0,
-                    t.text_faint,
-                ));
-            }
-            ui.horizontal_wrapped(|ui| {
-                for p in friends {
-                    w::avatar(
-                        ui,
-                        t,
-                        &art::avatar(p.avatar_hash.as_deref()),
-                        36.0,
-                        Some(t.in_game),
-                    )
-                    .on_hover_text(&p.name);
-                }
-            });
-        });
+        // Friends who play, played, own, or wish for this game.
+        self.friends_card(ui, t, ctx, id);
         ui.add_space(12.0);
 
         // Workshop.
@@ -4977,6 +5283,18 @@ impl Library {
         library: Option<std::path::PathBuf>,
         platform: String,
     ) {
+        self.queue_request(ctx, id, library, platform, false, false);
+    }
+
+    fn queue_request(
+        &mut self,
+        ctx: &mut Ctx,
+        id: AppId,
+        library: Option<std::path::PathBuf>,
+        platform: String,
+        auto: bool,
+        check: bool,
+    ) {
         let s = self.games.get(&id).cloned().unwrap_or_default();
         let library = library
             .or_else(|| ctx.local.libraries.first().cloned())
@@ -5004,6 +5322,8 @@ impl Library {
             skip_dlc: s.disabled_dlc.iter().copied().collect(),
             add_dlc: s.enabled_dlc.iter().copied().collect(),
             platform,
+            auto,
+            check,
         }));
         ctx.toast(t!("Added to downloads"));
     }
@@ -5061,7 +5381,7 @@ impl Library {
                 w::radio_value(ui, t, &mut dlg.platform, "windows".to_string(), w::text(t!("Windows (runs with Proton)"), 13.5, t.text));
                 w::radio_value(ui, t, &mut dlg.platform, "linux".to_string(), w::text(t!("Linux (native)"), 13.5, t.text));
                 if dlg.platform == "linux" {
-                    ui.label(w::text(t!("Aurora's own Steam features work in the Windows version. The Linux version gets them from your Steam install."), 12.5, t.text_dim));
+                    ui.label(w::text(t!("SteamOxide's own Steam features work in the Windows version. The Linux version gets them from your Steam install."), 12.5, t.text_dim));
                 }
             }
             ui.add_space(8.0);
@@ -5072,13 +5392,20 @@ impl Library {
                     ui.label(w::text(format!("{}  {}", icons::WARNING, t!("Not enough free space on this drive.")), 13.0, t.danger));
                 }
             }
+            let selected_lib = dlg.library.clone();
+            let writable = dlg.is_writable(&selected_lib);
+            if !writable {
+                ui.label(w::text(format!("{}  {}", icons::WARNING, i18n::tr_dyn(client::download::LIBRARY_READ_ONLY)), 13.0, t.danger));
+            }
             ui.add_space(6.0);
             w::check(ui, t, &mut dlg.desktop, t!("Create a desktop shortcut"));
             ui.add_space(14.0);
             ui.horizontal(|ui| {
-                if w::button(ui, t, Some(icons::DOWNLOAD), t!("Install"), w::Kind::Primary, w::Size::Md).clicked() {
-                    go = true;
-                }
+                ui.add_enabled_ui(writable, |ui| {
+                    if w::button(ui, t, Some(icons::DOWNLOAD), t!("Install"), w::Kind::Primary, w::Size::Md).clicked() {
+                        go = true;
+                    }
+                });
                 if w::button(ui, t, None, t!("Cancel"), w::Kind::Secondary, w::Size::Md).clicked() {
                     close = true;
                 }
@@ -5147,7 +5474,7 @@ impl Library {
                 n = bad
             ));
             if let Some(g) = ctx.local.games.iter().find(|g| g.app_id == id).cloned() {
-                self.queue_install(ctx, id, Some(g.library.clone()));
+                self.queue_request(ctx, id, Some(g.library.clone()), String::new(), false, true);
             }
         }
         self.reports.insert(id, report);
@@ -5162,17 +5489,18 @@ impl Library {
             .collect();
         local_recent.sort_by_key(|(lp, _)| std::cmp::Reverse(*lp));
         let mut ids: Vec<AppId> = local_recent.into_iter().map(|(_, id)| id).collect();
+        let mut seen: std::collections::HashSet<AppId> = ids.iter().copied().collect();
         if let Some(Ok(pg)) = ctx.state.player_games.get(&ctx.state.steam_id) {
             let mut owned_recent: Vec<_> = pg.iter().collect();
             owned_recent.sort_by_key(|g| std::cmp::Reverse(g.last_played));
             for g in owned_recent {
-                if !ids.contains(&g.app_id) {
+                if seen.insert(g.app_id) {
                     ids.push(g.app_id);
                 }
             }
         }
         for g in &ctx.local.games {
-            if !ids.contains(&g.app_id) {
+            if seen.insert(g.app_id) {
                 ids.push(g.app_id);
             }
         }
@@ -5541,6 +5869,9 @@ impl Library {
 
     /// Compact single-column game list for `View -> Small Mode`.
     pub(crate) fn show_small_mode(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx) {
+        if let Some(text) = self.pending_copy.take() {
+            ui.ctx().copy_text(text);
+        }
         self.finish_uninstalls(ctx);
         self.downloading = ctx
             .state
@@ -5856,10 +6187,38 @@ impl Library {
         *build != 0 && latest != 0 && latest != *build
     }
 
+    /// Launch options matching this OS (including Windows ones under Proton on Linux).
+    pub(crate) fn launch_options(owned: &model::OwnedApp) -> Vec<(usize, String)> {
+        owned
+            .launch
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| {
+                !l.executable.is_empty()
+                    && (l.runs_on_this_os()
+                        || (cfg!(target_os = "linux")
+                            && l.os_list.split(',').any(|o| o.trim() == "windows")))
+            })
+            .map(|(i, l)| {
+                let label = if !l.description.trim().is_empty() {
+                    l.description.trim().to_string()
+                } else {
+                    l.executable.clone()
+                };
+                (i, label)
+            })
+            .collect()
+    }
+
+    pub(crate) fn launch_index(&self, id: AppId) -> Option<usize> {
+        self.games.get(&id).and_then(|s| s.launch_index)
+    }
+
     fn launch_args_for(&self, id: AppId) -> client::LaunchArgs {
         let s = self.games.get(&id);
         client::LaunchArgs::user(s.map(|x| x.args.clone()).unwrap_or_default())
             .with_controller(s.map(|x| x.controller).unwrap_or(0))
+            .with_launch_index(s.and_then(|x| x.launch_index))
     }
 
     fn sync_controller_overrides(&self) {
@@ -5887,7 +6246,13 @@ impl Library {
             .apps
             .as_ref()
             .and_then(|a| a.get(&id))
-            .is_some_and(|o| is_steam_drm(&client::launch_mode_cached(o, &install_dir)));
+            .is_some_and(|o| {
+                is_steam_drm(&client::launch_mode_cached(
+                    o,
+                    &install_dir,
+                    self.launch_index(id),
+                ))
+            });
         let acked = self
             .flags
             .as_ref()
@@ -6043,14 +6408,24 @@ impl Library {
             ui.label(w::text_bold(t!("Before {name} starts", name = name), 20.0, t.text));
             ui.add_space(6.0);
             let headless = ctx.state.online()
-                && ctx.state.apps.as_ref().and_then(|a| a.get(&id)).is_some_and(|o| matches!(client::launch_mode_cached(o, &install_dir), client::LaunchMode::HeadlessHost { .. }));
+                && ctx
+                    .state
+                    .apps
+                    .as_ref()
+                    .and_then(|a| a.get(&id))
+                    .is_some_and(|o| {
+                        matches!(
+                            client::launch_mode_cached(o, &install_dir, self.launch_index(id)),
+                            client::LaunchMode::HeadlessHost { .. }
+                        )
+                    });
             if ctx.state.online() && !headless {
                 ui.ctx().request_repaint_after(std::time::Duration::from_secs(2));
             }
             let body = if headless {
-                t!("{name} gets its Steam features (and Steam DRM check) from your own Steam. Aurora starts a limited, windowless copy of it — no store, friends or web browser — signs in, and closes it again when you quit the game.", name = name)
+                t!("{name} gets its Steam features (and Steam DRM check) from your own Steam. SteamOxide starts a limited, windowless copy of it — no store, friends or web browser — signs in, and closes it again when you quit the game.", name = name)
             } else {
-                t!("{name} is protected by Steam DRM, so Aurora starts the official Steam client minimized in the background (no window) and closes it again when you quit the game.", name = name)
+                t!("{name} is protected by Steam DRM, so SteamOxide starts the official Steam client minimized in the background (no window) and closes it again when you quit the game.", name = name)
             };
             ui.add(egui::Label::new(w::text(body, 14.0, t.text_dim)).wrap());
             ui.add_space(10.0);
@@ -6291,6 +6666,8 @@ pub(crate) struct InstallDialog {
     platform: String,
     /// Offer the choice: a Linux system and a game with both builds.
     choose_platform: bool,
+    folder: String,
+    writable_cache: HashMap<std::path::PathBuf, (std::time::Instant, bool)>,
 }
 
 impl InstallDialog {
@@ -6302,14 +6679,26 @@ impl InstallDialog {
             libraries.push(default);
         }
         let owned = ctx.state.apps.as_ref().and_then(|a| a.get(&app));
+        let folder = owned
+            .and_then(|o| client::download::install_folder_name(o).ok())
+            .unwrap_or_default();
         let choose_platform = cfg!(not(windows))
             && owned.is_some_and(|o| {
                 client::download::has_build(o, "linux") && client::download::has_build(o, "windows")
             });
-        // Pick the library with the most free space.
+        let mut writable_cache = HashMap::new();
+        let now = std::time::Instant::now();
+        for lib in &libraries {
+            let dir = lib.join("steamapps").join("common").join(&folder);
+            let ok = client::download::could_install_into(lib, &dir);
+            writable_cache.insert(lib.clone(), (now, ok));
+        }
+        // Prefer writable libraries, then pick the one with the most free space.
         let library = libraries
             .iter()
+            .filter(|l| writable_cache.get(*l).is_some_and(|(_, ok)| *ok))
             .max_by_key(|l| fs4_free(l).unwrap_or(0))
+            .or_else(|| libraries.iter().max_by_key(|l| fs4_free(l).unwrap_or(0)))
             .cloned()
             .unwrap_or_default();
         Self {
@@ -6319,7 +6708,22 @@ impl InstallDialog {
             desktop: true,
             platform: "windows".into(),
             choose_platform,
+            folder,
+            writable_cache,
         }
+    }
+
+    fn is_writable(&mut self, lib: &std::path::Path) -> bool {
+        let now = std::time::Instant::now();
+        if let Some((at, ok)) = self.writable_cache.get(lib)
+            && now.duration_since(*at) < std::time::Duration::from_secs(30)
+        {
+            return *ok;
+        }
+        let dir = lib.join("steamapps").join("common").join(&self.folder);
+        let ok = client::download::could_install_into(lib, &dir);
+        self.writable_cache.insert(lib.to_path_buf(), (now, ok));
+        ok
     }
 
     /// Download size of the chosen build (base game, no DLC).
@@ -6946,6 +7350,75 @@ fn paint_featured_pane(ui: &Ui, t: &Theme, rect: Rect, radius: u8) {
         rect.top(),
         Stroke::new(1.0, t.text.gamma_multiply(24.0 / 255.0)),
     );
+}
+
+fn friends_row(
+    ui: &mut Ui,
+    t: &Theme,
+    id: egui::Id,
+    friends: &[client::friends_play::Friend],
+) -> Option<SteamId> {
+    const SIZE: f32 = 42.0;
+    let gap = 8.0;
+    let fit = (((ui.available_width() + gap) / (SIZE + gap)).floor() as usize).max(2);
+    let mut open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+    let shown = if open || friends.len() <= fit {
+        friends.len()
+    } else {
+        fit - 1
+    };
+    let mut clicked = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(gap, gap);
+        for f in &friends[..shown] {
+            let p = &f.persona;
+            let tip = std::iter::once(p.display_name().to_string())
+                .chain(Library::friend_times(f))
+                .collect::<Vec<_>>()
+                .join("\n");
+            let status = Some(crate::shell::status_color(t, p));
+            if w::avatar(ui, t, &art::avatar(p.avatar_hash.as_deref()), SIZE, status)
+                .on_hover_text(tip)
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+            {
+                clicked = Some(p.steam_id);
+            }
+        }
+        if friends.len() > fit {
+            let (label, tip) = if open {
+                (icons::CARET_UP.to_string(), t!("Show less"))
+            } else {
+                (format!("+{}", friends.len() - shown), t!("Show all"))
+            };
+            let (r, resp) = ui.allocate_exact_size(vec2(SIZE, SIZE), Sense::click());
+            ui.painter().circle_filled(
+                r.center(),
+                SIZE / 2.0,
+                if resp.hovered() {
+                    t.surface_hover
+                } else {
+                    t.raised
+                },
+            );
+            ui.painter().text(
+                r.center(),
+                Align2::CENTER_CENTER,
+                label,
+                w::font(13.0),
+                t.text,
+            );
+            if resp
+                .on_hover_text(tip)
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+            {
+                open = !open;
+                ui.data_mut(|d| d.insert_temp(id, open));
+            }
+        }
+    });
+    clicked
 }
 
 fn paint_featured_playtime(
@@ -8655,13 +9128,7 @@ impl crate::theme_renderer::LibraryHost for Library {
                     let minutes = finstalled
                         .as_ref()
                         .and_then(|g| g.playtime_minutes)
-                        .or_else(|| match ctx.state.player_games.get(&ctx.state.steam_id) {
-                            Some(Ok(list)) => list
-                                .iter()
-                                .find(|g| g.app_id == *fid)
-                                .map(|g| g.playtime_minutes),
-                            _ => None,
-                        })
+                        .or_else(|| self.play_history.get(fid).map(|g| g.minutes))
                         .unwrap_or(0);
                     let played_str = if minutes > 0 {
                         ui::playtime(minutes)
@@ -8988,6 +9455,7 @@ mod themed_library_tests {
                 name: "My collection".into(),
                 games: BTreeSet::new(),
                 steam_id: None,
+                filter: None,
             }],
             ..Library::default()
         };
@@ -9236,16 +9704,19 @@ mod themed_library_tests {
                 name: "Valve".into(),
                 games: [10, 20].into_iter().collect(),
                 steam_id: Some("uc-valve".into()),
+                filter: None,
             },
             Collection {
                 name: "Capcom".into(),
                 games: [30].into_iter().collect(),
                 steam_id: Some("uc-capcom".into()),
+                filter: None,
             },
             Collection {
                 name: "Empty".into(),
                 games: BTreeSet::new(),
                 steam_id: Some("uc-empty".into()),
+                filter: None,
             },
         ];
         let items = vec![
@@ -9336,11 +9807,13 @@ mod themed_library_tests {
                     name: "Capcom".into(),
                     games: [1].into_iter().collect(),
                     steam_id: Some("uc-1".into()),
+                    filter: None,
                 },
                 Collection {
                     name: "Valve".into(),
                     games: [2].into_iter().collect(),
                     steam_id: Some("uc-2".into()),
+                    filter: None,
                 },
             ],
             ..Library::default()
@@ -9710,6 +10183,7 @@ mod themed_library_tests {
             name: "Co-op".into(),
             games: BTreeSet::new(),
             steam_id: None,
+            filter: None,
         });
         library.custom.push(CustomGame {
             name: "Test".into(),
@@ -10050,4 +10524,148 @@ pub(crate) struct GameManageSnapshot {
     pub enabled_dlc: BTreeSet<AppId>,
     pub uninstalling: bool,
     pub verify_report: Option<(usize, usize, bool)>,
+}
+
+#[cfg(test)]
+mod library_qol_tests {
+    use super::*;
+
+    fn game(app_id: AppId) -> InstalledGame {
+        InstalledGame {
+            app_id,
+            name: String::new(),
+            install_dir: Default::default(),
+            library: Default::default(),
+            size_on_disk: 0,
+            last_updated: None,
+            last_update_bytes: None,
+            last_played: None,
+            playtime_minutes: None,
+            state: model::InstallState::Installed,
+        }
+    }
+
+    #[test]
+    fn history_respects_local_values_and_clears_on_account_change_or_error() {
+        let mut lib = Library::default();
+        let mut state = client::State {
+            steam_id: 1,
+            ..Default::default()
+        };
+        let mut installed = game(7);
+        installed.last_played = Some(0);
+        installed.playtime_minutes = Some(0);
+        let local = Entry {
+            app_id: 7,
+            name: "Game",
+            installed: Some(&installed),
+            owned: None,
+        };
+        let remote = Entry {
+            installed: None,
+            ..local
+        };
+        let stats = model::PlayerGame {
+            app_id: 7,
+            last_played: Some(100),
+            playtime_minutes: 30,
+            ..Default::default()
+        };
+        state.player_games.insert(1, Ok(vec![stats]));
+        lib.refresh_play_history(&state);
+        // Zero timestamp counts as missing, zero minutes is a real local value.
+        assert_eq!(lib.last_played(&local), Some(100));
+        assert_eq!(lib.minutes_played(&local), Some(0));
+        assert_eq!(lib.minutes_played(&remote), Some(30));
+        // Newer account timestamp wins over an older local timestamp.
+        let mut older_local = game(7);
+        older_local.last_played = Some(50);
+        let older_entry = Entry {
+            installed: Some(&older_local),
+            ..local
+        };
+        assert_eq!(lib.last_played(&older_entry), Some(100));
+        lib.adv.play.insert(2);
+        assert!(lib.adv_match(&remote) && !lib.adv_match(&local));
+
+        state.steam_id = 2;
+        lib.refresh_play_history(&state);
+        assert_eq!(lib.last_played(&remote), None);
+        state.steam_id = 1;
+        lib.refresh_play_history(&state);
+        state.player_games.insert(1, Err("offline".into()));
+        lib.refresh_play_history(&state);
+        assert_eq!(lib.minutes_played(&remote), None);
+        assert!(!lib.adv_match(&remote));
+    }
+
+    #[test]
+    fn filter_buttons_survive_a_restart() {
+        let adv = AdvFilters {
+            play: [0, 2].into(),
+            kinds: ["game".to_string()].into(),
+            genres: [1, 23].into(),
+            features: [2].into(),
+            deck: [3].into(),
+        };
+        let lib = Library {
+            adv: adv.clone(),
+            filter: Filter::Installed,
+            ..Default::default()
+        };
+        let mut next = Library::default();
+        next.load(&lib.save().unwrap());
+        assert_eq!(next.adv, adv);
+        assert!(next.filter == Filter::Installed);
+
+        // Saves from older versions still load with filters off.
+        let mut old = Library::default();
+        old.load(r#"{"favorites":[10]}"#);
+        assert_eq!(old.favorites, [10].into());
+        assert_eq!(old.adv.count(), 0);
+        assert!(old.filter == Filter::All);
+        assert!(!old.installed_mixed);
+    }
+
+    #[test]
+    fn installed_games_come_first_unless_turned_off() {
+        let (b, d) = (game(2), game(4));
+        let list = || {
+            vec![
+                Entry {
+                    app_id: 1,
+                    name: "A",
+                    installed: None,
+                    owned: None,
+                },
+                Entry {
+                    app_id: 2,
+                    name: "B",
+                    installed: Some(&b),
+                    owned: None,
+                },
+                Entry {
+                    app_id: 3,
+                    name: "C",
+                    installed: None,
+                    owned: None,
+                },
+                Entry {
+                    app_id: 4,
+                    name: "D",
+                    installed: Some(&d),
+                    owned: None,
+                },
+            ]
+        };
+        let ids = |v: &[Entry]| v.iter().map(|e| e.app_id).collect::<Vec<_>>();
+        let mut l = Library::default();
+        let mut v = list();
+        l.installed_first(&mut v);
+        assert_eq!(ids(&v), vec![2, 4, 1, 3]);
+        l.installed_mixed = true;
+        let mut v = list();
+        l.installed_first(&mut v);
+        assert_eq!(ids(&v), vec![1, 2, 3, 4]);
+    }
 }

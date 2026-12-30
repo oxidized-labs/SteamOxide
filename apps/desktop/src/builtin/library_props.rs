@@ -60,6 +60,7 @@ pub enum WsSort {
     Updated,
     Name,
     Size,
+    LoadOrder,
 }
 
 fn custom_art_kind_id(kind: &str) -> Option<u8> {
@@ -67,6 +68,8 @@ fn custom_art_kind_id(kind: &str) -> Option<u8> {
         "capsule" => Some(0),
         "hero" => Some(1),
         "logo" => Some(2),
+        "header" => Some(3),
+        "icon" => Some(4),
         _ => None,
     }
 }
@@ -99,7 +102,7 @@ fn probe_custom_art(app: AppId, kind: &str) -> Option<String> {
 /// Custom art the user picked for a game (capsule, hero, logo).
 /// Cached in memory per `(AppId, kind)` with a short revalidation TTL and
 /// invalidated immediately on Change/Reset to eliminate per-frame `stat()` calls
-/// while still picking up edits made from another Aurora instance.
+/// while still picking up edits made from another SteamOxide instance.
 pub fn custom_art(app: AppId, kind: &str) -> Option<String> {
     let Some(k) = custom_art_kind_id(kind) else {
         return probe_custom_art(app, kind);
@@ -123,6 +126,30 @@ pub fn capsule(app: AppId) -> String {
 pub fn hero(app: AppId) -> String {
     custom_art(app, "hero").unwrap_or_else(|| art::hero(app))
 }
+pub fn header(app: AppId) -> String {
+    custom_art(app, "header").unwrap_or_else(|| art::header(app))
+}
+// Staged artwork helpers for upcoming desktop UI integration (PR #33).
+#[allow(dead_code)]
+pub fn icon(app: AppId, hash: &str) -> String {
+    custom_art(app, "icon").unwrap_or_else(|| art::icon(app, hash))
+}
+
+/// Custom art with read-only fallback to Steam's `userdata/<account>/config/grid/`.
+// Staged artwork helper for upcoming desktop UI integration (PR #33).
+#[allow(dead_code)]
+pub fn custom_art_or_grid(
+    steam_root: &std::path::Path,
+    account_id: u32,
+    app: AppId,
+    kind: &str,
+) -> Option<String> {
+    custom_art(app, kind).or_else(|| {
+        crate::builtin::library_shortcuts::steam_grid_art(steam_root, account_id, app, kind)
+            .map(|p| crate::builtin::library_shortcuts::file_uri(&p))
+    })
+}
+
 pub fn logo(app: AppId) -> String {
     custom_art(app, "logo").unwrap_or_else(|| art::logo(app))
 }
@@ -534,7 +561,7 @@ impl Library {
     }
 
     /// The game's files in Steam Cloud, each with a delete button, like
-    /// Steam's "View Steam Cloud" page but inside Aurora.
+    /// Steam's "View Steam Cloud" page but inside SteamOxide.
     #[allow(clippy::too_many_arguments)]
     fn cloud_file_list(
         &mut self,
@@ -654,7 +681,7 @@ impl Library {
             ui.label(w::text(icons::TRASH, 28.0, t.danger));
             ui.label(w::text_bold(t!("Delete {what} from Steam Cloud?", what = what), 18.0, t.text));
             ui.add_space(4.0);
-            ui.add(egui::Label::new(w::text(t!("Your other PCs won't get it any more. The copy on this PC stays, and Aurora won't upload it again."), 13.0, t.text_dim)).wrap());
+            ui.add(egui::Label::new(w::text(t!("Your other PCs won't get it any more. The copy on this PC stays, and SteamOxide won't upload it again."), 13.0, t.text_dim)).wrap());
             ui.add_space(12.0);
             ui.horizontal(|ui| {
                 if w::button(ui, t, Some(icons::TRASH), t!("Delete"), w::Kind::Danger, w::Size::Md).clicked() {
@@ -876,8 +903,37 @@ impl Library {
         owned: Option<&OwnedApp>,
     ) {
         let steam_opts = ctx.local.steam_launch_options.get(&app).cloned();
+        let choices = owned.map(Library::launch_options).unwrap_or_default();
         let mut imported = false;
         let s = self.settings_mut(app);
+        if choices.len() > 1 {
+            section(
+                ui,
+                t,
+                t!("Launch option"),
+                t!("Choose which version or mode of the game to start by default."),
+                |ui| {
+                    let current_label = s
+                        .launch_index
+                        .and_then(|idx| {
+                            choices
+                                .iter()
+                                .find(|(i, _)| *i == idx)
+                                .map(|(_, l)| l.clone())
+                        })
+                        .unwrap_or_else(|| t!("Default").to_string());
+                    egui::ComboBox::from_id_salt(("launch-option", app))
+                        .selected_text(current_label)
+                        .width(ui.available_width().min(360.0))
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut s.launch_index, None, t!("Default"));
+                            for (i, label) in &choices {
+                                ui.selectable_value(&mut s.launch_index, Some(*i), label);
+                            }
+                        });
+                },
+            );
+        }
         section(
             ui,
             t,
@@ -951,7 +1007,7 @@ impl Library {
                 t!("Which language to download for this game."),
                 |ui| {
                     let current = if s.language.is_empty() {
-                        t!("Same as Aurora").to_string()
+                        t!("Same as SteamOxide").to_string()
                     } else {
                         s.language.clone()
                     };
@@ -964,7 +1020,7 @@ impl Library {
                             } else {
                                 ""
                             },
-                            t!("Same as Aurora"),
+                            t!("Same as SteamOxide"),
                             s.language.is_empty(),
                         )
                         .clicked()
@@ -1594,7 +1650,7 @@ impl Library {
                 let cfg = client::controller_settings();
                 let decision = client::resolve_steam_input(choice, &cfg.families);
                 let status = if !decision.enabled && choice == 2 {
-                    t!("Aurora Steam Input and non-Xbox controller bridging are disabled for this game.").to_string()
+                    t!("SteamOxide Steam Input and non-Xbox controller bridging are disabled for this game.").to_string()
                 } else if !decision.enabled {
                     t!("All controller families are currently turned off in global Controller settings.").to_string()
                 } else {
@@ -1695,6 +1751,30 @@ impl Library {
             .and_then(|p| p.workshop.as_ref())
             .and_then(|s| s.lock().unwrap().clone())
             .unwrap_or_default();
+        // Keep load order in sync with installed items.
+        let mut ws_order = self
+            .games
+            .get(&app)
+            .map(|g| g.workshop_order.clone())
+            .unwrap_or_default();
+        let mut ws_disabled = self
+            .games
+            .get(&app)
+            .map(|g| g.workshop_disabled.clone())
+            .unwrap_or_default();
+        let mut order_dirty = false;
+        let installed_ids: Vec<u64> = items.iter().map(|i| i.id).collect();
+        let prev_len = ws_order.len();
+        ws_order.retain(|id| installed_ids.contains(id));
+        if ws_order.len() != prev_len {
+            order_dirty = true;
+        }
+        for &id in &installed_ids {
+            if !ws_order.contains(&id) {
+                ws_order.push(id);
+                order_dirty = true;
+            }
+        }
         let Some(props) = self.props.as_mut() else {
             return;
         };
@@ -1707,7 +1787,18 @@ impl Library {
                 .unwrap_or_else(|| format!("#{id}"))
         };
 
-        // Toolbar: search, sort, select mode.
+        // Toolbar: search, sort, size dropdown, select mode.
+        let sizes = [
+            (0u8, t!("Any size")),
+            (1, t!("Under 100 MB")),
+            (2, t!("100 MB – 1 GB")),
+            (3, t!("Over 1 GB")),
+        ];
+        let size_label = sizes
+            .iter()
+            .find(|(v, _)| *v == props.ws_size)
+            .map(|(_, l)| *l)
+            .unwrap_or_else(|| t!("Any size"));
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
             w::search(ui, t, &mut props.ws_search, t!("Search your items"), 220.0);
@@ -1719,19 +1810,17 @@ impl Library {
                     (WsSort::Updated, t!("Recently updated")),
                     (WsSort::Name, t!("Name")),
                     (WsSort::Size, t!("Size")),
+                    (WsSort::LoadOrder, t!("Load order")),
                 ],
             );
-            w::segmented(
-                ui,
-                t,
-                &mut props.ws_size,
-                &[
-                    (0u8, t!("Any size")),
-                    (1, t!("Under 100 MB")),
-                    (2, t!("100 MB – 1 GB")),
-                    (3, t!("Over 1 GB")),
-                ],
-            );
+            egui::ComboBox::from_id_salt(("ws-size-filter", app))
+                .selected_text(size_label)
+                .width(148.0)
+                .show_ui(ui, |ui| {
+                    for &(val, label) in &sizes {
+                        ui.selectable_value(&mut props.ws_size, val, label);
+                    }
+                });
             let label = if props.ws_selecting {
                 t!("Done")
             } else {
@@ -1764,6 +1853,57 @@ impl Library {
             WsSort::Updated => shown.sort_by_key(|i| std::cmp::Reverse(i.updated)),
             WsSort::Name => shown.sort_by_key(|i| title_of(i.id).to_lowercase()),
             WsSort::Size => shown.sort_by_key(|i| std::cmp::Reverse(i.size)),
+            WsSort::LoadOrder => shown.sort_by_key(|i| {
+                ws_order
+                    .iter()
+                    .position(|id| *id == i.id)
+                    .unwrap_or(usize::MAX)
+            }),
+        }
+        let reordering = props.ws_sort == WsSort::LoadOrder
+            && q.is_empty()
+            && props.ws_size == 0
+            && !props.ws_selecting;
+        if !props.ws_selecting {
+            let disabled_n = ws_disabled
+                .iter()
+                .filter(|id| installed_ids.contains(id))
+                .count();
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                let hint = if disabled_n > 0 {
+                    t!("{n} disabled", n = disabled_n)
+                } else {
+                    t!("All addons enabled").to_string()
+                };
+                ui.label(w::text(hint, 12.5, t.text_dim));
+                if w::button(
+                    ui,
+                    t,
+                    Some(icons::REFRESH),
+                    t!("Sync order from Steam"),
+                    w::Kind::Ghost,
+                    w::Size::Sm,
+                )
+                .clicked()
+                {
+                    let steam_order = local::manage::workshop_steam_order(g);
+                    if !steam_order.is_empty() {
+                        ws_order = steam_order
+                            .into_iter()
+                            .filter(|id| installed_ids.contains(id))
+                            .collect();
+                        for &id in &installed_ids {
+                            if !ws_order.contains(&id) {
+                                ws_order.push(id);
+                            }
+                        }
+                    } else {
+                        ws_order = installed_ids.clone();
+                    }
+                    order_dirty = true;
+                }
+            });
         }
         // Batch bar.
         if props.ws_selecting {
@@ -1810,9 +1950,11 @@ impl Library {
         }
         ui.add_space(8.0);
         let mut removed: Vec<u64> = Vec::new();
-        for item in &shown {
+        let mut move_req: Option<(u64, i32)> = None;
+        for (row_idx, item) in shown.iter().enumerate() {
             let info = remote.iter().find(|r| r.id == item.id);
             let picked = props.ws_selected.contains(&item.id);
+            let enabled = !ws_disabled.contains(&item.id);
             let frame = w::panel(t).stroke(egui::Stroke::new(
                 1.0,
                 if picked { t.accent } else { t.border },
@@ -1829,6 +1971,16 @@ impl Library {
                                 props.ws_selected.remove(&item.id);
                             }
                         }
+                    } else {
+                        let mut on = enabled;
+                        if w::check(ui, t, &mut on, "").changed() {
+                            if on {
+                                ws_disabled.remove(&item.id);
+                            } else {
+                                ws_disabled.insert(item.id);
+                            }
+                            order_dirty = true;
+                        }
                     }
                     let (r, _) = ui.allocate_exact_size(vec2(64.0, 64.0), Sense::hover());
                     match info.and_then(|i| i.preview.as_deref()) {
@@ -1836,9 +1988,14 @@ impl Library {
                         None => w::placeholder(ui, t, r, "", t.corner_small()),
                     }
                     ui.vertical(|ui| {
+                        let title_color = if enabled { t.text } else { t.text_faint };
                         ui.add(
-                            egui::Label::new(w::text_semibold(title_of(item.id), 14.0, t.text))
-                                .truncate(),
+                            egui::Label::new(w::text_semibold(
+                                title_of(item.id),
+                                14.0,
+                                title_color,
+                            ))
+                            .truncate(),
                         );
                         ui.label(w::text(
                             format!(
@@ -1880,6 +2037,36 @@ impl Library {
                             {
                                 ctx.navigate("workshop_item", Some(item.id.to_string()));
                             }
+                            if reordering {
+                                ui.add_enabled_ui(row_idx + 1 < shown.len(), |ui| {
+                                    if w::icon_button(
+                                        ui,
+                                        t,
+                                        icons::CARET_DOWN,
+                                        t!("Move down"),
+                                        false,
+                                        0,
+                                    )
+                                    .clicked()
+                                    {
+                                        move_req = Some((item.id, 1));
+                                    }
+                                });
+                                ui.add_enabled_ui(row_idx > 0, |ui| {
+                                    if w::icon_button(
+                                        ui,
+                                        t,
+                                        icons::CARET_UP,
+                                        t!("Move up"),
+                                        false,
+                                        0,
+                                    )
+                                    .clicked()
+                                    {
+                                        move_req = Some((item.id, -1));
+                                    }
+                                });
+                            }
                         });
                     }
                 });
@@ -1892,6 +2079,16 @@ impl Library {
                 props.ws_selected.insert(item.id);
             }
             ui.add_space(6.0);
+        }
+        if let Some((id, delta)) = move_req
+            && let Some(pos) = ws_order.iter().position(|x| *x == id)
+        {
+            let next =
+                (pos as i32 + delta).clamp(0, ws_order.len().saturating_sub(1) as i32) as usize;
+            if next != pos {
+                ws_order.swap(pos, next);
+                order_dirty = true;
+            }
         }
         if shown.is_empty() {
             ui.label(w::text(
@@ -1934,6 +2131,16 @@ impl Library {
             if go || cancel {
                 props.ws_confirm = false;
             }
+        }
+        if !removed.is_empty() {
+            ws_order.retain(|id| !removed.contains(id));
+            ws_disabled.retain(|id| !removed.contains(id));
+            order_dirty = true;
+        }
+        if order_dirty {
+            let gs = self.games.entry(app).or_default();
+            gs.workshop_order = ws_order;
+            gs.workshop_disabled = ws_disabled;
         }
         match removed.len() {
             0 => {}
@@ -2002,6 +2209,18 @@ impl Library {
                 t!("Shown over the background. Transparent PNG works best."),
                 vec2(220.0, 80.0),
             ),
+            (
+                "header",
+                t!("Header"),
+                t!("Shown in horizontal cards and recent shelves. Best at 460 × 215."),
+                vec2(180.0, 84.0),
+            ),
+            (
+                "icon",
+                t!("Icon"),
+                t!("Shown beside the game name in lists and menus. Square PNG works best."),
+                vec2(64.0, 64.0),
+            ),
         ] {
             w::panel(t).show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -2009,6 +2228,8 @@ impl Library {
                     let url = match kind {
                         "capsule" => capsule(app),
                         "hero" => hero(app),
+                        "header" => header(app),
+                        "icon" => custom_art(app, "icon").unwrap_or_default(),
                         _ => logo(app),
                     };
                     let (r, _) = ui.allocate_exact_size(size, Sense::hover());
@@ -2113,7 +2334,7 @@ fn ensure_real_custom_art_dir(app: AppId) -> Result<std::path::PathBuf, String> 
 }
 
 fn reset_custom_art(app: AppId, kind: &str) {
-    if !matches!(kind, "capsule" | "hero" | "logo") {
+    if !matches!(kind, "capsule" | "hero" | "logo" | "header" | "icon") {
         return;
     }
     let _guard = CUSTOM_ART_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -2131,7 +2352,7 @@ fn reset_custom_art(app: AppId, kind: &str) {
     }
 }
 
-/// Validate and copy a user-selected custom art image into Aurora's config
+/// Validate and copy a user-selected custom art image into SteamOxide's config
 /// directory: allowlists image extension & magic bytes, refuses symlinks and
 /// files larger than 16 MiB, stages via exclusive unique temp files, serializes
 /// against concurrent Change/Reset, and preserves old art until rename succeeds.
@@ -2140,7 +2361,7 @@ fn install_custom_art(src: &std::path::Path, app: AppId, kind: &str) -> Result<(
     use std::sync::atomic::{AtomicU64, Ordering};
     static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
-    if !matches!(kind, "capsule" | "hero" | "logo") {
+    if !matches!(kind, "capsule" | "hero" | "logo" | "header" | "icon") {
         return Err("invalid custom art kind".into());
     }
     let ext = src

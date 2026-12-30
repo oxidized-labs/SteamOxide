@@ -24,6 +24,7 @@ pub const COPY: &str = "\u{E1CA}";
 pub const KEYBOARD: &str = "\u{E2D8}";
 pub const CONTROLLER: &str = "\u{E26E}";
 pub const CLOCK: &str = "\u{E19A}";
+pub const SUN_HORIZON: &str = "\u{E5B6}";
 pub const DRIVES: &str = "\u{E2A0}";
 pub const PUZZLE: &str = "\u{E596}";
 pub const PALETTE: &str = "\u{E6C8}";
@@ -128,6 +129,11 @@ pub fn by_name(name: &str) -> &'static str {
         "controller" => CONTROLLER,
         "lightning" => LIGHTNING,
         "gear" => GEAR,
+        "palette" => PALETTE,
+        "store" => STORE,
+        "download" => DOWNLOAD,
+        "books" => BOOKS,
+        "search" => SEARCH,
         _ => PUZZLE,
     }
 }

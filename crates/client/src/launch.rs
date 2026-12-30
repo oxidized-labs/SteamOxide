@@ -1,6 +1,6 @@
 //! Starting installed games through the user's windowless Steam host by default.
 //! The official client remains available for compatibility. When Steam is
-//! unavailable, compatible games can still use Aurora's steamclient or start
+//! unavailable, compatible games can still use SteamOxide's steamclient or start
 //! without Steam features.
 
 use model::{AppId, OwnedApp};
@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LaunchMode {
-    /// Steam features come from Aurora's own steamclient.
-    Aurora,
+    /// Steam features come from SteamOxide's own steamclient.
+    SteamOxide,
     /// Runs through the official Steam client. `anti_cheat` names the reason.
     OfficialSteam { anti_cheat: String },
     /// Runs on a headless instance of the user's own Steam engine.
@@ -22,8 +22,8 @@ pub enum LaunchMode {
 }
 
 impl LaunchMode {
-    /// Keep Aurora's Cloud and Workshop sync for ordinary games on the host.
-    pub(crate) fn uses_aurora_sync(&self) -> bool {
+    /// Keep SteamOxide's Cloud and Workshop sync for ordinary games on the host.
+    pub(crate) fn uses_steamoxide_sync(&self) -> bool {
         !matches!(
             self,
             Self::OfficialSteam { .. } | Self::HeadlessHost { steam_drm: true }
@@ -33,15 +33,21 @@ impl LaunchMode {
 
 /// How Play will start this game. Reads the install folder (anti-cheat
 /// files, the executable's bitness), so callers should cache it.
-pub fn mode(app: &OwnedApp, install_dir: &Path) -> LaunchMode {
-    mode_for_launch(app, install_dir, 0)
+pub fn mode(app: &OwnedApp, install_dir: &Path, launch_index: Option<usize>) -> LaunchMode {
+    mode_for_launch(app, install_dir, 0, launch_index)
 }
 
-pub(crate) fn mode_for_launch(app: &OwnedApp, install_dir: &Path, controller: u8) -> LaunchMode {
+pub(crate) fn mode_for_launch(
+    app: &OwnedApp,
+    install_dir: &Path,
+    controller: u8,
+    launch_index: Option<usize>,
+) -> LaunchMode {
     mode_with_host(
         app,
         install_dir,
         controller,
+        launch_index,
         headless_host_available() && !official_steam_open(),
     )
 }
@@ -50,6 +56,7 @@ pub(crate) fn mode_with_host(
     app: &OwnedApp,
     install_dir: &Path,
     controller: u8,
+    launch_index: Option<usize>,
     host_ready: bool,
 ) -> LaunchMode {
     #[cfg(not(windows))]
@@ -57,7 +64,7 @@ pub(crate) fn mode_with_host(
     #[cfg(windows)]
     let force_official = false;
 
-    let executable = launch_exe(app, install_dir).filter(|path| path.is_file());
+    let executable = launch_exe(app, install_dir, launch_index).filter(|path| path.is_file());
     let use_host = host_ready && !force_official && executable.is_some();
     let ac = anti_cheat(app, install_dir);
     if !use_host && let Some(ac) = ac {
@@ -71,18 +78,18 @@ pub(crate) fn mode_with_host(
         // layout is needed, or whenever Steam DRM or anti-cheat requires Valve's
         // engine (those launches use our external OS virtual gamepad instead).
         // For non-DRM, non-anti-cheat Windows/Proton games that actively need
-        // Steam Input translation or custom bindings, route to Aurora's
+        // Steam Input translation or custom bindings, route to SteamOxide's
         // steamclient so ISteamInput + layouts + XInput SHM run natively.
-        if !steam_drm && ac.is_none() && needs_aurora_input_route(app.app_id, controller) {
+        if !steam_drm && ac.is_none() && needs_steamoxide_input_route(app.app_id, controller) {
             #[cfg(windows)]
-            if windows_mode(app, install_dir) == LaunchMode::Aurora {
-                return LaunchMode::Aurora;
+            if windows_mode(app, install_dir, launch_index) == LaunchMode::SteamOxide {
+                return LaunchMode::SteamOxide;
             }
             #[cfg(not(windows))]
-            if let Ok(p) = linux::plan(app, install_dir)
+            if let Ok(p) = linux::plan(app, install_dir, launch_index)
                 && linux::client_dll(&p, install_dir).is_some()
             {
-                return LaunchMode::Aurora;
+                return LaunchMode::SteamOxide;
             }
         }
         return LaunchMode::HeadlessHost { steam_drm };
@@ -99,8 +106,8 @@ pub(crate) fn mode_with_host(
                 anti_cheat: "Steam for Linux".into(),
             };
         }
-        match linux::plan(app, install_dir) {
-            Ok(p) if linux::client_dll(&p, install_dir).is_some() => LaunchMode::Aurora,
+        match linux::plan(app, install_dir, launch_index) {
+            Ok(p) if linux::client_dll(&p, install_dir).is_some() => LaunchMode::SteamOxide,
             Ok(p) => LaunchMode::NoSteam {
                 reason: p.describe(),
             },
@@ -110,12 +117,12 @@ pub(crate) fn mode_with_host(
         }
     }
     #[cfg(windows)]
-    windows_mode(app, install_dir)
+    windows_mode(app, install_dir, launch_index)
 }
 
 /// Whether this launch actively needs controller translation / Steam Input
 /// (non-Xbox enabled pad connected, custom layout chosen, or per-game Enable).
-pub(crate) fn needs_aurora_input_route(app_id: AppId, controller: u8) -> bool {
+pub(crate) fn needs_steamoxide_input_route(app_id: AppId, controller: u8) -> bool {
     let eff = crate::pads::effective_controller_override(app_id, controller);
     let families = crate::pads::settings().families;
     let has_custom =
@@ -126,8 +133,8 @@ pub(crate) fn needs_aurora_input_route(app_id: AppId, controller: u8) -> bool {
 
 /// Windows: our steamclient DLL when it can serve the game.
 #[cfg(windows)]
-fn windows_mode(app: &OwnedApp, install_dir: &Path) -> LaunchMode {
-    let Some(exe) = executable(app, install_dir) else {
+fn windows_mode(app: &OwnedApp, install_dir: &Path, launch_index: Option<usize>) -> LaunchMode {
+    let Some(exe) = executable(app, install_dir, launch_index) else {
         return LaunchMode::NoSteam {
             reason: "no launch option for this system".into(),
         };
@@ -142,9 +149,9 @@ fn windows_mode(app: &OwnedApp, install_dir: &Path) -> LaunchMode {
             if steamclient_dll(is64).is_none() {
                 return LaunchMode::NoSteam {
                     reason: if is64 {
-                        "steamclient.dll not found next to Aurora"
+                        "steamclient.dll not found next to SteamOxide"
                     } else {
-                        "steamclient32.dll (for 32-bit games) not found next to Aurora"
+                        "steamclient32.dll (for 32-bit games) not found next to SteamOxide"
                     }
                     .into(),
                 };
@@ -155,17 +162,17 @@ fn windows_mode(app: &OwnedApp, install_dir: &Path) -> LaunchMode {
         None => {
             if steamclient_dll(true).is_none() && steamclient_dll(false).is_none() {
                 return LaunchMode::NoSteam {
-                    reason: "steamclient.dll not found next to Aurora".into(),
+                    reason: "steamclient.dll not found next to SteamOxide".into(),
                 };
             }
         }
     }
-    LaunchMode::Aurora
+    LaunchMode::SteamOxide
 }
 
-type ModeKey = (AppId, PathBuf, bool);
-/// What [`mode_cached`] remembers, keyed by `(app, dir, host_ready)` so
-/// opening/closing official Steam takes effect without waiting for `MODE_FRESH`.
+type ModeKey = (AppId, PathBuf, Option<usize>, bool);
+/// What [`mode_cached`] remembers, keyed by `(app, dir, launch_index, host_ready)` so
+/// opening/closing official Steam or changing the launch option takes effect promptly.
 static MODE_CACHE: Mutex<
     Option<std::collections::HashMap<ModeKey, (Instant, Duration, LaunchMode)>>,
 > = Mutex::new(None);
@@ -224,12 +231,17 @@ fn mode_store(key: ModeKey, ttl: Duration, m: LaunchMode) {
 
 /// Work the mode out on a background thread (once at a time per game,
 /// capped at a small number of concurrent refresh threads).
-fn mode_refresh(app: &OwnedApp, install_dir: &Path, host_ready: bool) {
+fn mode_refresh(app: &OwnedApp, install_dir: &Path, launch_index: Option<usize>, host_ready: bool) {
     use std::sync::atomic::{AtomicUsize, Ordering};
     const MAX_MODE_WORKERS: usize = 4;
     static ACTIVE_WORKERS: AtomicUsize = AtomicUsize::new(0);
 
-    let key = (app.app_id, install_dir.to_path_buf(), host_ready);
+    let key = (
+        app.app_id,
+        install_dir.to_path_buf(),
+        launch_index,
+        host_ready,
+    );
     let prev = ACTIVE_WORKERS.fetch_add(1, Ordering::AcqRel);
     if prev >= MAX_MODE_WORKERS {
         ACTIVE_WORKERS.fetch_sub(1, Ordering::AcqRel);
@@ -248,7 +260,7 @@ fn mode_refresh(app: &OwnedApp, install_dir: &Path, host_ready: bool) {
     let spawned = std::thread::Builder::new()
         .name("launch-mode".into())
         .spawn(move || {
-            let m = mode_with_host(&owned, &k.1, 0, k.2);
+            let m = mode_with_host(&owned, &k.1, 0, k.2, k.3);
             let ttl = mode_ttl(&owned, &m);
             mode_store(k.clone(), ttl, m);
             MODE_PENDING
@@ -270,18 +282,23 @@ fn mode_refresh(app: &OwnedApp, install_dir: &Path, host_ready: bool) {
 
 /// [`mode`], remembered: a stale answer is returned at once and refreshed in
 /// the background. Only the very first ask for a game waits for it.
-pub fn mode_cached(app: &OwnedApp, install_dir: &Path) -> LaunchMode {
+pub fn mode_cached(app: &OwnedApp, install_dir: &Path, launch_index: Option<usize>) -> LaunchMode {
     let host_ready = host_ready_cached();
-    let key = (app.app_id, install_dir.to_path_buf(), host_ready);
+    let key = (
+        app.app_id,
+        install_dir.to_path_buf(),
+        launch_index,
+        host_ready,
+    );
     match mode_lookup(&key) {
         Some((fresh, m)) => {
             if !fresh {
-                mode_refresh(app, install_dir, host_ready);
+                mode_refresh(app, install_dir, launch_index, host_ready);
             }
             m
         }
         None => {
-            let m = mode_with_host(app, install_dir, 0, host_ready);
+            let m = mode_with_host(app, install_dir, 0, launch_index, host_ready);
             mode_store(key, mode_ttl(app, &m), m.clone());
             m
         }
@@ -291,13 +308,22 @@ pub fn mode_cached(app: &OwnedApp, install_dir: &Path) -> LaunchMode {
 /// [`mode_cached`] for UI drawn every frame: never waits (reading the install
 /// folder can take tens of milliseconds); returns `(mode, refreshing)` where
 /// `refreshing` is `true` while a background update is in flight.
-pub fn mode_peek(app: &OwnedApp, install_dir: &Path) -> (Option<LaunchMode>, bool) {
+pub fn mode_peek(
+    app: &OwnedApp,
+    install_dir: &Path,
+    launch_index: Option<usize>,
+) -> (Option<LaunchMode>, bool) {
     let host_ready = host_ready_cached();
-    let key = (app.app_id, install_dir.to_path_buf(), host_ready);
+    let key = (
+        app.app_id,
+        install_dir.to_path_buf(),
+        launch_index,
+        host_ready,
+    );
     let found = mode_lookup(&key);
     let stale = !found.as_ref().is_some_and(|(fresh, _)| *fresh);
     if stale {
-        mode_refresh(app, install_dir, host_ready);
+        mode_refresh(app, install_dir, launch_index, host_ready);
     }
     let refreshing = stale
         || MODE_PENDING
@@ -337,6 +363,9 @@ const ANTI_CHEAT_MARKERS: &[(&str, &str)] = &[
     ("blackcipher", "BlackCipher"),
     ("nexonguard", "Nexon Guard"),
     ("hackshield", "HackShield"),
+    // Blizzard ships these beside games with in-process anti-cheat (Overwatch).
+    ("blizzardbrowser", "Blizzard's anti-cheat"),
+    ("blizzarderror", "Blizzard's anti-cheat"),
     ("anticheat", "anti-cheat"),
     ("anti-cheat", "anti-cheat"),
     ("anti_cheat", "anti-cheat"),
@@ -436,7 +465,17 @@ fn select_launch_option<'a>(
     best.map(|(opt, _, _)| opt)
 }
 
-fn launch_option<'a>(app: &'a OwnedApp, install_dir: &Path) -> Option<&'a model::LaunchOption> {
+fn launch_option<'a>(
+    app: &'a OwnedApp,
+    install_dir: &Path,
+    launch_index: Option<usize>,
+) -> Option<&'a model::LaunchOption> {
+    if let Some(opt) = launch_index
+        .and_then(|i| app.launch.get(i))
+        .filter(|o| !o.executable.is_empty() && o.runs_on_this_os())
+    {
+        return Some(opt);
+    }
     let branch = local::manage::installed_branch_for(app.app_id, install_dir);
     select_launch_option(
         app.launch.iter().filter(|o| o.runs_on_this_os()),
@@ -445,8 +484,8 @@ fn launch_option<'a>(app: &'a OwnedApp, install_dir: &Path) -> Option<&'a model:
     )
 }
 
-fn executable(app: &OwnedApp, install_dir: &Path) -> Option<PathBuf> {
-    let opt = launch_option(app, install_dir)?;
+fn executable(app: &OwnedApp, install_dir: &Path, launch_index: Option<usize>) -> Option<PathBuf> {
+    let opt = launch_option(app, install_dir, launch_index)?;
     safe_install_rel(install_dir, &opt.executable)
 }
 
@@ -454,13 +493,13 @@ fn executable(app: &OwnedApp, install_dir: &Path) -> Option<PathBuf> {
 pub const STEAM_DRM: &str = "Steam DRM";
 
 /// The program Play starts (on Linux, the one the plan picked).
-fn launch_exe(app: &OwnedApp, install_dir: &Path) -> Option<PathBuf> {
+fn launch_exe(app: &OwnedApp, install_dir: &Path, launch_index: Option<usize>) -> Option<PathBuf> {
     #[cfg(not(windows))]
-    return linux::plan(app, install_dir)
+    return linux::plan(app, install_dir, launch_index)
         .ok()
         .map(|p| p.exe(install_dir));
     #[allow(unreachable_code)]
-    executable(app, install_dir)
+    executable(app, install_dir, launch_index)
 }
 
 /// Games found to carry Steam's DRM while running on our steamclient (see
@@ -489,7 +528,7 @@ pub fn mark_steam_drm(app_id: AppId) -> bool {
     }
     let _ = std::fs::write(&path, text);
     if let Some(map) = MODE_CACHE.lock().unwrap().as_mut() {
-        map.retain(|(id, _, _), _| *id != app_id);
+        map.retain(|(id, _, _, _), _| *id != app_id);
     }
     true
 }
@@ -573,6 +612,39 @@ pub fn steamclient_dll(is64: bool) -> Option<PathBuf> {
         .find(|p| pe_is_64bit(p) == Some(is64))
 }
 
+/// Prepends `dir` to `PATH`, keeping the existing entries.
+#[cfg(windows)]
+fn path_with_dll_dir(dir: &Path, old: Option<&std::ffi::OsStr>) -> Option<std::ffi::OsString> {
+    let mut dirs = vec![dir.to_path_buf()];
+    if let Some(old) = old {
+        dirs.extend(std::env::split_paths(old));
+    }
+    std::env::join_paths(dirs).ok()
+}
+
+/// Prepends Proton's Steam folder to `WINEPATH` so bare-name
+/// `LoadLibrary("steamclient64.dll")` calls resolve when lsteamclient is off.
+#[cfg(not(windows))]
+fn winepath_with_steam_dir(old: Option<&std::ffi::OsStr>) -> std::ffi::OsString {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    const STEAM_DIR: &[u8] = br"C:\Program Files (x86)\Steam";
+    let Some(old) = old.filter(|s| !s.is_empty()) else {
+        return std::ffi::OsString::from_vec(STEAM_DIR.to_vec());
+    };
+    let mut out = STEAM_DIR.to_vec();
+    for entry in old
+        .as_bytes()
+        .split(|&b| b == b';')
+        .filter(|p| !p.is_empty())
+    {
+        if !entry.eq_ignore_ascii_case(STEAM_DIR) {
+            out.push(b';');
+            out.extend_from_slice(entry);
+        }
+    }
+    std::ffi::OsString::from_vec(out)
+}
+
 /// Arguments for starting an installed game: `user` comes from the player's
 /// local Launch Options (eligible for `VAR=val` and `%command%` wrappers),
 /// while `connect` comes from an untrusted remote invite, link, or Rich
@@ -584,6 +656,9 @@ pub struct LaunchArgs {
     /// Per-game Steam Input override (`0` = default, `1` = enable, `2` = disable).
     #[serde(default)]
     pub controller: u8,
+    /// Optional index into `OwnedApp::launch` selected by the player.
+    #[serde(default)]
+    pub launch_index: Option<usize>,
 }
 
 impl LaunchArgs {
@@ -592,6 +667,7 @@ impl LaunchArgs {
             user: user.into(),
             connect: String::new(),
             controller: 0,
+            launch_index: None,
         }
     }
 
@@ -600,11 +676,17 @@ impl LaunchArgs {
             user: String::new(),
             connect: connect.into(),
             controller: 0,
+            launch_index: None,
         }
     }
 
     pub fn with_controller(mut self, controller: u8) -> Self {
         self.controller = controller;
+        self
+    }
+
+    pub fn with_launch_index(mut self, launch_index: Option<usize>) -> Self {
+        self.launch_index = launch_index;
         self
     }
 }
@@ -626,7 +708,8 @@ pub fn spawn(
         app,
         install_dir,
         &opts,
-        command(app, install_dir, &opts, &connect)?,
+        command(app, install_dir, &opts, &connect, args.launch_index)?,
+        args.launch_index,
     );
     #[cfg(target_os = "linux")]
     apply_vk_overlay_env(&mut cmd, overlay, app_overlay_enabled(app.app_id));
@@ -667,7 +750,7 @@ pub(crate) fn steam_input_env_vars(
     env
 }
 
-/// Pass Aurora's SDL3 controller mappings (`SDL_GAMECONTROLLERCONFIG`) and,
+/// Pass SteamOxide's SDL3 controller mappings (`SDL_GAMECONTROLLERCONFIG`) and,
 /// when an external OS virtual Xbox 360 pad is translating non-Xbox controllers,
 /// suppress raw physical non-Xbox VID:PIDs in SDL games (`SDL_GAMECONTROLLER_IGNORE_DEVICES`)
 /// to prevent double input without any DLL injection.
@@ -729,7 +812,23 @@ pub fn spawn_with_steamclient(
 ) -> Result<Child, String> {
     let connect = safe_connect_args(&args.connect)?;
     let opts = UserOptions::parse(&args.user);
-    let mut cmd = command(app, install_dir, &opts, &connect)?;
+    let mut cmd = command(app, install_dir, &opts, &connect, args.launch_index)?;
+    // Some games load `steamclient64.dll` by bare name instead of reading the
+    // registry path. Putting the DLL folder first on PATH matches Steam's lookup.
+    #[cfg(windows)]
+    {
+        let is64 = exe_is_64bit(app, install_dir, args.launch_index).unwrap_or(true);
+        if let Some(dir) = steamclient_dll(is64).and_then(|d| d.parent().map(Path::to_path_buf)) {
+            if let Some(path) = path_with_dll_dir(&dir, std::env::var_os("PATH").as_deref()) {
+                cmd.env("PATH", path);
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    cmd.env(
+        "WINEPATH",
+        winepath_with_steam_dir(std::env::var_os("WINEPATH").as_deref()),
+    );
     let id = app.app_id.to_string();
     let overlay_on = app_overlay_enabled(app.app_id);
     cmd.env(crate::ipc::protocol::ENV_IPC, ipc_env)
@@ -739,7 +838,7 @@ pub fn spawn_with_steamclient(
         .env("SteamAppUser", account)
         .env("SteamUser", account);
     if !overlay_on {
-        cmd.env("AURORA_DISABLE_OVERLAY", "1");
+        cmd.env("STEAMOXIDE_DISABLE_OVERLAY", "1");
     }
     apply_hotkey_env(&mut cmd);
     let ctrl_override = crate::pads::effective_controller_override(app.app_id, args.controller);
@@ -747,8 +846,19 @@ pub fn spawn_with_steamclient(
     for (k, v) in steam_input_env_vars(ctrl_override, &ctrl_settings, pads) {
         cmd.env(k, v);
     }
-    if let Some(log) = std::env::var_os("STEAMINRUST_STEAMCLIENT_LOG") {
+    // Capture steamclient DLL diagnostics by default, rotating at 5 MiB.
+    if let Some(log) = std::env::var_os("STEAMOXIDE_STEAMCLIENT_LOG")
+        .or_else(|| std::env::var_os("STEAMINRUST_STEAMCLIENT_LOG"))
+    {
         cmd.env(crate::ipc::protocol::ENV_LOG, log);
+    } else if let Some(dirs) = directories::ProjectDirs::from("dev", "SteamOxide", "SteamOxide") {
+        let log_dir = dirs.data_local_dir();
+        let _ = std::fs::create_dir_all(log_dir);
+        let log_path = log_dir.join("steamclient.log");
+        if std::fs::metadata(&log_path).is_ok_and(|m| m.len() > 5 * 1024 * 1024) {
+            let _ = std::fs::rename(&log_path, log_dir.join("steamclient.old.log"));
+        }
+        cmd.env(crate::ipc::protocol::ENV_LOG, log_path);
     }
     // Proton: a Steam folder whose legacycompat/ DLLs are ours, which Proton
     // copies into the prefix. Proton's Wine also swaps any "steamclient64"
@@ -774,7 +884,7 @@ pub fn spawn_with_steamclient(
             );
         }
     }
-    let mut cmd = finish(app, install_dir, &opts, cmd);
+    let mut cmd = finish(app, install_dir, &opts, cmd, args.launch_index);
     apply_sdl_controller_env(&mut cmd, ignore_physical_pads);
     #[cfg(target_os = "linux")]
     apply_vk_overlay_env(&mut cmd, overlay, overlay_on);
@@ -845,7 +955,7 @@ pub fn non_steam_compat_data(exe: &str, steam_app_id: Option<u32>) -> Option<Pat
     {
         let exe = PathBuf::from(exe.trim().trim_matches('"'));
         let root = local::find_steam_root()?;
-        let data_dir = directories::ProjectDirs::from("dev", "SteamInRust", "SteamInRust")?
+        let data_dir = directories::ProjectDirs::from("dev", "SteamOxide", "SteamOxide")?
             .data_dir()
             .to_path_buf();
         let (_, path) = linux::resolve_non_steam_compat(&exe, &root, &data_dir, steam_app_id);
@@ -862,15 +972,21 @@ pub fn non_steam_compat_data(exe: &str, steam_app_id: Option<u32>) -> Option<Pat
 /// (`UserOptions::wrap`), then, for a native game under a path with a colon,
 /// the private mount that lets it start (see `colon`), which must come last:
 /// rebuilding the command for a wrapper would drop it.
-fn finish(app: &OwnedApp, install_dir: &Path, opts: &UserOptions, cmd: Command) -> Command {
+fn finish(
+    app: &OwnedApp,
+    install_dir: &Path,
+    opts: &UserOptions,
+    cmd: Command,
+    launch_index: Option<usize>,
+) -> Command {
     let cmd = opts.wrap(cmd);
     #[cfg(target_os = "linux")]
     if colon::colon_folder(install_dir).is_some()
-        && linux::plan(app, install_dir).is_ok_and(|p| !p.uses_proton())
+        && linux::plan(app, install_dir, launch_index).is_ok_and(|p| !p.uses_proton())
     {
         return colon::redirect(cmd, install_dir);
     }
-    let _ = app;
+    let _ = (app, launch_index);
     cmd
 }
 
@@ -881,15 +997,16 @@ fn command(
     install_dir: &Path,
     opts: &UserOptions,
     connect: &[String],
+    launch_index: Option<usize>,
 ) -> Result<Command, String> {
     #[cfg(not(windows))]
     {
-        let mut cmd = linux::plan(app, install_dir)?.command(app, install_dir);
+        let mut cmd = linux::plan(app, install_dir, launch_index)?.command(app, install_dir);
         cmd.args(&opts.args).args(connect);
         return Ok(cmd);
     }
     #[allow(unreachable_code)]
-    let opt = launch_option(app, install_dir)
+    let opt = launch_option(app, install_dir, launch_index)
         .ok_or_else(|| format!("{} has no launch option for this OS", app.name))?;
 
     let exe = safe_install_rel(install_dir, &opt.executable)
@@ -1327,7 +1444,7 @@ struct Swap {
 static SWAP: Mutex<Option<Swap>> = Mutex::new(None);
 
 /// Point steam_api at our 64-bit and/or 32-bit DLLs for one launch so a 32-bit
-/// launcher spawning a 64-bit game (or vice versa) still loads Aurora's DLL.
+/// launcher spawning a 64-bit game (or vice versa) still loads SteamOxide's DLL.
 /// Any partial registry writes are rolled back if a subsequent write fails.
 pub fn swap_begin_both(
     token: &str,
@@ -1397,8 +1514,80 @@ pub fn swap_loaded(token: &str) {
     restore_dll(s);
 }
 
+/// The first process of a launch to load our DLL may only be a launcher
+/// (e.g. Satisfactory's `FactoryGameSteam.exe`), which spawns the real game
+/// seconds later. Keep the DLL path until no process of the launch has
+/// connected for `LOADED_GRACE`, or `NEXT_GRACE` once a second process has.
+pub const LOADED_GRACE: Duration = Duration::from_secs(20);
+pub const NEXT_GRACE: Duration = Duration::from_secs(8);
+
+struct Hello {
+    token: String,
+    at: Instant,
+    pids: Vec<u32>,
+}
+
+static HELLOS: Mutex<Vec<Hello>> = Mutex::new(Vec::new());
+
+/// Records that process `pid` of this launch loaded our DLL.
+pub fn swap_hello(token: &str, pid: u32) {
+    mark_hello(
+        &mut HELLOS.lock().unwrap_or_else(|e| e.into_inner()),
+        token,
+        pid,
+        Instant::now(),
+    );
+}
+
+/// Restores the DLL path if no newer process of the launch connected since.
+pub fn swap_settle(token: &str) {
+    if settle_due(
+        &mut HELLOS.lock().unwrap_or_else(|e| e.into_inner()),
+        token,
+        Instant::now(),
+    ) {
+        swap_loaded(token);
+    }
+}
+
+fn mark_hello(hellos: &mut Vec<Hello>, token: &str, pid: u32, now: Instant) {
+    let Some(h) = hellos.iter_mut().find(|h| h.token == token) else {
+        hellos.push(Hello {
+            token: token.to_string(),
+            at: now,
+            pids: vec![pid],
+        });
+        return;
+    };
+    h.at = now;
+    if !h.pids.contains(&pid) {
+        h.pids.push(pid);
+    }
+}
+
+fn settle_due(hellos: &mut Vec<Hello>, token: &str, now: Instant) -> bool {
+    let grace = |h: &Hello| {
+        if h.pids.len() >= 2 {
+            NEXT_GRACE
+        } else {
+            LOADED_GRACE
+        }
+    };
+    match hellos.iter().position(|h| h.token == token) {
+        Some(i) if now.saturating_duration_since(hellos[i].at) >= grace(&hellos[i]) => {
+            hellos.swap_remove(i);
+            true
+        }
+        _ => false,
+    }
+}
+
 /// One of our games closed.
 pub fn swap_exited(token: &str) {
+    HELLOS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|h| h.token != token);
     let mut swap = SWAP.lock().unwrap();
     let Some(s) = swap.as_mut() else { return };
     s.pending.remove(token);
@@ -1499,11 +1688,19 @@ pub fn repair_registry() {
 }
 
 /// Is the game's executable 64-bit? (`None`: no executable / not a program.)
-pub fn exe_is_64bit(app: &OwnedApp, install_dir: &Path) -> Option<bool> {
+pub fn exe_is_64bit(
+    app: &OwnedApp,
+    install_dir: &Path,
+    launch_index: Option<usize>,
+) -> Option<bool> {
     #[cfg(not(windows))]
-    return pe_is_64bit(&linux::plan(app, install_dir).ok()?.exe(install_dir));
+    return pe_is_64bit(
+        &linux::plan(app, install_dir, launch_index)
+            .ok()?
+            .exe(install_dir),
+    );
     #[allow(unreachable_code)]
-    pe_is_64bit(&executable(app, install_dir)?)
+    pe_is_64bit(&executable(app, install_dir, launch_index)?)
 }
 
 pub fn reg_string(sub: &str, value: &str) -> Option<String> {
@@ -1535,9 +1732,14 @@ pub fn steam_exe() -> Option<PathBuf> {
     })
 }
 
+fn steam_pid() -> Option<u32> {
+    win::reg_dword(ACTIVE, "pid")
+        .filter(|&p| win::is_steam_process(p))
+        .or_else(|| win::steam_pid_file().filter(|&p| win::is_steam_process(p)))
+}
+
 fn steam_running() -> bool {
-    win::reg_dword(ACTIVE, "pid").is_some_and(win::is_steam_process)
-        || win::steam_pid_file().is_some_and(win::is_steam_process)
+    steam_pid().is_some()
 }
 
 fn signed_in() -> bool {
@@ -1573,7 +1775,7 @@ fn wait_until(limit: Duration, f: impl FnMut() -> bool) -> bool {
 
 /// Run a game through the official client (started with `-silent` if it
 /// isn't running) and block until the game closes. `started` is called once
-/// Steam reports the game running. `steam_id` is the Aurora account:
+/// Steam reports the game running. `steam_id` is the SteamOxide account:
 /// Steam signs in to it by itself when it remembers it. With `offline`,
 /// Steam starts in its own offline mode (if it isn't running already).
 /// Errors are for the player to read.
@@ -1594,15 +1796,19 @@ pub fn run_through_steam(
         }
     }
     let _restore = RestoreLogin;
+    let _launch = SteamLaunch::begin();
     let exe = steam_exe().ok_or_else(|| "This game runs through the official Steam client, which isn't installed. Install Steam from store.steampowered.com, sign in, then press Play again.".to_string())?;
     if offline && !steam_running() && remembered_account(steam_id).is_none() {
         return Err("This game runs through the official Steam client. Steam can only start offline for an account it remembers: sign in to Steam once with \"Remember me\" while online.".into());
     }
     // Steam started here only for this game closes again with it.
     let ours = !steam_running();
-    if ours {
+    let mut our_pid = if ours {
         start_steam(&exe, steam_id, offline)?;
-    }
+        steam_pid()
+    } else {
+        None
+    };
     if !wait_until(Duration::from_secs(20), signed_in)
         && win::reg_dword(ACTIVE, "ActiveUser").unwrap_or(0) == 0
     {
@@ -1615,6 +1821,9 @@ pub fn run_through_steam(
                 .map_err(|e| format!("Couldn't restart Steam: {e}"))?;
             wait_until(Duration::from_secs(60), || !steam_running());
             start_steam(&exe, steam_id, offline)?;
+            if ours {
+                our_pid = steam_pid();
+            }
         }
     }
     if !wait_until(Duration::from_secs(60), signed_in) {
@@ -1642,14 +1851,108 @@ pub fn run_through_steam(
         return Err("Steam didn't start the game. Check the Steam window for a message.".into());
     }
     started();
+    if let Some(pid) = our_pid {
+        close_steam_when_idle(exe, pid);
+    }
     while app_running(app_id) {
         std::thread::sleep(Duration::from_millis(250));
     }
-    if ours {
-        tracing::info!("the game closed; shutting down the Steam client started for it");
-        let _ = quiet(Command::new(&exe).arg("-shutdown")).spawn();
-    }
     Ok(())
+}
+
+/// Idle wait before closing an official Steam instance started for a game,
+/// giving games that relaunch themselves time to restart.
+const STEAM_IDLE: Duration = Duration::from_secs(15);
+
+static CLOSE_STEAM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Configures whether an official Steam instance started for a game closes
+/// automatically after the game exits.
+pub fn set_close_steam(on: bool) {
+    CLOSE_STEAM.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+struct OurSteam {
+    launches: usize,
+    watched: bool,
+    closing: bool,
+}
+
+static OUR_STEAM: Mutex<OurSteam> = Mutex::new(OurSteam {
+    launches: 0,
+    watched: false,
+    closing: false,
+});
+
+struct SteamLaunch;
+
+impl SteamLaunch {
+    fn begin() -> Self {
+        loop {
+            let mut s = OUR_STEAM.lock().unwrap_or_else(|e| e.into_inner());
+            if !s.closing {
+                s.launches += 1;
+                return Self;
+            }
+            drop(s);
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    }
+}
+
+impl Drop for SteamLaunch {
+    fn drop(&mut self) {
+        OUR_STEAM.lock().unwrap_or_else(|e| e.into_inner()).launches -= 1;
+    }
+}
+
+#[derive(Default)]
+struct Idle(Option<Instant>);
+
+impl Idle {
+    fn over(&mut self, busy: bool, now: Instant) -> bool {
+        if busy {
+            self.0 = None;
+            return false;
+        }
+        now.saturating_duration_since(*self.0.get_or_insert(now)) >= STEAM_IDLE
+    }
+}
+
+fn close_steam_when_idle(exe: PathBuf, pid: u32) {
+    if std::mem::replace(
+        &mut OUR_STEAM.lock().unwrap_or_else(|e| e.into_inner()).watched,
+        true,
+    ) {
+        return;
+    }
+    std::thread::spawn(move || {
+        let mut idle = Idle::default();
+        // If Steam was closed and reopened with a new PID, leave it alone.
+        while steam_pid() == Some(pid) {
+            let playing = win::reg_dword("Software\\Valve\\Steam", "RunningAppID").unwrap_or(0)
+                != 0
+                || win::any_steam_launch_running();
+            let mut s = OUR_STEAM.lock().unwrap_or_else(|e| e.into_inner());
+            if idle.over(playing || s.launches > 0, Instant::now()) {
+                if CLOSE_STEAM.load(std::sync::atomic::Ordering::Relaxed) {
+                    s.closing = true;
+                    drop(s);
+                    tracing::info!(
+                        "the game closed: closing the official Steam client started for it"
+                    );
+                    let _ = quiet(Command::new(&exe).arg("-shutdown")).spawn();
+                    wait_until(Duration::from_secs(60), || !steam_running());
+                }
+                break;
+            }
+            drop(s);
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        let mut s = OUR_STEAM.lock().unwrap_or_else(|e| e.into_inner());
+        s.watched = false;
+        s.closing = false;
+    });
 }
 
 fn start_steam(exe: &Path, steam_id: u64, offline: bool) -> Result<(), String> {
@@ -1794,7 +2097,7 @@ pub fn set_steam_setting(s: SteamSetting, on: bool) -> Result<(), String> {
 }
 
 /// The player's choice for Steam's "Allow downloads during gameplay", which
-/// Aurora applies before each game (off by default: with it on, Valve's
+/// SteamOxide applies before each game (off by default: with it on, Valve's
 /// engine keeps starting and suspending updates and shader downloads while
 /// the game runs, a few hundred MB on the headless host).
 static GAMEPLAY_DOWNLOADS: std::sync::atomic::AtomicBool =
@@ -1810,8 +2113,8 @@ pub fn gameplay_downloads() -> bool {
 }
 
 /// Before each game starts: put Steam's download and shader settings the way
-/// the player chose them in Aurora. Downloads during gameplay as chosen;
-/// Steam's background shader processing off while Aurora compiles
+/// the player chose them in SteamOxide. Downloads during gameplay as chosen;
+/// Steam's background shader processing off while SteamOxide compiles
 /// shaders before launch (so the engine doesn't do the same work again while
 /// the game runs). Shader pre-caching (the downloads) is left as it is.
 /// Skipped while Steam is running, since it would overwrite the file.
@@ -1838,7 +2141,7 @@ pub fn apply_steam_prefs() {
     if !extra.is_empty() {
         match local::sync_steam_library_folders(&root, &extra) {
             Ok(true) => {
-                tracing::info!("synced Aurora library folders into Steam's libraryfolders.vdf")
+                tracing::info!("synced SteamOxide library folders into Steam's libraryfolders.vdf")
             }
             Ok(false) => {}
             Err(e) => tracing::warn!("couldn't sync Steam's libraryfolders.vdf: {e}"),
@@ -2002,8 +2305,8 @@ pub(crate) fn run_through_host_cancellable(
     cmd.stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
-    let disable_profile_forwarding =
-        std::env::var_os("AURORA_STEAMHOST_PROFILE_FORWARDING").is_some_and(|value| value == "0");
+    let disable_profile_forwarding = std::env::var_os("STEAMOXIDE_STEAMHOST_PROFILE_FORWARDING")
+        .is_some_and(|value| value == "0");
     let forward_profiles = cfg!(all(windows, target_arch = "x86_64"))
         && app_overlay_enabled(app.app_id)
         && !disable_profile_forwarding;
@@ -2011,7 +2314,7 @@ pub(crate) fn run_through_host_cancellable(
         tracing::info!("steamhost profile forwarding disabled for this launch");
     }
     cmd.env(
-        "AURORA_STEAMHOST_PROFILE_FORWARDING",
+        "STEAMOXIDE_STEAMHOST_PROFILE_FORWARDING",
         if forward_profiles { "1" } else { "0" },
     );
     #[cfg(windows)]
@@ -2021,7 +2324,7 @@ pub(crate) fn run_through_host_cancellable(
     }
     let counted = HostCount::acquire()?;
     // Make sure Steam's libraryfolders.vdf points to the active mount point for
-    // Aurora's libraries and this game's library before steamhost starts, so
+    // SteamOxide's libraries and this game's library before steamhost starts, so
     // Valve's engine loads app manifests and Workshop content (appworkshop_*.acf).
     if !official_steam_open() {
         let mut libs = local::extra_libraries();
@@ -2067,7 +2370,7 @@ pub(crate) fn run_through_host_cancellable(
 
     // Credentials over the pipe, which we hold open to keep the host alive.
     // Then our status: the host's session is the one friends see playing, so
-    // it shows the status picked in Aurora (Invisible stays invisible).
+    // it shows the status picked in SteamOxide (Invisible stays invisible).
     let mut stdin = host.stdin.take().ok_or("host stdin unavailable")?;
     stdin
         .write_all(format!("{account}\n{token}\n{steam_id}\n{}\n", persona.as_u32()).as_bytes())
@@ -2123,7 +2426,7 @@ pub(crate) fn run_through_host_cancellable(
             "Close the official Steam first: only one Steam can run at a time.".into()
         } else {
             format!(
-                "the headless Steam host didn't sign in ({why}). Check that this account is signed in to Aurora, then press Play again."
+                "the headless Steam host didn't sign in ({why}). Check that this account is signed in to SteamOxide, then press Play again."
             )
         });
     }
@@ -2153,6 +2456,7 @@ pub(crate) fn run_through_host_cancellable(
         install_dir,
         &args.user,
         &connect,
+        args.launch_index,
         account,
         overlay,
         ignore_physical_pads,
@@ -2200,29 +2504,34 @@ pub(crate) fn run_through_host_cancellable(
 /// The game launch for the headless-host path: the normal command (Proton on
 /// Linux, with lsteamclient left enabled) plus the `Steam*` environment a
 /// game expects.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "mirrors the host launch environment inputs without adding a one-off wrapper struct"
+)]
 fn spawn_for_host(
     app: &OwnedApp,
     install_dir: &Path,
     user_args: &str,
     connect: &[String],
+    launch_index: Option<usize>,
     account: &str,
     overlay: Option<(u16, &str)>,
     ignore_physical_pads: bool,
 ) -> Result<Child, String> {
     let opts = UserOptions::parse(user_args);
-    let mut cmd = command(app, install_dir, &opts, connect)?;
+    let mut cmd = command(app, install_dir, &opts, connect, launch_index)?;
     let id = app.app_id.to_string();
     cmd.env("SteamOverlayGameId", &id)
         .env("SteamClientLaunch", "1")
         .env("SteamEnv", "1")
         .env("SteamAppUser", account)
         .env("SteamUser", account);
-    let mut cmd = finish(app, install_dir, &opts, cmd);
+    let mut cmd = finish(app, install_dir, &opts, cmd, launch_index);
     apply_sdl_controller_env(&mut cmd, ignore_physical_pads);
     #[cfg(target_os = "linux")]
     {
         apply_vk_overlay_env(&mut cmd, overlay, app_overlay_enabled(app.app_id));
-        apply_html_shim_env(&mut cmd, app, install_dir);
+        apply_html_shim_env(&mut cmd, app, install_dir, launch_index);
     }
     #[cfg(not(target_os = "linux"))]
     let _ = overlay;
@@ -2268,10 +2577,10 @@ pub fn set_overlay_hotkeys(overlay_mods: u8, overlay_vk: u32, shot_mods: u8, sho
 
 fn apply_hotkey_env(cmd: &mut Command) {
     if let Some(v) = OVERLAY_HOTKEY_ENV.lock().unwrap().as_deref() {
-        cmd.env("AURORA_OVERLAY_HOTKEY", v);
+        cmd.env("STEAMOXIDE_OVERLAY_HOTKEY", v);
     }
     if let Some(v) = SCREENSHOT_HOTKEY_ENV.lock().unwrap().as_deref() {
-        cmd.env("AURORA_SCREENSHOT_KEY", v);
+        cmd.env("STEAMOXIDE_SCREENSHOT_KEY", v);
     }
 }
 
@@ -2298,12 +2607,15 @@ fn find_runtime_lib(env_var: &str, filename: &str) -> Option<PathBuf> {
 
 #[cfg(target_os = "linux")]
 fn vk_overlay_lib() -> Option<PathBuf> {
-    find_runtime_lib("STEAMINRUST_VK_OVERLAY_LIB", "libVkLayer_aurora_overlay.so")
+    find_runtime_lib(
+        "STEAMINRUST_VK_OVERLAY_LIB",
+        "libVkLayer_steamoxide_overlay.so",
+    )
 }
 
 #[cfg(target_os = "linux")]
 fn gl_overlay_lib() -> Option<PathBuf> {
-    find_runtime_lib("STEAMINRUST_GL_OVERLAY_LIB", "libaurora_gl_overlay.so")
+    find_runtime_lib("STEAMINRUST_GL_OVERLAY_LIB", "libsteamoxide_gl_overlay.so")
 }
 
 /// Does the game executable request Steam's `ISteamHTMLSurface` interface?
@@ -2367,7 +2679,7 @@ fn contains_subslice(hay: &[u8], needle: &[u8]) -> bool {
 
 #[cfg(target_os = "linux")]
 fn html_shim_lib() -> Option<PathBuf> {
-    find_runtime_lib("AURORA_HTML_SHIM_LIB", "libaurora_htmlsurface.so")
+    find_runtime_lib("STEAMOXIDE_HTML_SHIM_LIB", "libsteamoxide_htmlsurface.so")
 }
 
 #[cfg(target_os = "linux")]
@@ -2403,19 +2715,26 @@ fn apply_html_shim_env_with(cmd: &mut Command, lib: &Path) {
 }
 
 #[cfg(target_os = "linux")]
-fn apply_html_shim_env(cmd: &mut Command, app: &OwnedApp, install_dir: &Path) {
-    match std::env::var("AURORA_HTML_SHIM").as_deref() {
+fn apply_html_shim_env(
+    cmd: &mut Command,
+    app: &OwnedApp,
+    install_dir: &Path,
+    launch_index: Option<usize>,
+) {
+    match std::env::var("STEAMOXIDE_HTML_SHIM").as_deref() {
         Ok("0") => return,
         Ok("1") => {}
         _ => {
-            if !launch_exe(app, install_dir).is_some_and(|exe| uses_steam_html_surface(&exe)) {
+            if !launch_exe(app, install_dir, launch_index)
+                .is_some_and(|exe| uses_steam_html_surface(&exe))
+            {
                 return;
             }
         }
     }
     let Some(lib) = html_shim_lib() else {
         tracing::warn!(
-            "headless ISteamHTMLSurface shim unavailable: libaurora_htmlsurface.so not found beside aurora executable"
+            "headless ISteamHTMLSurface shim unavailable: libsteamoxide_htmlsurface.so not found beside steamoxide executable"
         );
         return;
     };
@@ -2434,9 +2753,9 @@ fn vk_layer_manifest_dir() -> PathBuf {
             .join("vulkan")
             .join("implicit_layer.d");
     }
-    directories::ProjectDirs::from("", "", "aurora")
+    directories::ProjectDirs::from("", "", "steamoxide")
         .map(|p| p.cache_dir().join("vk_layer"))
-        .unwrap_or_else(|| std::env::temp_dir().join("aurora-vk-layer"))
+        .unwrap_or_else(|| std::env::temp_dir().join("steamoxide-vk-layer"))
 }
 
 #[cfg(target_os = "linux")]
@@ -2444,23 +2763,23 @@ fn write_vk_layer_manifest_in(dir: &Path, lib_path: &Path) -> Option<PathBuf> {
     let canon_lib = std::fs::canonicalize(lib_path).unwrap_or_else(|_| lib_path.to_path_buf());
     std::fs::create_dir_all(dir).ok()?;
     let canon_dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-    let manifest_path = canon_dir.join("VkLayer_aurora_overlay.json");
+    let manifest_path = canon_dir.join("VkLayer_steamoxide_overlay.json");
     let lib_str = serde_json::to_string(&canon_lib.to_string_lossy()).ok()?;
     let json = format!(
         r#"{{
   "file_format_version": "1.1.2",
   "layer": {{
-    "name": "VK_LAYER_AURORA_overlay",
+    "name": "VK_LAYER_STEAMOXIDE_overlay",
     "type": "GLOBAL",
     "library_path": {lib_str},
     "api_version": "1.3.0",
     "implementation_version": "1",
-    "description": "Aurora in-game Vulkan overlay",
+    "description": "SteamOxide in-game Vulkan overlay",
     "enable_environment": {{
-      "AURORA_VK_OVERLAY": "1"
+      "STEAMOXIDE_VK_OVERLAY": "1"
     }},
     "disable_environment": {{
-      "DISABLE_AURORA_OVERLAY": "1"
+      "DISABLE_STEAMOXIDE_OVERLAY": "1"
     }}
   }}
 }}
@@ -2478,9 +2797,9 @@ fn write_vk_layer_manifest(lib_path: &Path) -> Option<PathBuf> {
     if let Some(dir) = write_vk_layer_manifest_in(&primary, lib_path) {
         return Some(dir);
     }
-    let fallback = directories::ProjectDirs::from("", "", "aurora")
+    let fallback = directories::ProjectDirs::from("", "", "steamoxide")
         .map(|p| p.cache_dir().join("vk_layer"))
-        .unwrap_or_else(|| std::env::temp_dir().join("aurora-vk-layer"));
+        .unwrap_or_else(|| std::env::temp_dir().join("steamoxide-vk-layer"));
     write_vk_layer_manifest_in(&fallback, lib_path)
 }
 
@@ -2550,9 +2869,9 @@ fn apply_vk_overlay_env_with(
         canon_lib.display()
     );
     cmd.env("VK_ADD_IMPLICIT_LAYER_PATH", vk_layers)
-        .env("AURORA_VK_OVERLAY", "1")
-        .env("AURORA_OVERLAY_PORT", port.to_string())
-        .env("AURORA_OVERLAY_TOKEN", token);
+        .env("STEAMOXIDE_VK_OVERLAY", "1")
+        .env("STEAMOXIDE_OVERLAY_PORT", port.to_string())
+        .env("STEAMOXIDE_OVERLAY_TOKEN", token);
     if !pv_ro.is_empty() {
         cmd.env("PRESSURE_VESSEL_FILESYSTEMS_RO", pv_ro);
     }
@@ -2562,21 +2881,21 @@ fn apply_vk_overlay_env_with(
 #[cfg(target_os = "linux")]
 fn apply_vk_overlay_env(cmd: &mut Command, overlay: Option<(u16, &str)>, enabled: bool) {
     if !enabled {
-        cmd.env("DISABLE_AURORA_OVERLAY", "1")
-            .env("AURORA_DISABLE_OVERLAY", "1")
-            .env_remove("AURORA_VK_OVERLAY");
+        cmd.env("DISABLE_STEAMOXIDE_OVERLAY", "1")
+            .env("STEAMOXIDE_DISABLE_OVERLAY", "1")
+            .env_remove("STEAMOXIDE_VK_OVERLAY");
         return;
     }
     let Some((port, token)) = overlay else { return };
     let Some(lib) = vk_overlay_lib() else {
         tracing::warn!(
-            "Linux Vulkan overlay unavailable: libVkLayer_aurora_overlay.so not found beside aurora executable"
+            "Linux Vulkan overlay unavailable: libVkLayer_steamoxide_overlay.so not found beside steamoxide executable"
         );
         return;
     };
     let Some(manifest_dir) = write_vk_layer_manifest(&lib) else {
         tracing::warn!(
-            "Linux Vulkan overlay unavailable: could not write VkLayer_aurora_overlay.json"
+            "Linux Vulkan overlay unavailable: could not write VkLayer_steamoxide_overlay.json"
         );
         return;
     };
@@ -2788,7 +3107,7 @@ struct LoginChanges {
     /// `config.vdf` `AlwaysShowUserChooser`.
     chooser: Option<(String, String)>,
     /// `loginusers.vdf` `WantsOfflineMode` / `SkipOfflineModeWarning` for a
-    /// game started while Aurora is offline: (key, steam id, before, ours).
+    /// game started while SteamOxide is offline: (key, steam id, before, ours).
     #[serde(default)]
     offline: Vec<(String, String, String, String)>,
 }
@@ -3132,7 +3451,7 @@ pub(crate) fn needs_anti_cheat_warning(
 }
 
 /// Linux: a Proton/compat tool (its internal name) the player chose in
-/// Aurora to run Windows games with, instead of Steam's pick.
+/// SteamOxide to run Windows games with, instead of Steam's pick.
 static PROTON_OVERRIDE: Mutex<Option<String>> = Mutex::new(None);
 
 /// Force a specific Proton for every Proton launch; `None`/empty = automatic.
@@ -3258,7 +3577,7 @@ pub fn proton_builds() -> Vec<(String, String)> {
 pub fn proton_user_dir(app: &OwnedApp, install_dir: &Path) -> Option<PathBuf> {
     #[cfg(not(windows))]
     {
-        let p = linux::plan(app, install_dir).ok()?;
+        let p = linux::plan(app, install_dir, None).ok()?;
         p.uses_proton()
             .then(|| local::compat::prefix_user_dir(install_dir, app.app_id))
             .flatten()
@@ -3283,7 +3602,7 @@ fn prefix_knows_client(app: &OwnedApp, install_dir: &Path) -> bool {
         .is_some_and(|r| r.contains("\"SteamClientDll64\""))
 }
 
-/// Before the first launch of an Aurora Proton game in a new prefix: run
+/// Before the first launch of an SteamOxide Proton game in a new prefix: run
 /// `cmd /c exit` there with the bridge on (about 15 s, Steam not needed),
 /// which creates the prefix and writes the registry entry. Without it that
 /// first launch would keep the bridge, which finds no Steam: no online, and
@@ -3337,7 +3656,7 @@ pub(crate) fn in_prefix(
     program: &str,
     args: &[String],
 ) -> Option<Command> {
-    linux::plan(app, install_dir)
+    linux::plan(app, install_dir, None)
         .ok()?
         .in_prefix(app, install_dir, program, args)
 }
@@ -3432,7 +3751,11 @@ mod linux {
         Some((use_native(steam_forced, native, windows), windows))
     }
 
-    pub fn plan(app: &OwnedApp, install_dir: &Path) -> Result<Plan, String> {
+    pub fn plan(
+        app: &OwnedApp,
+        install_dir: &Path,
+        launch_index: Option<usize>,
+    ) -> Result<Plan, String> {
         let root = local::find_steam_root();
         // The choice for this game here: the Linux build, Proton, or one
         // Proton build (if that tool is still installed).
@@ -3454,6 +3777,46 @@ mod linux {
                 || root
                     .as_deref()
                     .is_some_and(|r| compat::forced_tool(r, app.app_id)));
+        let resolve_tool = |root: &Path| {
+            own.clone()
+                .or_else(|| {
+                    super::proton_override().and_then(|name| {
+                        compat::compat_tools(root)
+                            .into_iter()
+                            .find(|t| t.name.eq_ignore_ascii_case(&name))
+                    })
+                })
+                .or_else(|| compat::tool_for(root, app.app_id))
+                .ok_or("No Proton is installed. Install one in Steam (Library → Tools → Proton).")
+        };
+        if let Some(chosen) = launch_index
+            .and_then(|i| app.launch.get(i))
+            .filter(|o| !o.executable.is_empty())
+        {
+            let is_win = chosen.os_list.split(',').any(|x| x.trim() == "windows")
+                || (chosen.os_list.is_empty() && is_windows_exe(chosen));
+            let is_linux = chosen.os_list.split(',').any(|x| x.trim() == "linux")
+                || (chosen.os_list.is_empty() && !is_windows_exe(chosen));
+            if is_linux && (!forced || !is_win) {
+                return Ok(Plan {
+                    option: chosen.clone(),
+                    tool: None,
+                    steam_root: root,
+                });
+            }
+            if is_win {
+                let root = root.ok_or("Steam Play needs a Steam install for Proton")?;
+                let tool = resolve_tool(&root)?;
+                if !install_dir.join(normalize(&chosen.executable)).exists() {
+                    return Err(format!("{} isn't installed completely", app.name));
+                }
+                return Ok(Plan {
+                    option: chosen.clone(),
+                    tool: Some(tool),
+                    steam_root: Some(root),
+                });
+            }
+        }
         // A Linux build, unless the player forced a compatibility tool.
         let (native, windows) = builds(app, install_dir);
         let installed = |o: &LaunchOption| install_dir.join(normalize(&o.executable)).is_file();
@@ -3470,17 +3833,8 @@ mod linux {
             windows.ok_or_else(|| format!("{} has no launch option for this system", app.name))?;
         let root = root.ok_or("Steam Play needs a Steam install for Proton")?;
         // The player's choice for this game wins, then their global choice in
-        // Aurora, then Steam's mapping, then the best installed Proton.
-        let tool = own
-            .or_else(|| {
-                super::proton_override().and_then(|name| {
-                    compat::compat_tools(&root)
-                        .into_iter()
-                        .find(|t| t.name.eq_ignore_ascii_case(&name))
-                })
-            })
-            .or_else(|| compat::tool_for(&root, app.app_id))
-            .ok_or("No Proton is installed. Install one in Steam (Library → Tools → Proton).")?;
+        // SteamOxide, then Steam's mapping, then the best installed Proton.
+        let tool = resolve_tool(&root)?;
         if !install_dir.join(normalize(&windows.executable)).exists() {
             return Err(format!("{} isn't installed completely", app.name));
         }
@@ -3509,28 +3863,30 @@ mod linux {
 
     /// Pick the compatdata ID and folder for a non-Steam Windows game:
     /// if imported from Steam (`steam_app_id`), prefer Steam's prefix
-    /// (`<steam_root>/steamapps/compatdata/<steam_app_id>`) unless Aurora
+    /// (`<steam_root>/steamapps/compatdata/<steam_app_id>`) unless SteamOxide
     /// already created its own legacy FNV-1a prefix and Steam's does not exist.
     pub fn resolve_non_steam_compat(
         exe: &Path,
         steam_root: &Path,
-        aurora_data_dir: &Path,
+        steamoxide_data_dir: &Path,
         steam_app_id: Option<u32>,
     ) -> (u32, PathBuf) {
         let fnv_id = exe.to_string_lossy().bytes().fold(0x811c_9dc5u32, |h, b| {
             (h ^ b as u32).wrapping_mul(0x0100_0193)
         }) | 0x8000_0000;
-        let aurora_dir = aurora_data_dir.join("compatdata").join(fnv_id.to_string());
+        let steamoxide_dir = steamoxide_data_dir
+            .join("compatdata")
+            .join(fnv_id.to_string());
         if let Some(sid) = steam_app_id.filter(|&id| id != 0) {
             let steam_dir = steam_root
                 .join("steamapps")
                 .join("compatdata")
                 .join(sid.to_string());
-            if steam_dir.is_dir() || !aurora_dir.is_dir() {
+            if steam_dir.is_dir() || !steamoxide_dir.is_dir() {
                 return (sid, steam_dir);
             }
         }
-        (fnv_id, aurora_dir)
+        (fnv_id, steamoxide_dir)
     }
 
     /// The command for a non-Steam game (see `super::spawn_non_steam`).
@@ -3543,14 +3899,14 @@ mod linux {
         let mut cmd = if is_windows_program(exe) {
             let root =
                 local::find_steam_root().ok_or("Windows games need a Steam install for Proton")?;
-            let aurora_data = directories::ProjectDirs::from("dev", "SteamInRust", "SteamInRust")
+            let steamoxide_data = directories::ProjectDirs::from("dev", "SteamOxide", "SteamOxide")
                 .ok_or("no data folder")?
                 .data_dir()
                 .to_path_buf();
             let resolved_id = steam_app_id
                 .filter(|&id| id != 0)
                 .or_else(|| local::shortcuts::app_id_for_exe(&root, None, exe));
-            let (id, data) = resolve_non_steam_compat(exe, &root, &aurora_data, resolved_id);
+            let (id, data) = resolve_non_steam_compat(exe, &root, &steamoxide_data, resolved_id);
             let tool = super::proton_override()
                 .and_then(|name| {
                     compat::compat_tools(&root)
@@ -3639,7 +3995,7 @@ mod linux {
     /// launch, and the game's steam_api loads them from there. A later
     /// launch through Steam itself copies Valve's back.
     pub fn client_shim(root: &Path) -> Result<PathBuf, String> {
-        let dir = directories::ProjectDirs::from("dev", "SteamInRust", "SteamInRust")
+        let dir = directories::ProjectDirs::from("dev", "SteamOxide", "SteamOxide")
             .ok_or("no data folder")?
             .data_dir()
             .join("proton-steam");
@@ -3759,7 +4115,7 @@ mod linux {
             let id = app.app_id.to_string();
             let mut cmd = match &self.tool {
                 None => {
-                    // Installed before Aurora kept the files' executable flag
+                    // Installed before SteamOxide kept the files' executable flag
                     // ("Permission denied"): fix it, like Steam would have set it.
                     make_executable(&exe);
                     let mut c = Command::new(&exe);
@@ -4163,6 +4519,9 @@ mod win {
     pub fn steam_launch_running(_: model::AppId) -> bool {
         false
     }
+    pub fn any_steam_launch_running() -> bool {
+        false
+    }
 }
 
 /// Linux: Steam mirrors its registry in `~/.steam/registry.vdf` (read only
@@ -4261,6 +4620,18 @@ mod win {
         })
     }
 
+    /// True if any game launched by Steam is currently running.
+    pub fn any_steam_launch_running() -> bool {
+        pids().any(|pid| {
+            let Ok(raw) = std::fs::read(format!("/proc/{pid}/cmdline")) else {
+                return false;
+            };
+            raw.split(|b| *b == 0)
+                .take_while(|a| *a != b"--")
+                .any(|a| a == b"SteamLaunch")
+        })
+    }
+
     /// Processes whose program or working folder is inside `dir`.
     pub fn processes_in(dir: &Path) -> Vec<u32> {
         let me = std::process::id();
@@ -4348,7 +4719,7 @@ mod tests {
             ],
             ..Default::default()
         };
-        let plan = super::linux::plan(&app, &dir).expect("a plan");
+        let plan = super::linux::plan(&app, &dir, None).expect("a plan");
         assert!(plan.uses_proton(), "{}", plan.describe());
         let _ = std::fs::remove_dir_all(dir.ancestors().nth(3).unwrap());
     }
@@ -4378,7 +4749,7 @@ mod tests {
             ],
             ..Default::default()
         };
-        let runs_native = || linux::plan(&app, &dir).is_ok_and(|p| !p.uses_proton());
+        let runs_native = || linux::plan(&app, &dir, None).is_ok_and(|p| !p.uses_proton());
         assert_eq!(native_build(&app, &dir), Some((true, true)));
         assert!(runs_native());
         set_app_proton(app.app_id, Some(NATIVE.into()));
@@ -4497,7 +4868,7 @@ mod tests {
 
         // No manifest -> defaults to public -> picks default_exe.
         assert_eq!(
-            executable(&app, &install_dir),
+            executable(&app, &install_dir, None),
             Some(install_dir.join(default_exe))
         );
 
@@ -4508,7 +4879,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            executable(&app, &install_dir),
+            executable(&app, &install_dir, None),
             Some(install_dir.join(legacy_exe))
         );
 
@@ -4517,8 +4888,10 @@ mod tests {
 
     #[test]
     fn defaults_to_headless_for_regular_and_anti_cheat_games() {
-        let dir =
-            std::env::temp_dir().join(format!("aurora-headless-default-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "steamoxide-headless-default-{}",
+            std::process::id()
+        ));
         std::fs::create_dir_all(&dir).unwrap();
         let (executable, os) = if cfg!(windows) {
             ("game.exe", "windows")
@@ -4535,10 +4908,10 @@ mod tests {
             }],
             ..Default::default()
         };
-        let regular = mode_with_host(&app, &dir, 2, true);
+        let regular = mode_with_host(&app, &dir, 2, None, true);
         app.categories.push(CATEGORY_VAC);
-        let protected = mode_with_host(&app, &dir, 2, true);
-        let fallback = mode_with_host(&app, &dir, 2, false);
+        let protected = mode_with_host(&app, &dir, 2, None, true);
+        let fallback = mode_with_host(&app, &dir, 2, None, false);
         std::fs::remove_dir_all(dir).unwrap();
         assert_eq!(regular, LaunchMode::HeadlessHost { steam_drm: false });
         assert_eq!(protected, LaunchMode::HeadlessHost { steam_drm: false });
@@ -4552,8 +4925,10 @@ mod tests {
 
     #[test]
     fn anti_cheat_acknowledgement_is_per_game() {
-        let dir =
-            std::env::temp_dir().join(format!("aurora-anti-cheat-warning-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "steamoxide-anti-cheat-warning-{}",
+            std::process::id()
+        ));
         std::fs::create_dir_all(&dir).unwrap();
         let mut app = OwnedApp {
             app_id: 4_000_000_222,
@@ -4614,7 +4989,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn finds_steam_html_surface_across_chunk_boundary_and_sets_ld_preload() {
-        let dir = std::env::temp_dir().join(format!("aurora-html-shim-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("steamoxide-html-shim-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let needle = b"STEAMHTMLSURFACE_INTERFACE_VERSION_005";
 
@@ -4631,7 +5006,7 @@ mod tests {
         assert!(!uses_steam_html_surface(&plain));
         assert!(!uses_steam_html_surface(&dir.join("missing.exe")));
 
-        let lib = dir.join("libaurora_htmlsurface.so");
+        let lib = dir.join("libsteamoxide_htmlsurface.so");
         std::fs::write(&lib, b"").unwrap();
         let mut cmd = Command::new("/bin/true");
         cmd.env("LD_PRELOAD", "/existing/lib.so");
@@ -4661,12 +5036,14 @@ mod tests {
     #[test]
     #[ignore = "requires Windows controller and Steam install fixtures"]
     fn windows_drm_controller_launch() {
-        let connected: bool = std::env::var("AURORA_TEST_CONNECTED_PAD")
+        let connected: bool = std::env::var("STEAMOXIDE_TEST_CONNECTED_PAD")
             .unwrap()
             .parse()
             .unwrap();
-        let dir =
-            std::env::temp_dir().join(format!("aurora-controller-route-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "steamoxide-controller-route-{}",
+            std::process::id()
+        ));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("game.exe"), pe_with_sections(&[".text", ".bind"])).unwrap();
         let app = OwnedApp {
@@ -4679,24 +5056,24 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            mode(&app, &dir),
+            mode(&app, &dir, None),
             LaunchMode::HeadlessHost { steam_drm: true }
         );
         assert_eq!(
-            mode_for_launch(&app, &dir, 1),
+            mode_for_launch(&app, &dir, 1, None),
             LaunchMode::HeadlessHost { steam_drm: true }
         );
         assert_eq!(
-            mode_for_launch(&app, &dir, 2),
+            mode_for_launch(&app, &dir, 2, None),
             LaunchMode::HeadlessHost { steam_drm: true }
         );
         crate::pads::set_app_controller(app.app_id, 1);
         assert_eq!(
-            mode(&app, &dir),
+            mode(&app, &dir, None),
             LaunchMode::HeadlessHost { steam_drm: true }
         );
         assert_eq!(
-            mode_for_launch(&app, &dir, 2),
+            mode_for_launch(&app, &dir, 2, None),
             LaunchMode::HeadlessHost { steam_drm: true }
         );
         crate::pads::set_app_controller(app.app_id, 0);
@@ -4708,7 +5085,7 @@ mod tests {
     #[test]
     fn waits_for_game_outside_launcher_job() {
         // Simulate a game started before the launcher was assigned to its job.
-        let dir = std::env::temp_dir().join(format!("aurora-handoff-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("steamoxide-handoff-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let game_exe = dir.join("game.exe");
         let shell = std::env::var_os("ComSpec").unwrap();
@@ -4757,13 +5134,13 @@ mod tests {
 
     /// The real hand-off: Cities: Skylines' dowser leaves its group empty for
     /// a moment before the Paradox Launcher shows up in it. Needs the game
-    /// (`AURORA_TEST_DOWSER=<game folder>`) and a display; kills the launcher.
+    /// (`STEAMOXIDE_TEST_DOWSER=<game folder>`) and a display; kills the launcher.
     #[cfg(not(windows))]
     #[test]
     #[ignore]
     fn waits_through_a_launcher_hand_off() {
         use std::os::unix::process::CommandExt;
-        let Ok(game) = std::env::var("AURORA_TEST_DOWSER") else {
+        let Ok(game) = std::env::var("STEAMOXIDE_TEST_DOWSER") else {
             return;
         };
         let mut c = Command::new(std::path::Path::new(&game).join("dowser"));
@@ -4873,29 +5250,29 @@ mod tests {
         let base = std::env::temp_dir().join(format!("sir-nonsteam-compat-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let steam = base.join("steam");
-        let aurora = base.join("aurora");
+        let steamoxide = base.join("steamoxide");
         let exe = Path::new("/games/KH2FM.exe");
         let sid = 3_000_000_123u32;
 
         // Freshly imported from Steam (neither prefix exists yet): uses Steam's prefix.
-        let (id, path) = linux::resolve_non_steam_compat(exe, &steam, &aurora, Some(sid));
+        let (id, path) = linux::resolve_non_steam_compat(exe, &steam, &steamoxide, Some(sid));
         assert_eq!(id, sid);
         assert_eq!(
             path,
             steam.join("steamapps/compatdata").join(sid.to_string())
         );
 
-        // Existing Aurora prefix with no Steam prefix: preserves Aurora's prefix.
-        let (fnv_id, fnv_path) = linux::resolve_non_steam_compat(exe, &steam, &aurora, None);
+        // Existing SteamOxide prefix with no Steam prefix: preserves SteamOxide's prefix.
+        let (fnv_id, fnv_path) = linux::resolve_non_steam_compat(exe, &steam, &steamoxide, None);
         std::fs::create_dir_all(&fnv_path).unwrap();
-        let (id2, path2) = linux::resolve_non_steam_compat(exe, &steam, &aurora, Some(sid));
+        let (id2, path2) = linux::resolve_non_steam_compat(exe, &steam, &steamoxide, Some(sid));
         assert_eq!(id2, fnv_id);
         assert_eq!(path2, fnv_path);
 
         // Once Steam's prefix exists on disk, Steam's prefix wins.
         let steam_pfx = steam.join("steamapps/compatdata").join(sid.to_string());
         std::fs::create_dir_all(&steam_pfx).unwrap();
-        let (id3, path3) = linux::resolve_non_steam_compat(exe, &steam, &aurora, Some(sid));
+        let (id3, path3) = linux::resolve_non_steam_compat(exe, &steam, &steamoxide, Some(sid));
         assert_eq!(id3, sid);
         assert_eq!(path3, steam_pfx);
 
@@ -4943,7 +5320,7 @@ mod tests {
         std::fs::write(
             &game,
             format!(
-                "#!/bin/sh\necho \"$AURORA_T $WRAPPED $*\" > '{}'\n",
+                "#!/bin/sh\necho \"$STEAMOXIDE_T $WRAPPED $*\" > '{}'\n",
                 out.display()
             ),
         )
@@ -4952,7 +5329,10 @@ mod tests {
         std::fs::write(&wrapper, "#!/bin/sh\nWRAPPED=yes exec \"$@\"\n").unwrap();
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let opts = format!("AURORA_T=on '{}' %command% -a \"b c\"", wrapper.display());
+        let opts = format!(
+            "STEAMOXIDE_T=on '{}' %command% -a \"b c\"",
+            wrapper.display()
+        );
         let mut child = spawn_non_steam(&game.to_string_lossy(), &opts, None)
             .unwrap()
             .unwrap();
@@ -5001,8 +5381,118 @@ mod tests {
             anti_cheat(&app(vec![], "game.exe"), &dir).as_deref(),
             Some("BattlEye")
         );
+        // Overwatch carries Blizzard's anti-cheat in the main binary.
+        let overwatch = dir.join("Overwatch");
+        std::fs::create_dir_all(overwatch.join("ErrorReporting").join("x64")).unwrap();
+        assert_eq!(anti_cheat(&app(vec![], "Overwatch.exe"), &overwatch), None);
+        std::fs::write(
+            overwatch
+                .join("ErrorReporting")
+                .join("x64")
+                .join("BlizzardError.exe"),
+            b"",
+        )
+        .unwrap();
+        assert_eq!(
+            anti_cheat(&app(vec![], "Overwatch.exe"), &overwatch).as_deref(),
+            Some("Blizzard's anti-cheat")
+        );
         // Unreadable folder: treated as anti-cheat.
         assert!(anti_cheat(&app(vec![], "game.exe"), &dir.join("missing")).is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn steam_closes_only_after_no_game_has_run_for_a_while() {
+        let (t0, s) = (Instant::now(), Duration::from_secs);
+        let mut idle = Idle::default();
+        assert!(!idle.over(true, t0));
+        // Game closes and restarts 10 s later.
+        assert!(!idle.over(false, t0 + s(100)));
+        assert!(!idle.over(false, t0 + s(109)));
+        assert!(!idle.over(true, t0 + s(110)));
+        // Closed for good.
+        assert!(!idle.over(false, t0 + s(200)));
+        assert!(!idle.over(false, t0 + s(200) + STEAM_IDLE - s(1)));
+        assert!(idle.over(false, t0 + s(200) + STEAM_IDLE));
+    }
+
+    #[test]
+    fn a_launch_waits_while_steam_closes() {
+        OUR_STEAM.lock().unwrap().closing = true;
+        let launch = std::thread::spawn(SteamLaunch::begin);
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(OUR_STEAM.lock().unwrap().launches, 0);
+        OUR_STEAM.lock().unwrap().closing = false;
+        let launch = launch.join().unwrap();
+        assert_eq!(OUR_STEAM.lock().unwrap().launches, 1);
+        drop(launch);
+        assert_eq!(OUR_STEAM.lock().unwrap().launches, 0);
+    }
+
+    #[test]
+    fn keeps_the_dll_while_a_launchers_game_starts() {
+        let (t0, s) = (Instant::now(), Duration::from_secs);
+        let mut hellos = Vec::new();
+        mark_hello(&mut hellos, "a", 1, t0);
+        mark_hello(&mut hellos, "a", 1, t0 + s(2));
+        mark_hello(&mut hellos, "a", 2, t0 + s(8));
+        assert!(!settle_due(&mut hellos, "a", t0 + s(8) + NEXT_GRACE - s(1)));
+        mark_hello(&mut hellos, "a", 3, t0 + s(12));
+        assert!(!settle_due(&mut hellos, "a", t0 + s(8) + NEXT_GRACE));
+        assert!(settle_due(&mut hellos, "a", t0 + s(12) + NEXT_GRACE));
+        assert!(!settle_due(&mut hellos, "a", t0 + s(100)), "settled once");
+        mark_hello(&mut hellos, "b", 4, t0);
+        assert!(!settle_due(&mut hellos, "b", t0 + LOADED_GRACE - s(1)));
+        assert!(settle_due(&mut hellos, "b", t0 + LOADED_GRACE));
+    }
+
+    #[test]
+    fn default_launch_option_skips_programs_that_are_not_installed() {
+        let dir = std::env::temp_dir().join(format!("sir-launch-default-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let opt = |exe: &str| model::LaunchOption {
+            executable: exe.into(),
+            ..Default::default()
+        };
+        let mut g = app(vec![], "dev.exe");
+        g.launch = vec![opt("dev.exe"), opt("game.exe"), opt("tool.exe")];
+        let exe = |index| executable(&g, &dir, index).unwrap();
+        assert_eq!(exe(None), dir.join("dev.exe"));
+        std::fs::write(dir.join("game.exe"), b"").unwrap();
+        std::fs::write(dir.join("tool.exe"), b"").unwrap();
+        assert_eq!(exe(None), dir.join("game.exe"));
+        assert_eq!(exe(Some(2)), dir.join("tool.exe"));
+        assert_eq!(exe(Some(0)), dir.join("dev.exe"));
+        assert_eq!(exe(Some(9)), dir.join("game.exe"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mode_and_bitness_follow_the_chosen_launch_option() {
+        let dir = std::env::temp_dir().join(format!("sir-launch-mode-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("game.exe");
+        // Minimal 64-bit PE header.
+        let mut pe = vec![0u8; 128];
+        pe[0..2].copy_from_slice(b"MZ");
+        pe[60..64].copy_from_slice(&64u32.to_le_bytes());
+        pe[64..68].copy_from_slice(b"PE\0\0");
+        pe[68..70].copy_from_slice(&0x8664u16.to_le_bytes());
+        std::fs::write(&exe, &pe).unwrap();
+        let opt = |name: &str| model::LaunchOption {
+            executable: name.into(),
+            ..Default::default()
+        };
+        let mut g = app(vec![], "dev.exe");
+        g.launch = vec![opt("dev.exe"), opt("game.exe")];
+        let bitness = |index| pe_is_64bit(&executable(&g, &dir, index)?);
+        assert_eq!(bitness(Some(0)), None);
+        for index in [None, Some(1)] {
+            assert_eq!(bitness(index), Some(true));
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -5213,6 +5703,7 @@ mod tests {
                 user: "-novid".into(),
                 connect: payload.clone(),
                 controller: 0,
+                launch_index: None,
             };
             assert!(
                 spawn(&test_app, &dir, &args, None).is_err(),
@@ -5250,6 +5741,7 @@ mod tests {
             user: format!("SAFE_VAR=ok '{}' %command% -novid", good_wrap.display()),
             connect: "+connect 127.0.0.1:27015 +password pass123".into(),
             controller: 0,
+            launch_index: None,
         };
         let mut child = spawn(&test_app, &dir, &ok_args, None).unwrap();
         assert!(child.wait().unwrap().success());
@@ -5299,19 +5791,20 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn vk_overlay_manifest_and_pressure_vessel_env_preserve_existing() {
-        let root = std::env::temp_dir().join(format!("aurora-vk-env-test-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("steamoxide-vk-env-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        let lib_dir = root.join("opt/aurora");
+        let lib_dir = root.join("opt/steamoxide");
         let manifest_dir = root.join("xdg/vulkan/implicit_layer.d");
         std::fs::create_dir_all(&lib_dir).unwrap();
-        let lib = lib_dir.join("libVkLayer_aurora_overlay.so");
+        let lib = lib_dir.join("libVkLayer_steamoxide_overlay.so");
         std::fs::write(&lib, b"elf").unwrap();
 
         let written_dir = write_vk_layer_manifest_in(&manifest_dir, &lib).unwrap();
         let manifest_text =
-            std::fs::read_to_string(written_dir.join("VkLayer_aurora_overlay.json")).unwrap();
-        assert!(manifest_text.contains("VK_LAYER_AURORA_overlay"));
-        assert!(manifest_text.contains("AURORA_VK_OVERLAY"));
+            std::fs::read_to_string(written_dir.join("VkLayer_steamoxide_overlay.json")).unwrap();
+        assert!(manifest_text.contains("VK_LAYER_STEAMOXIDE_overlay"));
+        assert!(manifest_text.contains("STEAMOXIDE_VK_OVERLAY"));
         assert!(
             manifest_text.contains(
                 std::fs::canonicalize(&lib)
@@ -5337,13 +5830,16 @@ mod tests {
                 ))
             })
             .collect();
-        assert_eq!(envs.get("AURORA_VK_OVERLAY").map(String::as_str), Some("1"));
         assert_eq!(
-            envs.get("AURORA_OVERLAY_PORT").map(String::as_str),
+            envs.get("STEAMOXIDE_VK_OVERLAY").map(String::as_str),
+            Some("1")
+        );
+        assert_eq!(
+            envs.get("STEAMOXIDE_OVERLAY_PORT").map(String::as_str),
             Some("41234")
         );
         assert_eq!(
-            envs.get("AURORA_OVERLAY_TOKEN").map(String::as_str),
+            envs.get("STEAMOXIDE_OVERLAY_TOKEN").map(String::as_str),
             Some("tok-xyz")
         );
 
@@ -5448,7 +5944,7 @@ mod tests {
 
     #[test]
     fn mode_cache_separates_host_ready_and_shortens_transient_ttl() {
-        let dir = PathBuf::from("/tmp/aurora-mode-cache-test");
+        let dir = PathBuf::from("/tmp/steamoxide-mode-cache-test");
         let empty = OwnedApp {
             app_id: 9_999_001,
             ..Default::default()
@@ -5486,29 +5982,65 @@ mod tests {
         );
 
         mode_store(
-            (full.app_id, dir.clone(), false),
+            (full.app_id, dir.clone(), None, false),
             MODE_FRESH,
             LaunchMode::OfficialSteam {
                 anti_cheat: "Steam for Linux".into(),
             },
         );
         mode_store(
-            (full.app_id, dir.clone(), true),
+            (full.app_id, dir.clone(), None, true),
             MODE_FRESH,
             LaunchMode::HeadlessHost { steam_drm: false },
         );
         assert_eq!(
-            mode_lookup(&(full.app_id, dir.clone(), false)).map(|(_, m)| m),
+            mode_lookup(&(full.app_id, dir.clone(), None, false)).map(|(_, m)| m),
             Some(LaunchMode::OfficialSteam {
                 anti_cheat: "Steam for Linux".into()
             })
         );
         assert_eq!(
-            mode_lookup(&(full.app_id, dir.clone(), true)).map(|(_, m)| m),
+            mode_lookup(&(full.app_id, dir.clone(), None, true)).map(|(_, m)| m),
             Some(LaunchMode::HeadlessHost { steam_drm: false })
         );
         clear_mode_cache();
-        assert_eq!(mode_lookup(&(full.app_id, dir, true)), None);
+        assert_eq!(mode_lookup(&(full.app_id, dir, None, true)), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn dll_folder_goes_first_on_path() {
+        let old = std::env::join_paths([r"C:\Windows", r"C:\Windows\System32"]).unwrap();
+        let path = super::path_with_dll_dir(Path::new(r"D:\Games\SteamOxide"), Some(&old)).unwrap();
+        let dirs: Vec<PathBuf> = std::env::split_paths(&path).collect();
+        assert_eq!(
+            dirs,
+            [
+                PathBuf::from(r"D:\Games\SteamOxide"),
+                PathBuf::from(r"C:\Windows"),
+                PathBuf::from(r"C:\Windows\System32"),
+            ]
+        );
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn winepath_prepends_steam_dir() {
+        use std::os::unix::ffi::{OsStrExt, OsStringExt};
+        assert_eq!(
+            super::winepath_with_steam_dir(None),
+            r"C:\Program Files (x86)\Steam"
+        );
+        let existing = std::ffi::OsStr::new(r"Z:\custom\bin;C:\program files (x86)\steam");
+        assert_eq!(
+            super::winepath_with_steam_dir(Some(existing)),
+            r"C:\Program Files (x86)\Steam;Z:\custom\bin"
+        );
+        let non_utf8 = std::ffi::OsString::from_vec(b"Z:\\custom\\bin;\xff\\dir".to_vec());
+        assert_eq!(
+            super::winepath_with_steam_dir(Some(&non_utf8)).as_bytes(),
+            b"C:\\Program Files (x86)\\Steam;Z:\\custom\\bin;\xff\\dir"
+        );
     }
 }
 
@@ -5541,9 +6073,9 @@ mod dry_run {
             }],
             ..Default::default()
         };
-        println!("mode: {:?}", super::mode(&app, &dir));
-        let cmd =
-            super::command(&app, &dir, &super::UserOptions::default(), &[]).expect("a command");
+        println!("mode: {:?}", super::mode(&app, &dir, None));
+        let cmd = super::command(&app, &dir, &super::UserOptions::default(), &[], None)
+            .expect("a command");
         println!("program: {}", cmd.get_program().to_string_lossy());
         println!("args: {:?}", cmd.get_args().collect::<Vec<_>>());
         println!("cwd: {:?}", cmd.get_current_dir());

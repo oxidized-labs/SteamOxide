@@ -26,9 +26,12 @@ const LIBRARY_TYPES: &[&str] = &[
     "dlc",
 ];
 
+/// Package granted to every Steam account (free games, demos, and tools).
+const EVERYONE_PACKAGE: u32 = 0;
+
 /// Bump when [`parse_app`] reads something new, so saved libraries are
 /// fetched again in full instead of missing the new field.
-const PARSE_VERSION: u32 = 4;
+const PARSE_VERSION: u32 = 5;
 /// A full refresh at least this often, whatever the change numbers say.
 const FULL_EVERY: u64 = 7 * 24 * 60 * 60;
 
@@ -98,6 +101,27 @@ pub async fn resolve(
         _ => (full(conn, licenses).await?, "full refresh".to_string()),
     };
     let mut cache = cache;
+    let missing_pkgs: Vec<u32> = licenses
+        .iter()
+        .map(|&(id, _)| id)
+        .filter(|&id| id != EVERYONE_PACKAGE && !cache.packages.contains_key(&id))
+        .collect();
+    if missing_pkgs.is_empty() {
+        let everyone = everyone_only(&cache.packages);
+        for app in &mut cache.apps {
+            app.everyone = everyone.contains(&app.app_id);
+        }
+    } else {
+        // Better a free demo too many than hiding a bought game.
+        tracing::warn!(
+            "{} package(s) still without details ({:?}): not hiding package-0 apps",
+            missing_pkgs.len(),
+            &missing_pkgs[..missing_pkgs.len().min(10)]
+        );
+        for app in &mut cache.apps {
+            app.everyone = false;
+        }
+    }
     cache.change_number = current;
     cache.parse_version = PARSE_VERSION;
     cache.app_version = env!("CARGO_PKG_VERSION").to_string();
@@ -156,9 +180,12 @@ async fn update(
     if !stale.is_empty() {
         let fresh = package_apps(conn, &stale).await?;
         for (p, _) in &stale {
-            cache
-                .packages
-                .insert(*p, fresh.get(p).cloned().unwrap_or_default());
+            if let Some(ids) = fresh.get(p) {
+                cache.packages.insert(*p, ids.clone());
+            } else {
+                // Keep unresolved packages absent so package-0 hiding stays off and retries next refresh.
+                cache.packages.remove(p);
+            }
         }
     }
     let changed_apps: HashSet<AppId> = ch.app_changes.iter().map(|a| a.appid()).collect();
@@ -241,49 +268,100 @@ async fn product_info(
     .map_err(Error::from)
 }
 
-/// Each package's app ids.
+/// Each package's app ids, retrying unreadable non-zero packages once.
 async fn package_apps(
     conn: &Connection,
     licenses: &[(u32, u64)],
 ) -> Result<BTreeMap<u32, Vec<AppId>>> {
     let mut out: BTreeMap<u32, Vec<AppId>> = BTreeMap::new();
-    for chunk in licenses.chunks(500) {
-        let req = CMsgClientPicsProductInfoRequest {
-            packages: chunk
-                .iter()
-                .map(
-                    |&(id, token)| c_msg_client_pics_product_info_request::PackageInfo {
-                        packageid: Some(id),
-                        access_token: Some(token),
-                    },
-                )
-                .collect(),
-            ..Default::default()
-        };
-        for resp in product_info(conn, &req).await? {
-            for pkg in resp.packages {
-                // Buffer is a u32 package id followed by binary KV.
-                let id = pkg.packageid();
-                let Some(buf) = pkg.buffer.filter(|b| b.len() > 4) else {
-                    continue;
-                };
-                let Ok(kv) = vdf::binary::parse(&buf[4..]) else {
-                    continue;
-                };
-                let list = out.entry(id).or_default();
-                for (_, v) in kv.iter() {
-                    let Some(apps) = v.get("appids").and_then(|a| a.as_obj()) else {
+    let mut pending: Vec<(u32, u64)> = licenses.to_vec();
+    let mut unread: Vec<u32> = Vec::new();
+    'attempts: for attempt in 0..2 {
+        unread.clear();
+        for chunk in pending.chunks(500) {
+            let req = CMsgClientPicsProductInfoRequest {
+                packages: chunk
+                    .iter()
+                    .map(
+                        |&(id, token)| c_msg_client_pics_product_info_request::PackageInfo {
+                            packageid: Some(id),
+                            access_token: Some(token),
+                        },
+                    )
+                    .collect(),
+                ..Default::default()
+            };
+            let responses = match product_info(conn, &req).await {
+                Ok(r) => r,
+                Err(e) if attempt > 0 => {
+                    tracing::warn!("package retry failed, keeping partial results: {e}");
+                    break 'attempts;
+                }
+                Err(e) => return Err(e),
+            };
+            for resp in responses {
+                unread.extend(
+                    resp.unknown_packageids
+                        .iter()
+                        .copied()
+                        .filter(|p| *p != EVERYONE_PACKAGE),
+                );
+                for pkg in resp.packages {
+                    // Buffer is a u32 package id followed by binary KV.
+                    let id = pkg.packageid();
+                    let read = pkg
+                        .buffer
+                        .filter(|b| b.len() > 4)
+                        .and_then(|buf| vdf::binary::parse(&buf[4..]).ok());
+                    let Some(kv) = read else {
+                        if id != EVERYONE_PACKAGE {
+                            unread.push(id);
+                        }
                         continue;
                     };
-                    list.extend(
-                        apps.iter()
-                            .filter_map(|(_, a)| a.as_str()?.parse::<AppId>().ok()),
-                    );
+                    let list = out.entry(id).or_default();
+                    for (_, v) in kv.iter() {
+                        let Some(apps) = v.get("appids").and_then(|a| a.as_obj()) else {
+                            continue;
+                        };
+                        list.extend(
+                            apps.iter()
+                                .filter_map(|(_, a)| a.as_str()?.parse::<AppId>().ok()),
+                        );
+                    }
                 }
             }
         }
+        if unread.is_empty() {
+            break;
+        }
+        tracing::info!("{} package(s) without details, asking again", unread.len());
+        pending = licenses
+            .iter()
+            .copied()
+            .filter(|(id, _)| unread.contains(id))
+            .collect();
+        if pending.is_empty() {
+            break;
+        }
     }
     Ok(out)
+}
+
+/// App ids that come only from package 0.
+fn everyone_only(packages: &BTreeMap<u32, Vec<AppId>>) -> BTreeSet<AppId> {
+    let mine: BTreeSet<AppId> = packages
+        .iter()
+        .filter(|(p, _)| **p != EVERYONE_PACKAGE)
+        .flat_map(|(_, ids)| ids.iter().copied())
+        .collect();
+    packages
+        .get(&EVERYONE_PACKAGE)
+        .into_iter()
+        .flatten()
+        .copied()
+        .filter(|id| !mine.contains(id))
+        .collect()
 }
 
 async fn app_tokens(conn: &Connection, ids: &[AppId]) -> Result<HashMap<AppId, u64>> {
@@ -587,6 +665,7 @@ fn parse_app(id: AppId, text: &str) -> Option<OwnedApp> {
             .and_then(|c| c.str("installdir"))
             .unwrap_or_default()
             .to_string(),
+        everyone: false,
         install_script: info
             .path(&["extended"])
             .and_then(|e| e.str("installscript"))
@@ -922,6 +1001,19 @@ mod cache_tests {
         assert!(stale_packages(&mut cache, &[(1, 0)], &HashSet::new()).is_empty());
         assert!(apps_to_fetch(&mut cache, &HashSet::new()).is_empty());
         assert_eq!(cache.apps.len(), 1);
+    }
+
+    #[test]
+    fn apps_only_in_the_package_everyone_has() {
+        // Dota 2 (570) and HL2 Demo (219) come only from package 0.
+        // Counter-Strike 2 (730) is also in a bought package, so it stays.
+        let packages = BTreeMap::from([
+            (0, vec![570, 219, 730]),
+            (54029, vec![730]),
+            (412454, vec![1174180]),
+        ]);
+        let only = everyone_only(&packages);
+        assert_eq!(only.into_iter().collect::<Vec<_>>(), vec![219, 570]);
     }
 
     #[test]

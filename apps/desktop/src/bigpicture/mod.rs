@@ -8,15 +8,20 @@
 //! menu, Guide opens the menu and, pressed again there, leaves Big Picture.
 
 mod focus;
+pub(crate) mod idle;
 mod input;
 pub mod login;
 mod manage;
 mod menu;
+pub(crate) mod mouse;
 mod osk;
+pub(crate) mod over_game;
 mod paint;
+mod plugins;
 mod profile;
 pub(crate) mod quick_access;
-mod screens;
+pub(crate) mod screens;
+pub(crate) mod screensaver;
 mod settings;
 pub(crate) mod system;
 
@@ -40,14 +45,17 @@ pub enum Tab {
     Store,
     Downloads,
     Friends,
+    /// Plugin pages marked `bigpicture = true` (shown only when present).
+    Plugins,
 }
 
-const TABS: [Tab; 5] = [
+const TABS: [Tab; 6] = [
     Tab::Home,
     Tab::Library,
     Tab::Store,
     Tab::Downloads,
     Tab::Friends,
+    Tab::Plugins,
 ];
 
 impl Tab {
@@ -58,6 +66,7 @@ impl Tab {
             Tab::Store => t!("Store"),
             Tab::Downloads => t!("Downloads"),
             Tab::Friends => t!("Friends"),
+            Tab::Plugins => t!("Plugins"),
         }
     }
     fn index(self) -> usize {
@@ -106,6 +115,14 @@ pub(crate) enum Page {
     Video(AppId, usize),
     /// Before installing: size, where, shortcut.
     Install(AppId),
+    /// A plugin page whose manifest has `bigpicture = true`.
+    Plugin(String),
+    /// Text entry for a plugin page field.
+    PluginText {
+        plugin: String,
+        field: String,
+        hint: String,
+    },
 }
 
 impl Page {
@@ -206,6 +223,8 @@ pub struct BigPicture {
     quick_access: Option<quick_access::QuickAccess>,
     pub(crate) system: system::SystemMonitor,
     pub(crate) sys_status: system::SystemStatus,
+    pub(crate) saver: screensaver::Screensaver,
+    pub(crate) over_game: over_game::OverGame,
     pad: Option<mpsc::Receiver<PadEvent>>,
     last_tuned: Option<(bool, u8, u8)>,
     /// Controller presses waiting for the next frame.
@@ -283,6 +302,7 @@ pub struct BigPicture {
     modal_keys: Vec<(egui::Key, egui::Modifiers)>,
     reviews_requested: Option<(AppId, i18n::Lang)>,
     review_cursor: Option<String>,
+    plugins: plugins::PluginUi,
 }
 
 impl BigPicture {
@@ -312,6 +332,7 @@ impl BigPicture {
             let id = id.parse().unwrap_or(0);
             match kind {
                 "library" => bp.tab = Tab::Library,
+                "plugins" => bp.tab = Tab::Plugins,
                 "settings" => {
                     bp.settings.open_at(id as usize);
                     bp.stack.push(Page::Settings);
@@ -338,6 +359,12 @@ impl BigPicture {
                     }
                 }
                 "game" => bp.stack.push(Page::Game(id)),
+                "plugin" => {
+                    bp.tab = Tab::Plugins;
+                    bp.stack.push(Page::Plugin(
+                        arg.split_once(':').map(|x| x.1).unwrap_or("").to_string(),
+                    ));
+                }
                 "install" => bp.stack.push(Page::Install(id)),
                 "profile" => bp.stack.push(Page::Profile(wide)),
                 "profile-edit" => bp.stack.push(Page::ProfileEdit),
@@ -530,11 +557,25 @@ impl BigPicture {
         self.stack.last().cloned().unwrap_or(Page::Tab(self.tab))
     }
 
+    fn tabs(&self) -> Vec<Tab> {
+        TABS.iter()
+            .copied()
+            .filter(|t| *t != Tab::Plugins || self.plugins.has_pages())
+            .collect()
+    }
+
+    fn tab_by(&self, step: isize) -> Tab {
+        let tabs = self.tabs();
+        let at = tabs.iter().position(|t| *t == self.tab).unwrap_or(0) as isize;
+        tabs[(at + step).rem_euclid(tabs.len() as isize) as usize]
+    }
+
     pub(crate) fn osk_open(&self) -> bool {
         let page = self.page();
         (page == Page::Search && self.search_osk_open)
             || (matches!(page, Page::Chat(_)) && self.chat_keys)
             || (page == Page::Tab(Tab::Library) && self.library_search_open)
+            || matches!(page, Page::PluginText { .. })
             || self.profile.active_text_open(&page)
     }
 
@@ -707,7 +748,7 @@ pub fn poll(app: &mut SteamApp, ctx: &egui::Context, visible: bool) -> bool {
             let viewport = i.viewport();
             viewport.focused.unwrap_or(i.raw.focused) && viewport.minimized != Some(true)
         });
-    // A game launched by Aurora owns Guide while the client is in the background.
+    // A game launched by SteamOxide owns Guide while the client is in the background.
     let playing = app.state.playing.is_some();
     let bp = &mut app.bigpicture;
     let Some(rx) = bp.pad.take() else {
@@ -729,6 +770,73 @@ pub fn poll(app: &mut SteamApp, ctx: &egui::Context, visible: bool) -> bool {
                 bp.osk.set_confirm_down(down);
             }
             PadEvent::Press(press) if signed_in || bp.active => {
+                if playing && app.overlay.is_enabled() && (!focused || app.overlay.open) {
+                    if press == Press::Guide {
+                        app.overlay.pad_mode = true;
+                        app.overlay.toggle();
+                        if let Some(s) = &app.overlay.ingame {
+                            s.wake_now();
+                        }
+                        crate::ingame::wake(ctx, std::time::Duration::ZERO);
+                        ctx.request_repaint();
+                        continue;
+                    }
+                    if app.overlay.open {
+                        match press {
+                            Press::B => app.overlay.open = false,
+                            Press::A if app.overlay.pad_mode => {
+                                app.overlay.pad_activate = true;
+                            }
+                            Press::Lb => {
+                                app.overlay.pad_tab = app.overlay.pad_tab.saturating_sub(1);
+                                app.overlay.pad_focus = 0;
+                            }
+                            Press::Rb => {
+                                app.overlay.pad_tab = (app.overlay.pad_tab + 1).min(3);
+                                app.overlay.pad_focus = 0;
+                            }
+                            Press::Move(Dir::Up) => {
+                                if let Some(s) = &mut app.overlay.ingame
+                                    && !app.overlay.pad_mode
+                                {
+                                    s.pad_step(0);
+                                } else {
+                                    app.overlay.pad_focus = app.overlay.pad_focus.saturating_sub(1);
+                                }
+                            }
+                            Press::Move(Dir::Right) => {
+                                if let Some(s) = &mut app.overlay.ingame
+                                    && !app.overlay.pad_mode
+                                {
+                                    s.pad_step(1);
+                                }
+                            }
+                            Press::Move(Dir::Down) => {
+                                if let Some(s) = &mut app.overlay.ingame
+                                    && !app.overlay.pad_mode
+                                {
+                                    s.pad_step(2);
+                                } else {
+                                    app.overlay.pad_focus = app.overlay.pad_focus.saturating_add(1);
+                                }
+                            }
+                            Press::Move(Dir::Left) => {
+                                if let Some(s) = &mut app.overlay.ingame
+                                    && !app.overlay.pad_mode
+                                {
+                                    s.pad_step(3);
+                                }
+                            }
+                            _ => {}
+                        }
+                        if let Some(s) = &app.overlay.ingame {
+                            s.wake_now();
+                        }
+                        crate::ingame::wake(ctx, std::time::Duration::ZERO);
+                        ctx.request_repaint();
+                        continue;
+                    }
+                }
                 show_window |= bp.handle_pad_press(ctx, press, focused, playing);
             }
             PadEvent::Press(_) => {}
@@ -952,17 +1060,36 @@ impl BigPicture {
         self.osk.hover_haptics = app.prefs.osk_touchpad_haptics;
         self.ensure_fullscreen(&ctx, now);
 
+        plugins::refresh(self, app, actions, now);
+        if self.tab == Tab::Plugins && !self.plugins.has_pages() {
+            self.tab = Tab::Home;
+            self.stack
+                .retain(|p| !matches!(p, Page::Plugin(_) | Page::PluginText { .. }));
+        }
+
         // ---- input ----
         let drawer_open = self.menu.is_some() || self.quick_access.is_some();
         let page = self.page();
         let chat = matches!(page, Page::Chat(_));
         let lib_typing = page == Page::Tab(Tab::Library) && self.library_search_open;
+        let plugin_typing = matches!(page, Page::PluginText { .. });
         let prof_typing = self.profile.active_text_open(&page);
-        let typing = (page == Page::Search || chat || lib_typing || prof_typing)
+        let typing = (page == Page::Search || chat || lib_typing || plugin_typing || prof_typing)
             && !drawer_open
             && !self.launch_dialog;
         let osk_active = self.osk_open() && !drawer_open && !self.launch_dialog;
         let mut submit = false;
+
+        // Check the screensaver before physical text editing so a wake key never modifies a hidden field.
+        let saver_busy = self.video_on || self.launch_dialog;
+        let saver_active = self.saver.is_active();
+        if saver_active {
+            let wake_presses = self.drain_pad_and_keys(&ctx, false);
+            let mut saver = std::mem::take(&mut self.saver);
+            let _ = saver.frame(app, ui, actions, !wake_presses.is_empty(), saver_busy);
+            self.saver = saver;
+            return;
+        }
 
         let field_focused = match page {
             Page::Search => self.focus.current == Some(screens::search_input_id()),
@@ -999,6 +1126,13 @@ impl BigPicture {
         } else {
             self.drain_pad_and_keys(&ctx, typing)
         };
+        let mut saver = std::mem::take(&mut self.saver);
+        let saver_busy = self.video_on || self.launch_dialog;
+        let saver_on = saver.frame(app, ui, actions, !presses.is_empty(), saver_busy);
+        self.saver = saver;
+        if saver_on {
+            return;
+        }
 
         if self.launch_dialog {
             for (press, _) in presses.drain(..) {
@@ -1066,12 +1200,14 @@ impl BigPicture {
                     Press::A if typing && from_keys && prof_typing => {
                         self.profile.close_osk(&page);
                     }
+                    Press::A if typing && from_keys && plugin_typing => self.plugins.submit = true,
                     Press::A
                         if typing && from_keys && !chat && self.query.trim() != self.submitted =>
                     {
                         submit = true
                     }
                     Press::A => press = true,
+                    Press::B if self.plugins.adjusting.is_some() => self.plugins.adjusting = None,
                     Press::B => self.back(now),
                     Press::X => x = true,
                     Press::Y => y = true,
@@ -1090,14 +1226,8 @@ impl BigPicture {
                     }
                     Press::L3 | Press::R3 => {}
                     Press::Scroll(delta) => stick_scroll += delta as f32 * 110.0 * s,
-                    Press::Lb => self.switch_tab(
-                        TABS[(self.tab.index() + TABS.len() - 1) % TABS.len()],
-                        now,
-                        true,
-                    ),
-                    Press::Rb => {
-                        self.switch_tab(TABS[(self.tab.index() + 1) % TABS.len()], now, true)
-                    }
+                    Press::Lb => self.switch_tab(self.tab_by(-1), now, true),
+                    Press::Rb => self.switch_tab(self.tab_by(1), now, true),
                     Press::Start | Press::Guide => self.open_menu(now),
                     Press::QuickAccess => {
                         self.open_quick_access(&ctx, quick_access::Section::System, now)
@@ -1113,6 +1243,16 @@ impl BigPicture {
             dir = None;
             press = false;
             stick_scroll = 0.0;
+        }
+        // Left/right move a picked slider on a plugin page.
+        if let (Page::Plugin(_), Some(d @ (Dir::Left | Dir::Right))) = (self.page(), dir)
+            && self.plugins.adjusting.is_some()
+        {
+            self.plugins.nudge += if d == Dir::Left { -1 } else { 1 };
+            dir = None;
+        }
+        if !matches!(self.page(), Page::Plugin(_)) {
+            self.plugins.adjusting = None;
         }
         // A trailer: A pauses, left/right move 10 seconds.
         if let Page::Video(..) = self.page() {
@@ -1275,12 +1415,27 @@ impl BigPicture {
         // Scroll the page: follow the focus, right-stick, or mouse wheel (only while no drawer/OSK blocks background).
         if !drawer_open {
             let page_has_own_scroll = matches!(self.page(), Page::Settings | Page::ProfileEdit);
+            let in_view = ui.rect_contains_pointer(view);
             let wheel = ui.input(|i| i.smooth_scroll_delta.y);
+            let drag = if in_view {
+                ui.input(|i| {
+                    if i.pointer.primary_down() {
+                        i.pointer.delta().y
+                    } else {
+                        0.0
+                    }
+                })
+            } else {
+                0.0
+            };
             let moved = self.focus.moved;
             let focused = self.focus.focused();
             let sc = self.scroll.entry(key).or_default();
-            if wheel != 0.0 && ui.rect_contains_pointer(view) && !page_has_own_scroll {
+            if wheel != 0.0 && in_view && !page_has_own_scroll {
                 sc.target -= wheel;
+            }
+            if drag != 0.0 && !page_has_own_scroll {
+                sc.target -= drag;
             }
             if f.stick_scroll != 0.0 && !page_has_own_scroll {
                 sc.target += f.stick_scroll;
@@ -1298,8 +1453,8 @@ impl BigPicture {
             {
                 let top = r.top() - (view.top() - sc.pos);
                 sc.reveal(top, top + r.height(), view.height(), view.height() * 0.2);
-                // Near the start: show the very top (the page title, the hero).
-                if sc.target < view.height() * 0.35 {
+                // Near the start, show the top unless that would hide the focused item.
+                if sc.target < view.height() * 0.35 && top + r.height() <= view.height() {
                     sc.target = 0.0;
                 }
             }
@@ -1599,6 +1754,40 @@ impl BigPicture {
         }
         rx = qa_r.left() - cluster_gap;
 
+        // Screensaver trigger button (`SUN_HORIZON`).
+        if f.app.prefs.bigpicture_saver != screensaver::OFF {
+            let sv_r = Rect::from_center_size(
+                pos2(rx - 22.0 * s, bar.center().y),
+                vec2(44.0 * s, 44.0 * s),
+            );
+            let sv_hit = self
+                .focus
+                .item(ui, top_saver_id(), sv_r, screen, Place::Bar);
+            p.circle_filled(
+                sv_r.center(),
+                22.0 * s,
+                w::mix(
+                    Color32::from_white_alpha(18),
+                    Color32::from_white_alpha(44),
+                    sv_hit.glow,
+                ),
+            );
+            p.text(
+                sv_r.center(),
+                Align2::CENTER_CENTER,
+                icons::SUN_HORIZON,
+                w::font(22.0 * s),
+                t.text,
+            );
+            if sv_hit.focused {
+                self.focus.ring_around(sv_r, 22.0 * s);
+            }
+            if sv_hit.activated {
+                self.saver.show_now(f.app.prefs.bigpicture_saver);
+            }
+            rx = sv_r.left() - cluster_gap;
+        }
+
         // Wall clock (`HH:MM`).
         if !self.sys_status.clock.is_empty() {
             let clk_r = p.text(
@@ -1845,15 +2034,17 @@ impl BigPicture {
             self.tab_pill = None;
             return;
         }
-        let labels = TABS.map(|tab| tab_label(f, tab));
-        let natural = labels
-            .each_ref()
-            .map(|label| paint::text_width(&p, label, w::font_bold(24.0 * s)));
-        let (mut x, fit, gap, widths) = fit_tabs(available, bar.center().x, s, natural);
+        let visible_tabs = self.tabs();
+        let labels: Vec<String> = visible_tabs.iter().map(|tab| tab_label(f, *tab)).collect();
+        let natural: Vec<f32> = labels
+            .iter()
+            .map(|label| paint::text_width(&p, label, w::font_bold(24.0 * s)))
+            .collect();
+        let (mut x, fit, gap, widths) = fit_tabs(available, bar.center().x, s, &natural);
         let font = w::font_bold((24.0 * s * fit).max(1.0));
         let tab_h = 52.0 * s;
-        let mut tabs = Vec::with_capacity(TABS.len());
-        for (i, tab) in TABS.iter().enumerate() {
+        let mut tabs = Vec::with_capacity(visible_tabs.len());
+        for (i, tab) in visible_tabs.iter().enumerate() {
             let r = Rect::from_min_size(
                 pos2(x, bar.center().y - tab_h / 2.0),
                 vec2(widths[i], tab_h),
@@ -1886,7 +2077,11 @@ impl BigPicture {
             tabs.push((r, hit.glow));
         }
         // The selected tab's fill, underline and focus outline share one animation.
-        let target = tabs[self.tab.index()].0;
+        let active_idx = visible_tabs
+            .iter()
+            .position(|t| *t == self.tab)
+            .unwrap_or(0);
+        let target = tabs[active_idx].0;
         let dt = ui.input(|i| i.stable_dt.min(0.1));
         let k = 1.0 - (-dt * 14.0).exp();
         let cur = self
@@ -2155,6 +2350,9 @@ fn typing_target_id(bp: &BigPicture, page: &Page) -> Option<Id> {
         Page::Search => Some(Id::unique("bp-osk-search")),
         Page::Chat(target) => Some(Id::unique(("bp-osk-chat", target))),
         Page::Tab(Tab::Library) if bp.library_search_open => Some(Id::unique("bp-osk-lib")),
+        Page::PluginText { plugin, field, .. } => {
+            Some(Id::unique(("bp-osk-plugin", plugin, field)))
+        }
         _ => bp.profile.active_target_id(page),
     }
 }
@@ -2170,10 +2368,13 @@ fn split_osk_field<'a>(
         library_query,
         profile,
         library_search_open,
+        plugins,
         ..
     } = bp;
     let field: &mut String = if matches!(page, Page::Chat(_)) {
         message
+    } else if matches!(page, Page::PluginText { .. }) {
+        &mut plugins.text
     } else if *page == Page::Tab(Tab::Library) && *library_search_open {
         library_query
     } else if let Some(s) = profile.active_text_mut(page) {
@@ -2233,6 +2434,7 @@ fn apply_field_overlay_action(
                 bp.search_osk_open = false;
             }
             Page::Tab(Tab::Library) => bp.library_search_open = false,
+            Page::PluginText { .. } => bp.plugins.submit = true,
             Page::Chat(_) => {
                 if !bp.message.trim().is_empty() {
                     bp.send_now = true;
@@ -2268,17 +2470,17 @@ fn fit_tabs(
     available: egui::Rangef,
     center: f32,
     s: f32,
-    text: [f32; TABS.len()],
-) -> (f32, f32, f32, [f32; TABS.len()]) {
-    let count = TABS.len() as f32;
+    text: &[f32],
+) -> (f32, f32, f32, Vec<f32>) {
+    let count = text.len().max(1) as f32;
     let available_width = available.span();
-    let text_total = text.iter().sum::<f32>();
+    let text_total: f32 = text.iter().sum();
     // Reduce whitespace first, then reduce text and padding together.
     let spacing = 10.0 * s * (count - 1.0);
     let padding = ((available_width - text_total - spacing) / count).clamp(12.0 * s, 38.0 * s);
     let natural = text_total + padding * count + spacing;
     let fit = (available_width / natural).min(1.0);
-    let widths = text.map(|width| (width + padding) * fit);
+    let widths: Vec<f32> = text.iter().map(|width| (width + padding) * fit).collect();
     let gap = 10.0 * s * fit;
     let total = (widths.iter().sum::<f32>() + gap * (count - 1.0)).min(available_width);
     let start =
@@ -2340,6 +2542,10 @@ fn top_qa_id() -> Id {
     Id::unique("bp-top-qa")
 }
 
+fn top_saver_id() -> Id {
+    Id::unique("bp-top-saver")
+}
+
 fn top_avatar_id() -> Id {
     Id::unique("bp-top-avatar")
 }
@@ -2350,6 +2556,7 @@ fn is_bar_id(id: Id) -> bool {
         || id == top_playing_id()
         || id == top_bell_id()
         || id == top_qa_id()
+        || id == top_saver_id()
         || id == top_exit_id()
         || id == top_avatar_id()
 }
@@ -2487,8 +2694,12 @@ mod layout_tests {
         // Offline and charging indicators, a running-game pill, and the full
         // set of interactive icons leave a narrow, off-center tab strip.
         let free = egui::Rangef::new(260.0, 790.0);
-        let (start, fit, gap, widths) =
-            fit_tabs(free, 640.0, 0.92 * 1.35, [105.0, 150.0, 118.0, 170.0, 96.0]);
+        let (start, fit, gap, widths) = fit_tabs(
+            free,
+            640.0,
+            0.92 * 1.35,
+            &[105.0, 150.0, 118.0, 170.0, 96.0],
+        );
         let end = start + widths.iter().sum::<f32>() + gap * 4.0;
         assert!(start >= free.min && end <= free.max + 0.01);
         assert!((0.6..1.0).contains(&fit));

@@ -5,6 +5,7 @@
 //! Plain inline text styling follows `ui::widgets::markup`; this adds the
 //! block parts (pictures, quotes) and links, which a single label can't do.
 
+use crate::builtin::emoticons;
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Align2, Color32, CornerRadius, Sense, Stroke, Ui, vec2};
 use std::collections::HashMap;
@@ -66,6 +67,8 @@ pub struct Style {
     pub spoiler: bool,
     pub dim: bool,
     pub color: Option<Color32>,
+    /// True when this span holds a Steam Economy emoticon name rather than literal text.
+    pub emoticon: bool,
     /// Index into [`Doc::links`].
     pub link: Option<usize>,
 }
@@ -122,6 +125,20 @@ impl Parser {
         match self.para.last_mut() {
             Some(last) if last.style == style => last.text.push_str(&s),
             _ => self.para.push(Span { text: s, style }),
+        }
+    }
+
+    fn emoticon(&mut self, name: &str) {
+        if let Some(name) = model::chat::emoticon_name(name) {
+            self.para.push(Span {
+                text: format!(":{name}:"),
+                style: Style {
+                    emoticon: true,
+                    ..self.style
+                },
+            });
+        } else {
+            self.text(name);
         }
     }
 
@@ -757,6 +774,11 @@ fn handle_bbcode(
             let (_, used) = raw("[/previewimg]");
             return Some(used);
         }
+        "emoticon" => {
+            let (name, used) = raw("[/emoticon]");
+            p.emoticon(name.trim());
+            return Some(used);
+        }
         "code" => {
             let (code, used) = raw("[/code]");
             p.push_block(Block::Code(decode(code.trim_matches('\n'))));
@@ -859,10 +881,18 @@ fn handle_html(p: &mut Parser, name: &str, tag: &str, closing: bool, after: &str
         }
         "img" => {
             let src = attr(tag, "src").unwrap_or_default();
-            if has("emoticon") || src.contains("/emoticon/") {
-                // Small inline emoticons: their name as text.
-                if let Some(alt) = attr(tag, "alt") {
-                    p.text(&alt);
+            if has("emoticon")
+                || src.contains("/economy/emoticon/")
+                || src.contains("/economy/emoticonlarge/")
+            {
+                let name = attr(tag, "alt").or_else(|| {
+                    src.split(['?', '#'])
+                        .next()?
+                        .rsplit_once('/')
+                        .map(|(_, n)| n.to_string())
+                });
+                if let Some(name) = name {
+                    p.emoticon(&name);
                 }
             } else if crate::links::validate_http_url(&src).is_some() {
                 p.push_block(Block::Image(src));
@@ -1090,17 +1120,25 @@ fn parse_bbcode_table(body: &str) -> Vec<Vec<(String, bool)>> {
 
 // ---------- layout ----------
 
+struct InlineEmoticon {
+    cursor: egui::text::CCursor,
+    size: f32,
+    texture: egui::load::SizedTexture,
+}
+
 fn job(
+    ui: &Ui,
     t: &Theme,
     spans: &[Span],
     size: f32,
     color: Color32,
     width: f32,
     reveal: bool,
-) -> (LayoutJob, Vec<Option<usize>>) {
+) -> (LayoutJob, Vec<Option<usize>>, Vec<InlineEmoticon>) {
     let mut job = LayoutJob::default();
     job.wrap.max_width = width;
     let mut links = Vec::new();
+    let mut emoticons = Vec::new();
     for s in spans {
         let st = s.style;
         let fs = match st.heading {
@@ -1139,10 +1177,25 @@ fn job(
         } else if st.spoiler {
             f.background = t.raised;
         }
-        job.append(&s.text, 0.0, f);
+        if st.emoticon
+            && (!st.spoiler || reveal)
+            && let Some(texture) =
+                emoticons::texture(ui.ctx(), &s.text, egui::Vec2::splat(fs), false)
+        {
+            emoticons.push(InlineEmoticon {
+                cursor: egui::text::CCursor::end_of_str(&job.text),
+                size: fs,
+                texture,
+            });
+            // Reserve a one-em inline slot so text wrapping stays aligned.
+            f.color = Color32::TRANSPARENT;
+            job.append("\u{2003}", 0.0, f);
+        } else {
+            job.append(&s.text, 0.0, f);
+        }
         links.push(st.link);
     }
-    (job, links)
+    (job, links, emoticons)
 }
 
 #[derive(Clone)]
@@ -1280,10 +1333,11 @@ fn show_blocks(
                 let width = ui.available_width();
                 let id = ui.next_auto_id();
                 let reveal = ui.ctx().data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
-                let (job, link_of) = job(t, spans, size, t.text, width, reveal);
+                let (job, link_of, inline_emoticons) =
+                    job(ui, t, spans, size, t.text, width, reveal);
                 let has_link = spans.iter().any(|s| s.style.link.is_some());
                 let has_spoiler = spans.iter().any(|s| s.style.spoiler);
-                if !has_link && !has_spoiler {
+                if !has_link && !has_spoiler && inline_emoticons.is_empty() {
                     ui.set_width(width);
                     ui.add(egui::Label::new(job).selectable(true));
                     continue;
@@ -1304,7 +1358,15 @@ fn show_blocks(
                     let s = sections.iter().position(|r| r.contains(&byte))?;
                     link_of.get(s).copied().flatten()
                 });
-                ui.painter().galley(rect.min, galley, t.text);
+                ui.painter().galley(rect.min, galley.clone(), t.text);
+                for em in inline_emoticons {
+                    let pos = galley.pos_from_cursor(em.cursor);
+                    let r = egui::Rect::from_min_size(
+                        rect.min + egui::vec2(pos.left(), pos.center().y - em.size / 2.0),
+                        egui::Vec2::splat(em.size),
+                    );
+                    emoticons::paint(ui, r, em.texture);
+                }
                 resp.context_menu(|ui| {
                     if ui.button(i18n::t!("Copy")).clicked() {
                         ui.ctx().copy_text(text.clone());

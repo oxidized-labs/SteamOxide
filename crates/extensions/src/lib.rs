@@ -121,6 +121,8 @@ pub enum Action {
     OpenChat(model::SteamId),
     /// Clear the unread count for a conversation.
     MarkRead(model::SteamId),
+    /// Hide bell notifications at or before this Unix timestamp.
+    ClearNotifications(u64),
     /// Open a group chat (and optionally a specific channel).
     OpenGroupChat {
         group_id: model::GroupChatId,
@@ -148,7 +150,7 @@ pub enum Action {
     },
     /// Switch the interface language (`"en"`, `"ru"`).
     SetLanguage(String),
-    /// Activate an installed theme by id, or `None` to use the default Aurora UI.
+    /// Activate an installed theme by id, or `None` to use the default SteamOxide UI.
     ActivateTheme(Option<String>),
     /// Re-scan the themes folder and reload the active theme.
     ReloadThemes,

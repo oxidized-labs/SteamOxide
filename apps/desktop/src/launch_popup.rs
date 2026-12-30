@@ -56,6 +56,7 @@ pub fn show(app: &mut SteamApp, ctx: &egui::Context) {
         .with_always_on_top();
     let mut close = false;
     let mut stop = false;
+    let mut report: Option<String> = None;
     ctx.show_viewport_immediate(
         egui::ViewportId::from_hash_of("launch-popup"),
         builder,
@@ -83,7 +84,23 @@ pub fn show(app: &mut SteamApp, ctx: &egui::Context) {
                             match &app.launch_popup.as_ref().map(|p| &p.stage) {
                                 Some(Stage::Launching) => {
                                     ui.horizontal(|ui| {
-                                        ui.add(egui::Spinner::new().color(t.accent));
+                                        let (r, _) = ui
+                                            .allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
+                                        let t_sec = ui.input(|i| i.time) as f32;
+                                        let start = t_sec * 4.0;
+                                        let pts: Vec<_> = (0..=16)
+                                            .map(|k| {
+                                                let a = start + k as f32 * 0.28;
+                                                r.center() + vec2(a.cos(), a.sin()) * 7.0
+                                            })
+                                            .collect();
+                                        ui.painter().add(egui::Shape::line(
+                                            pts,
+                                            egui::Stroke::new(2.2, t.accent),
+                                        ));
+                                        ui.ctx().request_repaint_after(
+                                            std::time::Duration::from_millis(50),
+                                        );
                                         ui.label(w::text(
                                             t!("Preparing to launch…"),
                                             13.5,
@@ -109,7 +126,8 @@ pub fn show(app: &mut SteamApp, ctx: &egui::Context) {
                                             13.0,
                                             t.danger,
                                         ))
-                                        .wrap(),
+                                        .wrap()
+                                        .selectable(true),
                                     );
                                 }
                                 None => {}
@@ -122,6 +140,20 @@ pub fn show(app: &mut SteamApp, ctx: &egui::Context) {
                                 .clicked()
                             {
                                 close = true;
+                            }
+                            if let Some(Stage::Failed(err)) =
+                                app.launch_popup.as_ref().map(|p| &p.stage)
+                                && w::button(
+                                    ui,
+                                    &t,
+                                    Some(icons::WARNING),
+                                    t!("Report issue"),
+                                    w::Kind::Secondary,
+                                    w::Size::Sm,
+                                )
+                                .clicked()
+                            {
+                                report = Some(err.clone());
                             }
                             let launching = matches!(
                                 app.launch_popup.as_ref().map(|p| &p.stage),
@@ -148,6 +180,12 @@ pub fn show(app: &mut SteamApp, ctx: &egui::Context) {
         },
     );
     ctx.request_repaint_after(std::time::Duration::from_millis(250));
+    if let Some(err) = report {
+        app.reveal_window(ctx);
+        app.open_report(format!("Failed to launch {name} ({app_id}): {err}"), None);
+        app.launch_popup = None;
+        return;
+    }
     if stop {
         app.client.send(Command::StopGame { app_id });
     }

@@ -27,12 +27,12 @@ pub struct SellDialog {
     game_fee: f64,
 }
 
-fn money(cents: u64, currency: i32) -> String {
+pub(super) fn money(cents: u64, currency: i32) -> String {
     format_money(cents as i64, currency)
 }
 
 /// "12,50" / "12.5" / "12" -> cents.
-fn parse_amount(s: &str) -> Option<u64> {
+pub(super) fn parse_amount(s: &str) -> Option<u64> {
     let s = s.trim().replace(' ', "").replace(',', ".");
     let s: String = s
         .chars()
@@ -92,6 +92,9 @@ impl Inventory {
             }
             if !item.tradable && item.trade_hold_days > 0 && item.owner_notes.is_empty() {
                 ui.label(w::text(t!("New items of this kind can't be traded for {n} days.", n = item.trade_hold_days), 12.5, t.text_faint));
+            }
+            if mine && app == 753 {
+                self.item_economy(ui, t, ctx, item);
             }
             // A trading card: its whole set, and which cards this inventory has.
             if let Some((game, foil)) = item.card_set {
@@ -260,6 +263,18 @@ impl Inventory {
             }
             _ => {}
         }
+        ui.add_space(8.0);
+        let image = art::econ(&item.icon, 192);
+        self.buy_buttons(
+            ui,
+            t,
+            ctx,
+            app,
+            &item.market_hash_name,
+            &item.name,
+            &image,
+            Some(&price),
+        );
         if !price.history.is_empty() {
             ui.add_space(8.0);
             chart(ui, t, &price, currency);

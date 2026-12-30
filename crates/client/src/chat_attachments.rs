@@ -101,7 +101,8 @@ impl ChatImage {
 struct Begin {
     result: UploadTarget,
     timestamp: serde_json::Value,
-    hmac: String,
+    #[serde(default)]
+    hmac: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -177,8 +178,12 @@ pub(crate) async fn upload(
         .text("success", if sent.is_ok() { "1" } else { "0" })
         .text("ugcid", ugcid)
         .text("timestamp", timestamp)
-        .text("hmac", begin.hmac)
         .text("spoiler", "0");
+    let commit = if let Some(hmac) = begin.hmac.filter(|h| !h.is_empty()) {
+        commit.text("hmac", hmac)
+    } else {
+        commit
+    };
     let commit = match recipient {
         ChatRecipient::Friend(to) => commit.text("friend_steamid", to.to_string()),
         ChatRecipient::Group { group_id, chat_id } => commit
@@ -311,6 +316,23 @@ mod tests {
             assert!(begin.result.use_https);
             assert_eq!(decimal(&begin.result.ugcid).unwrap(), u64::MAX.to_string());
         }
+    }
+
+    #[test]
+    fn accepts_begin_response_without_hmac() {
+        let begin: Begin = serde_json::from_value(serde_json::json!({
+            "result": {
+                "use_https": 1,
+                "url_host": "storage.example",
+                "url_path": "/image",
+                "ugcid": "42",
+                "request_headers": []
+            },
+            "timestamp": 123
+        }))
+        .unwrap();
+        assert!(begin.result.use_https);
+        assert!(begin.hmac.is_none());
     }
 
     #[test]

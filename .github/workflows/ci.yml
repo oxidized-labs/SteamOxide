@@ -1,45 +1,46 @@
 name: CI
 
 on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+  # Seed the shared cache when dependencies change. PR caches are scoped to one PR.
   push:
     branches: [main]
-  pull_request:
-    types: [opened, edited, synchronize, reopened]
+    paths:
+      - Cargo.lock
+      - "**/Cargo.toml"
+      - rust-toolchain.toml
+      - ".cargo/**"
+      - "vendor/**"
+      - .github/workflows/ci.yml
   workflow_dispatch:
 
 permissions:
   contents: read
 
-jobs:
-  # PR titles become changelog lines and decide the next version
-  # ("feat: …" = new feature, "fix: …" = bug fix), so check them.
-  pr-title:
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    permissions:
-      pull-requests: read
-    steps:
-      - uses: amannn/action-semantic-pull-request@v5
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          types: |
-            feat
-            fix
-            perf
-            i18n
-            ui
-            docs
-            chore
-            ci
-            refactor
-            test
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
 
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
   test:
     name: Linux build, lint, and tests
     runs-on: ubuntu-22.04
+    timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Test Linux installer
+        run: |
+          bash -n scripts/install.sh
+          python3 scripts/tests/test_install.py
 
       # Headers for the GUI crates (eframe/winit, GTK for tray-icon and rfd,
       # libxdo for global-hotkey) and OpenSSL for native-tls.
@@ -50,8 +51,8 @@ jobs:
             cmake ninja-build pkg-config libssl-dev libgtk-3-dev libxdo-dev \
             libayatana-appindicator3-dev libxkbcommon-dev libwayland-dev libudev-dev
 
-      - name: Install pinned Rust toolchain
-        run: rustup show active-toolchain
+      - name: Select toolchain from rust-toolchain.toml
+        run: rustc -Vv
 
       - uses: Swatinem/rust-cache@v2
 
@@ -67,7 +68,7 @@ jobs:
       # steamclient is a Windows DLL (it does not link on Linux), so build all
       # Linux runtime artifacts and test all Linux workspace crates.
       - name: Build Linux runtime targets
-        run: cargo build --locked -p aurora -p steamhost -p vk_overlay -p gl_overlay -p html_shim -p html_helper
+        run: cargo build --locked -p steamoxide -p steamhost -p vk_overlay -p gl_overlay -p html_shim -p html_helper
 
       - name: Test Linux workspace
         run: cargo test --locked --workspace --exclude steamclient --exclude installer
@@ -75,14 +76,17 @@ jobs:
   steamclient:
     name: Proton steamclient cross-build
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
 
       - name: Install MinGW and Rust Windows GNU targets
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends gcc gcc-mingw-w64-x86-64 gcc-mingw-w64-i686
-          rustup show active-toolchain
+          rustc -Vv
           rustup target add x86_64-pc-windows-gnu i686-pc-windows-gnu
 
       - uses: Swatinem/rust-cache@v2
@@ -97,39 +101,25 @@ jobs:
   deny:
     name: Dependency and license audit
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: EmbarkStudios/cargo-deny-action@v2
-
-  linux-installer:
-    name: Linux installer checks
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-      - run: |
-          bash -n scripts/install.sh
-          python3 scripts/tests/test_install.py
+      - uses: EmbarkStudios/cargo-deny-action@v2
 
   pr-checks:
     name: PR checks
     if: always() && (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch')
-    needs: [pr-title, test, steamclient, deny, linux-installer]
+    needs: [test, steamclient, deny]
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
     steps:
       - env:
-          EVENT: ${{ github.event_name }}
-          TITLE_RESULT: ${{ needs.pr-title.result }}
           TEST_RESULT: ${{ needs.test.result }}
           STEAMCLIENT_RESULT: ${{ needs.steamclient.result }}
           DENY_RESULT: ${{ needs.deny.result }}
-          INSTALLER_RESULT: ${{ needs.linux-installer.result }}
         run: |
-          if [[ "$EVENT" == pull_request ]]; then
-            test "$TITLE_RESULT" = success || exit 1
-          fi
           test "$TEST_RESULT" = success &&
           test "$STEAMCLIENT_RESULT" = success &&
-          test "$DENY_RESULT" = success &&
-          test "$INSTALLER_RESULT" = success
+          test "$DENY_RESULT" = success

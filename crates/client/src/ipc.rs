@@ -4,7 +4,7 @@
 //! [`Server`] accepts connections on a per-run pipe name (Windows), or on a
 //! loopback TCP port elsewhere: games running with Proton reach it through
 //! Wine's sockets (see `launch::linux`). Every request
-//! carries the token Aurora gave that launch; known tokens become a
+//! carries the token SteamOxide gave that launch; known tokens become a
 //! [`Call`] for the online loop in `session.rs`, which answers from its own
 //! state and the CM connection (helpers below: user stats, storing stats,
 //! rich presence, player counts).
@@ -34,11 +34,100 @@ pub struct Server {
     task: Option<tokio::task::AbortHandle>,
 }
 
-/// One running launch: its game and the events waiting for its next Poll.
+/// Events for one launch. Multiple processes can poll on their own (a launcher
+/// stays open while the game binary runs), so each process keeps its own queue.
+/// With one shared queue the launcher would steal lobby data meant for the game.
 struct Slot {
     app_id: AppId,
+    /// Events of the last minute, for a process that starts polling later.
+    recent: std::collections::VecDeque<(std::time::Instant, GameEvent)>,
+    procs: HashMap<u32, Proc>,
+    /// Last poll time per process, retained after eviction from `procs` so a
+    /// process returning from a long load receives only missed events.
+    polled: HashMap<u32, std::time::Instant>,
+}
+
+/// One process of a launch.
+struct Proc {
     events: std::collections::VecDeque<GameEvent>,
     notify: Arc<tokio::sync::Notify>,
+    last_poll: std::time::Instant,
+}
+
+/// Most events kept per queue.
+const QUEUE_CAP: usize = 4096;
+/// Window of recent events replayed to a newly polling process.
+const RECENT: std::time::Duration = std::time::Duration::from_secs(60);
+/// Retention window for recent events. Longer than `GONE` so an evicted
+/// process does not miss events when it resumes polling.
+const KEEP: std::time::Duration = std::time::Duration::from_secs(150);
+/// Timeout after which an idle process is dropped (polls wait 20 s).
+const GONE: std::time::Duration = std::time::Duration::from_secs(90);
+
+impl Slot {
+    fn new(app_id: AppId) -> Self {
+        Slot {
+            app_id,
+            recent: Default::default(),
+            procs: HashMap::new(),
+            polled: HashMap::new(),
+        }
+    }
+
+    fn push(&mut self, event: GameEvent) {
+        self.push_at(event, std::time::Instant::now());
+    }
+
+    fn push_at(&mut self, event: GameEvent, now: std::time::Instant) {
+        self.procs
+            .retain(|_, p| now.saturating_duration_since(p.last_poll) < GONE);
+        for p in self.procs.values_mut() {
+            if p.events.len() < QUEUE_CAP {
+                p.events.push_back(event.clone());
+            }
+            p.notify.notify_one();
+        }
+        // Wait for the launch's first poll before trimming `recent`, regardless
+        // of how long startup takes.
+        if !self.polled.is_empty() {
+            self.recent
+                .retain(|(t, _)| now.saturating_duration_since(*t) < KEEP);
+        }
+        if self.recent.len() < QUEUE_CAP {
+            self.recent.push_back((now, event));
+        }
+    }
+
+    /// Returns the queue for `pid`. A new process receives the last minute of
+    /// events (or all events until the first poll). An evicted process receives
+    /// only events pushed after its last poll.
+    fn proc(&mut self, pid: u32) -> &mut Proc {
+        self.proc_at(pid, std::time::Instant::now())
+    }
+
+    fn proc_at(&mut self, pid: u32, now: std::time::Instant) -> &mut Proc {
+        let (recent, since, first) = (
+            &self.recent,
+            self.polled.get(&pid).copied(),
+            self.polled.is_empty(),
+        );
+        let p = self.procs.entry(pid).or_insert_with(|| Proc {
+            events: recent
+                .iter()
+                .filter(|(t, _)| match since {
+                    Some(s) => *t > s,
+                    // New process gets the last minute (or everything until the first poll).
+                    None => first || now.saturating_duration_since(*t) < RECENT,
+                })
+                .map(|(_, e)| e.clone())
+                .collect(),
+            notify: Arc::default(),
+            last_poll: now,
+        });
+        p.last_poll = now;
+        self.polled.insert(pid, now);
+        p
+    }
 }
 
 type Tokens = Arc<Mutex<HashMap<String, Slot>>>;
@@ -159,14 +248,10 @@ impl Server {
     /// A new token for a game about to start.
     pub fn register(&self, app_id: AppId) -> String {
         let token = random_hex();
-        self.tokens.lock().unwrap().insert(
-            token.clone(),
-            Slot {
-                app_id,
-                events: Default::default(),
-                notify: Arc::default(),
-            },
-        );
+        self.tokens
+            .lock()
+            .unwrap()
+            .insert(token.clone(), Slot::new(app_id));
         token
     }
 
@@ -185,20 +270,14 @@ impl Server {
             .values_mut()
             .filter(|s| s.app_id == app_id)
         {
-            if slot.events.len() < 4096 {
-                slot.events.push_back(event.clone());
-            }
-            slot.notify.notify_one();
+            slot.push(event.clone());
         }
     }
 
     /// Queue an event for one launch only.
     pub fn push_to(&self, token: &str, event: GameEvent) {
         if let Some(slot) = self.tokens.lock().unwrap().get_mut(token) {
-            if slot.events.len() < 4096 {
-                slot.events.push_back(event);
-            }
-            slot.notify.notify_one();
+            slot.push(event);
         }
     }
 
@@ -313,7 +392,7 @@ where
                     message: "unknown launch".into(),
                 },
                 Some(_) if matches!(env.req, Request::Poll) => Reply::Events {
-                    events: poll(&tokens, &env.token).await,
+                    events: poll(&tokens, &env.token, env.pid).await,
                 },
                 Some(app_id) => {
                     let (rtx, rrx) = oneshot::channel();
@@ -333,7 +412,7 @@ where
                     match tokio::time::timeout(wait, rrx).await {
                         Ok(Ok(r)) => r,
                         _ => Reply::Err {
-                            message: "Aurora didn't answer".into(),
+                            message: "SteamOxide didn't answer".into(),
                         },
                     }
                 }
@@ -350,8 +429,9 @@ where
     }
 }
 
-/// Hand over queued events, waiting up to 20 s for the first one.
-async fn poll(tokens: &Tokens, token: &str) -> Vec<GameEvent> {
+/// Hands over the events queued for this process, waiting up to 20 s for
+/// the first one.
+async fn poll(tokens: &Tokens, token: &str, pid: u32) -> Vec<GameEvent> {
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
     loop {
         let notify = {
@@ -359,10 +439,11 @@ async fn poll(tokens: &Tokens, token: &str) -> Vec<GameEvent> {
             let Some(slot) = t.get_mut(token) else {
                 return Vec::new();
             };
-            if !slot.events.is_empty() {
-                return slot.events.drain(..).collect();
+            let p = slot.proc(pid);
+            if !p.events.is_empty() {
+                return p.events.drain(..).collect();
             }
-            slot.notify.clone()
+            p.notify.clone()
         };
         if tokio::time::timeout_at(deadline, notify.notified())
             .await
@@ -2152,6 +2233,119 @@ mod tests {
     }
 
     #[test]
+    fn every_process_of_a_launch_gets_the_events() {
+        let mut slot = Slot::new(526870);
+        // The launcher polls first and the game binary later. Both see the lobby data.
+        slot.proc(100);
+        slot.push(GameEvent::Signal {
+            from: 1,
+            data: Vec::new(),
+        });
+        assert_eq!(
+            slot.proc(200).events.len(),
+            1,
+            "a process that starts later gets the last minute's events"
+        );
+        slot.push(GameEvent::Signal {
+            from: 2,
+            data: Vec::new(),
+        });
+        assert_eq!(slot.proc(100).events.drain(..).count(), 2);
+        assert_eq!(slot.proc(200).events.drain(..).count(), 2);
+        // A process that stopped polling is dropped.
+        slot.procs.get_mut(&100).unwrap().last_poll -= GONE;
+        slot.push(GameEvent::Signal {
+            from: 3,
+            data: Vec::new(),
+        });
+        assert!(!slot.procs.contains_key(&100));
+    }
+
+    #[test]
+    fn a_stuck_process_gets_no_event_twice() {
+        let t0 = std::time::Instant::now();
+        let s = std::time::Duration::from_secs;
+        let mut slot = Slot::new(526870);
+        slot.proc_at(100, t0);
+        slot.push_at(
+            GameEvent::Signal {
+                from: 1,
+                data: Vec::new(),
+            },
+            t0 + s(1),
+        );
+        assert_eq!(slot.proc_at(100, t0 + s(2)).events.drain(..).count(), 1);
+        // A 95 s load drops the process, then it polls again.
+        slot.push_at(
+            GameEvent::Signal {
+                from: 2,
+                data: Vec::new(),
+            },
+            t0 + s(96),
+        );
+        assert!(!slot.procs.contains_key(&100));
+        slot.push_at(
+            GameEvent::Signal {
+                from: 3,
+                data: Vec::new(),
+            },
+            t0 + s(97),
+        );
+        let got: Vec<_> = slot.proc_at(100, t0 + s(97)).events.drain(..).collect();
+        assert_eq!(
+            got.len(),
+            2,
+            "what came since its last poll, not the first event again"
+        );
+        // After a 100 s stall, an invite sent 80 s earlier is still kept.
+        slot.push_at(
+            GameEvent::Signal {
+                from: 4,
+                data: Vec::new(),
+            },
+            t0 + s(117),
+        );
+        slot.push_at(
+            GameEvent::Signal {
+                from: 5,
+                data: Vec::new(),
+            },
+            t0 + s(190),
+        );
+        assert!(!slot.procs.contains_key(&100));
+        assert_eq!(slot.proc_at(100, t0 + s(197)).events.len(), 2);
+        // A new process still gets only the last minute.
+        assert_eq!(slot.proc_at(300, t0 + s(197)).events.len(), 1);
+    }
+
+    #[test]
+    fn events_wait_for_a_game_slow_to_start() {
+        let t0 = std::time::Instant::now();
+        let mut slot = Slot::new(526870);
+        slot.push_at(
+            GameEvent::Signal {
+                from: 1,
+                data: Vec::new(),
+            },
+            t0,
+        );
+        slot.push_at(
+            GameEvent::Signal {
+                from: 2,
+                data: Vec::new(),
+            },
+            t0 + std::time::Duration::from_secs(150),
+        );
+        // First poll 3 minutes after launch still receives all queued events.
+        assert_eq!(
+            slot.proc_at(100, t0 + std::time::Duration::from_secs(180))
+                .events
+                .len(),
+            2
+        );
+    }
+
+    #[test]
     fn push_to_caps_queue_at_4096() {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -2177,7 +2371,7 @@ mod tests {
             .unwrap()
             .get(&token)
             .unwrap()
-            .events
+            .recent
             .len();
         assert_eq!(queued, 4096, "push_to must cap queued events at 4096");
 

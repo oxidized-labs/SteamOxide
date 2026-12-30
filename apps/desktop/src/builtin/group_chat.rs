@@ -44,14 +44,6 @@ pub enum GroupModal {
         chat_id: Option<ChatRoomId>,
         filter: String,
     },
-    GroupSettings {
-        group_id: GroupChatId,
-        name: String,
-        tagline: String,
-        unread_muted: bool,
-        links_requested: bool,
-        bans_requested: bool,
-    },
     CreateChannel {
         group_id: GroupChatId,
         name: String,
@@ -86,6 +78,7 @@ pub struct GroupUiState {
     pub loaded_groups: HashSet<GroupChatId>,
     pub loaded_channels: HashMap<(GroupChatId, ChatRoomId), std::time::Instant>,
     pub modal: Option<GroupModal>,
+    pub settings: super::group_settings::GroupSettingsUi,
     last_search: HashMap<GroupChatId, String>,
 }
 
@@ -99,6 +92,7 @@ impl Default for GroupUiState {
             loaded_groups: HashSet::new(),
             loaded_channels: HashMap::new(),
             modal: None,
+            settings: super::group_settings::GroupSettingsUi::default(),
             last_search: HashMap::new(),
         }
     }
@@ -120,14 +114,7 @@ impl GroupUiState {
     }
 
     pub fn open_settings(&mut self, g: &ChatGroup) {
-        self.modal = Some(GroupModal::GroupSettings {
-            group_id: g.id,
-            name: g.name.clone(),
-            tagline: g.tagline.clone(),
-            unread_muted: g.unread_muted,
-            links_requested: false,
-            bans_requested: false,
-        });
+        self.settings.reset_for(g);
     }
 }
 
@@ -921,10 +908,29 @@ fn message_feed(
                                 .hint_text(w::text(hint, 14.0, t.text_faint))
                                 .font(w::font(14.5))
                                 .frame(egui::Frame::NONE)
-                                .desired_width((ui.available_width() - 80.0).max(0.0)),
+                                .desired_width((ui.available_width() - 124.0).max(0.0)),
                         )
                         .with_edit_menu();
                     let send = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                    let emote_btn = w::icon_button(ui, t, icons::CHAT, t!("Emoticons"), false, 0);
+                    egui::Popup::from_toggle_button_response(&emote_btn)
+                        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                        .show(|ui| {
+                            if let Some((text, send_now)) =
+                                super::chat_render::emoticon_picker(ui, t, &state.emoticons)
+                            {
+                                if send_now {
+                                    client.send(Command::SendGroupMessage {
+                                        group_id: g.id,
+                                        chat_id,
+                                        text,
+                                    });
+                                } else {
+                                    ui_state.input.push_str(&text);
+                                }
+                                ui.close();
+                            }
+                        });
                     chat_attachment_menu(
                         ui,
                         t,
@@ -938,24 +944,49 @@ fn message_feed(
                     let clicked =
                         w::icon_button(ui, t, icons::SEND, t!("Send"), false, 0).clicked();
                     if (send || clicked) && !ui_state.input.trim().is_empty() {
-                        let member_names: Vec<(u32, String)> = g
-                            .members
-                            .iter()
-                            .filter_map(|m| {
-                                let p = state.persona(m.steam_id);
-                                (!p.name.is_empty()).then_some((m.account_id, p.name))
-                            })
-                            .collect();
-                        let refs: Vec<(u32, &str)> = member_names
-                            .iter()
-                            .map(|(id, n)| (*id, n.as_str()))
-                            .collect();
-                        let encoded = model::chat::encode_mentions(ui_state.input.trim(), &refs);
-                        client.send(Command::SendGroupMessage {
-                            group_id: g.id,
-                            chat_id,
-                            text: encoded,
-                        });
+                        let raw = ui_state.input.trim();
+                        let seed = ui.ctx().input(|i| i.time.to_bits());
+                        match model::chat::expand_slash(raw, seed) {
+                            Some(model::chat::SlashResult::TradeOffer) => {
+                                client.send(Command::SendChatAttachment {
+                                    recipient: ChatRecipient::Group {
+                                        group_id: g.id,
+                                        chat_id,
+                                    },
+                                    attachment: client::ChatAttachment::TradeOfferUrl,
+                                });
+                            }
+                            Some(model::chat::SlashResult::OpenStore(q)) => {
+                                actions.push(Action::Navigate {
+                                    page: "store".into(),
+                                    arg: Some(format!("search:{q}")),
+                                });
+                            }
+                            slash_opt => {
+                                let text_to_send = match slash_opt {
+                                    Some(model::chat::SlashResult::Send(s)) => s,
+                                    _ => raw.to_string(),
+                                };
+                                let member_names: Vec<(u32, String)> = g
+                                    .members
+                                    .iter()
+                                    .filter_map(|m| {
+                                        let p = state.persona(m.steam_id);
+                                        (!p.name.is_empty()).then_some((m.account_id, p.name))
+                                    })
+                                    .collect();
+                                let refs: Vec<(u32, &str)> = member_names
+                                    .iter()
+                                    .map(|(id, n)| (*id, n.as_str()))
+                                    .collect();
+                                let encoded = model::chat::encode_mentions(&text_to_send, &refs);
+                                client.send(Command::SendGroupMessage {
+                                    group_id: g.id,
+                                    chat_id,
+                                    text: encoded,
+                                });
+                            }
+                        }
                         ui_state.input.clear();
                         edit.request_focus();
                     }
@@ -1034,11 +1065,11 @@ fn group_message_body(
     chat_id: ChatRoomId,
     perms: &model::ChatRoleActions,
     m: &GroupMessage,
-    _ui_state: &mut GroupUiState,
+    ui_state: &mut GroupUiState,
     actions: &mut Vec<Action>,
 ) {
     let can_delete = m.from == state.steam_id || perms.can_kick;
-    let populate_menu = |ui: &mut Ui| {
+    let mut populate_menu = |ui: &mut Ui| {
         ui.horizontal(|ui| {
             for emoji in QUICK_REACTIONS {
                 if ui.small_button(*emoji).clicked() {
@@ -1059,6 +1090,16 @@ fn group_message_body(
                 }
             }
         });
+        if !m.text.trim().is_empty()
+            && ui
+                .button(format!("{}  {}", icons::NOTE, t!("Quote")))
+                .clicked()
+        {
+            let author = state.persona(m.from).display_name();
+            let q = model::chat::quote(&author, &m.text);
+            ui_state.input.insert_str(0, &q);
+            ui.close();
+        }
         super::chat_render::context_menu_items(ui, t, &m.text, &m.media);
         if can_delete
             && m.ordinal > 0
@@ -1117,31 +1158,27 @@ fn group_message_body(
             }
             if !m.reactions.is_empty() {
                 ui.add_space(2.0);
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
-                    for rx in &m.reactions {
-                        let label = format!("{} {}", rx.reaction, rx.count);
-                        if w::chip(ui, t, &label, rx.reacted).clicked() {
-                            client.send(Command::UpdateGroupReaction {
-                                group_id: g.id,
-                                chat_id,
-                                timestamp: m.time as u32,
-                                ordinal: m.ordinal,
-                                reaction_type: rx.reaction_type,
-                                reaction: rx.reaction.clone(),
-                                add: !rx.reacted,
-                            });
-                        }
-                    }
-                });
+                if let Some((reaction_type, reaction, add)) =
+                    super::chat_render::render_reactions(ui, t, &m.reactions)
+                {
+                    client.send(Command::UpdateGroupReaction {
+                        group_id: g.id,
+                        chat_id,
+                        timestamp: m.time as u32,
+                        ordinal: m.ordinal,
+                        reaction_type,
+                        reaction,
+                        add,
+                    });
+                }
             }
         })
         .response;
 
     if let Some(tr) = text_resp {
-        tr.context_menu(populate_menu);
+        tr.context_menu(&mut populate_menu);
     }
-    resp.context_menu(populate_menu);
+    resp.context_menu(&mut populate_menu);
 }
 
 /// Inline group chat invite card shared by 1:1 chat and group chat messages.
@@ -1301,7 +1338,7 @@ fn member_list(
                     .cloned()
                     .unwrap_or_default();
                 for p in results {
-                    member_row(ui, t, state, g, None, &p, perms, ui_state, actions);
+                    member_row(ui, t, state, client, g, None, &p, perms, ui_state, actions);
                 }
                 return;
             }
@@ -1356,7 +1393,18 @@ fn member_list(
                 }
                 w::caption(ui, t, &format!("{title} · {}", list.len()));
                 for (m, p) in list {
-                    member_row(ui, t, state, g, Some(m), p, perms, ui_state, actions);
+                    member_row(
+                        ui,
+                        t,
+                        state,
+                        client,
+                        g,
+                        Some(m),
+                        p,
+                        perms,
+                        ui_state,
+                        actions,
+                    );
                 }
                 ui.add_space(6.0);
             }
@@ -1375,6 +1423,7 @@ fn member_row(
     ui: &mut Ui,
     t: &Theme,
     state: &State,
+    client: &impl Sender,
     g: &ChatGroup,
     m: Option<&ChatGroupMember>,
     p: &Persona,
@@ -1444,6 +1493,7 @@ fn member_row(
             });
             ui.close();
         }
+        super::group_settings::member_roles_menu(ui, state, client, g.id, sid);
         if can_mod && perms.can_kick {
             w::menu_separator(ui, t);
             if w::menu_item_tinted(ui, t, icons::X, t!("Kick from group…"), Some(t.danger))
@@ -1534,6 +1584,15 @@ pub fn modals(
     client: &impl Sender,
     ui_state: &mut GroupUiState,
 ) {
+    if let Some(gid) = ui_state.settings.open_group {
+        let already_loaded = state.group_admin.contains_key(&gid);
+        let in_flight = ui_state.settings.loading_group == Some(gid);
+        if !already_loaded && !in_flight {
+            ui_state.settings.loading_group = Some(gid);
+            client.send(Command::LoadGroupAdmin { group_id: gid });
+        }
+    }
+    super::group_settings::show(ctx, t, state, client, &mut ui_state.settings);
     let Some(mut modal) = ui_state.modal.clone() else {
         return;
     };
@@ -1717,193 +1776,6 @@ pub fn modals(
                 ui.add_space(8.0);
                 if w::button(ui, t, None, t!("Done"), w::Kind::Ghost, w::Size::Sm).clicked() {
                     close = true;
-                }
-            }
-            GroupModal::GroupSettings {
-                group_id,
-                name,
-                tagline,
-                unread_muted,
-                links_requested,
-                bans_requested,
-            } => {
-                let Some(g) = state.chat_groups.get(group_id).cloned() else {
-                    close = true;
-                    return;
-                };
-                let perms = g.effective_permissions(steam_id_to_account(state.steam_id));
-                if perms.can_invite && !*links_requested {
-                    *links_requested = true;
-                    client.send(Command::LoadGroupInviteLinks {
-                        group_id: *group_id,
-                    });
-                }
-                if perms.can_ban && !*bans_requested {
-                    *bans_requested = true;
-                    client.send(Command::LoadGroupBanList {
-                        group_id: *group_id,
-                    });
-                }
-                ui.label(w::text_bold(t!("Group settings"), 18.0, t.text));
-                ui.add_space(6.0);
-                if perms.can_change_tagline_avatar_name || !g.is_saved() {
-                    ui.label(w::text(t!("Group name"), 12.5, t.text_dim));
-                    ui.add(egui::TextEdit::singleline(name).desired_width(f32::INFINITY))
-                        .with_edit_menu();
-                    ui.add_space(6.0);
-                    ui.label(w::text(t!("Tagline"), 12.5, t.text_dim));
-                    ui.add(egui::TextEdit::singleline(tagline).desired_width(f32::INFINITY))
-                        .with_edit_menu();
-                    ui.add_space(6.0);
-                }
-                w::check(ui, t, unread_muted, t!("Mute unread notifications"));
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if w::button(ui, t, None, t!("Save"), w::Kind::Primary, w::Size::Sm).clicked() {
-                        let trimmed = name.trim();
-                        if !trimmed.is_empty() && trimmed != g.name {
-                            if !g.is_saved() {
-                                client.send(Command::SaveChatGroup {
-                                    group_id: *group_id,
-                                    name: trimmed.to_string(),
-                                });
-                            } else if perms.can_change_tagline_avatar_name {
-                                client.send(Command::RenameChatGroup {
-                                    group_id: *group_id,
-                                    name: trimmed.to_string(),
-                                });
-                            }
-                        }
-                        if perms.can_change_tagline_avatar_name && tagline.trim() != g.tagline {
-                            client.send(Command::SetChatGroupTagline {
-                                group_id: *group_id,
-                                tagline: tagline.trim().to_string(),
-                            });
-                        }
-                        if *unread_muted != g.unread_muted {
-                            client.send(Command::SetGroupNotificationPrefs {
-                                group_id: *group_id,
-                                unread_muted: *unread_muted,
-                                desktop_level: Some(g.desktop_notification_level),
-                            });
-                        }
-                        close = true;
-                    }
-                    if w::button(ui, t, None, t!("Close"), w::Kind::Ghost, w::Size::Sm).clicked() {
-                        close = true;
-                    }
-                });
-                if perms.can_invite {
-                    ui.separator();
-                    ui.horizontal(|ui| {
-                        ui.label(w::caption_text(t, t!("Invite links")));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if w::button(
-                                ui,
-                                t,
-                                Some(icons::PLUS),
-                                t!("Create link"),
-                                w::Kind::Secondary,
-                                w::Size::Sm,
-                            )
-                            .clicked()
-                            {
-                                client.send(Command::CreateGroupInviteLink {
-                                    group_id: *group_id,
-                                    chat_id: None,
-                                    seconds_valid: 86_400,
-                                });
-                            }
-                        });
-                    });
-                    match state.group_invite_links.get(group_id) {
-                        None => {
-                            ui.label(w::text(t!("Loading…"), 12.0, t.text_faint));
-                        }
-                        Some(Err(e)) => {
-                            ui.label(w::text(e, 12.0, t.text_dim));
-                        }
-                        Some(Ok(links)) if links.is_empty() => {
-                            ui.label(w::text(t!("No active invite links."), 12.0, t.text_faint));
-                        }
-                        Some(Ok(links)) => {
-                            for l in links.iter().take(6) {
-                                let url = GroupInviteRef::link_url(&l.code);
-                                ui.horizontal(|ui| {
-                                    ui.add(
-                                        egui::Label::new(w::text(&url, 12.5, t.text)).truncate(),
-                                    );
-                                    if w::icon_button_sized(
-                                        ui,
-                                        t,
-                                        icons::COPY,
-                                        t!("Copy link"),
-                                        false,
-                                        0,
-                                        24.0,
-                                    )
-                                    .clicked()
-                                    {
-                                        ui.ctx().copy_text(url.clone());
-                                    }
-                                    if w::icon_button_sized(
-                                        ui,
-                                        t,
-                                        icons::TRASH,
-                                        t!("Delete link"),
-                                        false,
-                                        0,
-                                        24.0,
-                                    )
-                                    .clicked()
-                                    {
-                                        client.send(Command::DeleteGroupInviteLink {
-                                            group_id: *group_id,
-                                            code: l.code.clone(),
-                                        });
-                                    }
-                                });
-                            }
-                        }
-                    }
-                }
-                if perms.can_ban
-                    && let Some(Ok(bans)) = state
-                        .group_bans
-                        .get(group_id)
-                        .filter(|r| !matches!(r, Ok(v) if v.is_empty()))
-                {
-                    ui.separator();
-                    ui.label(w::caption_text(t, t!("Banned users")));
-                    for b in bans.iter().take(6) {
-                        let bp = state.persona(b.steam_id);
-                        let label = if bp.name.is_empty() {
-                            b.steam_id.to_string()
-                        } else {
-                            bp.display_name()
-                        };
-                        ui.horizontal(|ui| {
-                            ui.label(w::text(label, 12.5, t.text));
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if w::button(
-                                    ui,
-                                    t,
-                                    None,
-                                    t!("Unban"),
-                                    w::Kind::Secondary,
-                                    w::Size::Sm,
-                                )
-                                .clicked()
-                                {
-                                    client.send(Command::BanGroupMember {
-                                        group_id: *group_id,
-                                        steam_id: b.steam_id,
-                                        ban: false,
-                                    });
-                                }
-                            });
-                        });
-                    }
                 }
             }
             GroupModal::CreateChannel {

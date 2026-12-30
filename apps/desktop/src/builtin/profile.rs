@@ -37,6 +37,8 @@ enum Section {
     CommonGroups,
     /// A game's card collection (the game and foil set in `Profile::cards`).
     Cards,
+    /// A profile's wishlist (yours or a friend's public one).
+    Wishlist,
     /// Editing your own profile.
     Edit,
 }
@@ -51,6 +53,7 @@ impl Section {
             Section::Groups => "groups",
             Section::CommonGroups => "groupscommon",
             Section::Cards => "cards",
+            Section::Wishlist => "wishlist",
             Section::Edit => "edit",
         }
     }
@@ -63,6 +66,7 @@ impl Section {
             Section::Groups,
             Section::CommonGroups,
             Section::Cards,
+            Section::Wishlist,
         ]
         .into_iter()
         .find(|x| Some(x.slug()) == s)
@@ -88,6 +92,7 @@ pub struct Profile {
     vanity: Option<String>,
     vanity_requested: HashSet<String>,
     requested: HashSet<SteamId>,
+    wishlist_names_asked: HashSet<model::AppId>,
     games_requested: HashSet<SteamId>,
     /// The profile, or one of its lists (games, badges, reviews, groups).
     section: Section,
@@ -131,7 +136,7 @@ impl Extension for Profile {
         Manifest {
             id: "profile",
             name: "Profile",
-            author: "Aurora",
+            author: "SteamOxide",
             description: "Profiles",
             core: true,
             ..Manifest::DEFAULT
@@ -304,6 +309,7 @@ impl Extension for Profile {
             Section::Groups => "groups/",
             Section::CommonGroups => "groupscommon/",
             Section::Cards => "badges/",
+            Section::Wishlist => "wishlist/",
             Section::Edit => "edit/info",
             Section::Profile => "",
         };
@@ -325,7 +331,7 @@ impl Extension for Profile {
         };
 
         // The profile's own Steam theme or game profile colors its panels,
-        // like on Steam. Profiles without one keep Aurora's look.
+        // like on Steam. Profiles without one keep SteamOxide's look.
         let steam_theme = match ctx
             .state
             .profile_pages
@@ -347,7 +353,7 @@ impl Extension for Profile {
         let full = ui.max_rect();
         let bg_url = info.as_ref().and_then(|i| i.background.clone());
         // Steam's page is black around and below a profile background,
-        // whatever Aurora theme is in use.
+        // whatever SteamOxide theme is in use.
         if bg_url.is_some() && self.section == Section::Profile {
             let full_r =
                 crate::theme_renderer::panel_window_rounding(ui, ::themes::PanelSide::Center);
@@ -615,7 +621,7 @@ impl Profile {
             .state
             .apps
             .as_ref()
-            .map(|a| a.values().filter(|a| !a.is_dlc()).count());
+            .map(|a| a.values().filter(|a| a.listed()).count());
         let games = match ctx.state.player_games.get(&id) {
             Some(Ok(g)) if mine && g.is_empty() => owned.map(|n| n.to_string()).unwrap_or_default(),
             Some(Ok(g)) => g.len().to_string(),
@@ -658,12 +664,31 @@ impl Profile {
             Some(Ok(g)) if !g.is_empty() => g.len().to_string(),
             _ => String::new(),
         };
+        let wishlist_count = if mine {
+            ctx.state
+                .wishlist
+                .as_ref()
+                .filter(|w| !w.is_empty())
+                .map(|w| w.len().to_string())
+                .unwrap_or_default()
+        } else {
+            match ctx.state.user_wishlists.get(&id) {
+                Some(Ok(w)) if !w.is_empty() => w.len().to_string(),
+                _ => String::new(),
+            }
+        };
         let links: Vec<(&str, &str, String, Link)> = vec![
             (
                 icons::BOOKS,
                 t!("Games"),
                 games,
                 Link::Section(Section::Games),
+            ),
+            (
+                icons::HEART,
+                t!("Wishlist"),
+                wishlist_count,
+                Link::Section(Section::Wishlist),
             ),
             (
                 icons::BACKPACK,
@@ -1401,13 +1426,13 @@ const SUMMARY_CLIPPED: f32 = 57.0;
 /// The profile summary, cut to Steam's height. When it runs longer,
 /// "View more info" opens the whole of it in an "Info" dialog, like Steam.
 fn summary(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, id: SteamId, text: &str) {
-    let open_id = egui::Id::unique(("aurora-profile-summary-open", id));
+    let open_id = egui::Id::unique(("steamoxide-profile-summary-open", id));
     let top = ui.cursor().min;
     let width = ui.available_width();
     // Steam's 76 px / 57 px on its fixed 18 px lines are 4 and 3 lines. Our
     // rows vary with the font and inline pictures, so lines are counted:
     // the text's own lines, or (when it wraps) last frame's height in rows.
-    let height_id = egui::Id::unique(("aurora-profile-summary-height", id));
+    let height_id = egui::Id::unique(("steamoxide-profile-summary-height", id));
     let measured = ui
         .ctx()
         .data(|d| d.get_temp::<f32>(height_id))
@@ -1482,7 +1507,7 @@ fn summary(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, id: SteamId, text: &str) {
     let mut follow = None;
     let modal = w::modal(
         ui.ctx(),
-        egui::Id::unique(("aurora-profile-summary-modal", id)),
+        egui::Id::unique(("steamoxide-profile-summary-modal", id)),
     )
     .show(ui.ctx(), |ui| {
         ui.set_width(620.0);
@@ -1524,7 +1549,7 @@ enum ProfileStyle {
 }
 
 fn profile_style_id() -> egui::Id {
-    egui::Id::unique("aurora-profile-style")
+    egui::Id::unique("steamoxide-profile-style")
 }
 
 fn profile_style(ui: &Ui) -> ProfileStyle {

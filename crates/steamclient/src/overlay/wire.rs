@@ -1,5 +1,5 @@
 //! Messages between the in-game overlay (inside the steamclient DLL) and the
-//! Aurora app. Shared source: the app includes this file with `#[path]`,
+//! SteamOxide app. Shared source: the app includes this file with `#[path]`,
 //! like `protocol.rs`. Plain std, no egui: the DLL stays small.
 //!
 //! Transport: the named pipe `<ipc pipe>-overlay`, one connection per game
@@ -66,6 +66,8 @@ pub enum Input {
     Paste(String),
     /// The pointer left the window.
     Leave,
+    /// A controller D-pad step: up, right, down, or left (0..=3).
+    Step(u8),
 }
 
 /// Modifier bits sent with every input batch.
@@ -105,7 +107,7 @@ pub enum FromGame {
     ScreenshotChunk(Vec<u8>),
     /// Finish streaming a captured RGB screenshot.
     ScreenshotEnd,
-    /// Whether the game/layer needs Aurora to draw a software cursor (e.g. pointer locked/hidden).
+    /// Whether the game/layer needs SteamOxide to draw a software cursor (e.g. pointer locked/hidden).
     SoftCursor(bool),
 }
 
@@ -145,6 +147,8 @@ pub mod cursor {
     pub const RESIZE_NESW: u8 = 6;
     pub const MOVE: u8 = 7;
     pub const NOT_ALLOWED: u8 = 8;
+    /// Hidden while controller D-pad focus ring is active.
+    pub const NONE: u8 = 9;
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -169,6 +173,8 @@ pub enum ToGame {
     },
     /// Ask the game's hook to capture the next frame as a screenshot.
     TakeScreenshot,
+    /// Move the overlay pointer in back-buffer pixels (response to `Input::Step`).
+    Point { x: f32, y: f32 },
 }
 
 const HELLO: u8 = 1;
@@ -185,6 +191,7 @@ const FRAME: u8 = 10;
 const SET_OPEN: u8 = 11;
 const CONFIG: u8 = 12;
 const TAKE_SCREENSHOT: u8 = 13;
+const POINT: u8 = 14;
 
 struct W(Vec<u8>);
 
@@ -317,6 +324,10 @@ impl FromGame {
                             w.str(s);
                         }
                         Input::Leave => w.u8(6),
+                        Input::Step(way) => {
+                            w.u8(7);
+                            w.u8(*way);
+                        }
                     }
                 }
             }
@@ -390,6 +401,7 @@ impl FromGame {
                         4 => Input::Text(r.str()?),
                         5 => Input::Paste(r.str()?),
                         6 => Input::Leave,
+                        7 => Input::Step(r.u8()?),
                         _ => return Err(bad()),
                     });
                 }
@@ -432,6 +444,7 @@ impl ToGame {
             ToGame::SetOpen(_) => 2,
             ToGame::Config { .. } => 11,
             ToGame::TakeScreenshot => 1,
+            ToGame::Point { .. } => 9,
         };
         let mut w = W(Vec::with_capacity(capacity));
         match self {
@@ -496,6 +509,11 @@ impl ToGame {
             }
             ToGame::TakeScreenshot => {
                 w.u8(TAKE_SCREENSHOT);
+            }
+            ToGame::Point { x, y } => {
+                w.u8(POINT);
+                w.f32(*x);
+                w.f32(*y);
             }
         }
         w.0
@@ -579,6 +597,10 @@ impl ToGame {
                 shot_vk: r.u32()?,
             },
             TAKE_SCREENSHOT => ToGame::TakeScreenshot,
+            POINT => ToGame::Point {
+                x: r.f32()?,
+                y: r.f32()?,
+            },
             _ => return Err(bad()),
         })
     }
@@ -667,6 +689,7 @@ mod tests {
                     Input::Text("привет".into()),
                     Input::Paste("x".into()),
                     Input::Leave,
+                    Input::Step(2),
                 ],
             },
         ];
@@ -707,6 +730,8 @@ mod tests {
             ToGame::decode(&ToGame::TakeScreenshot.encode()).unwrap(),
             ToGame::TakeScreenshot
         );
+        let point = ToGame::Point { x: 12.5, y: 34.0 };
+        assert_eq!(ToGame::decode(&point.encode()).unwrap(), point);
         let mut pipe = Vec::new();
         write_message(&mut pipe, &frame.encode()).unwrap();
         assert_eq!(

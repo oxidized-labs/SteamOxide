@@ -4,6 +4,7 @@ description = "Steam CM connection: server directory, WebSocket transport, messa
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 
 [dependencies]
 proto.workspace = true

@@ -1,10 +1,4 @@
-# How releases happen:
-# 1. Contributors' PRs are merged into main (PR titles like "feat: …", "fix: …").
-# 2. release-please keeps one open "chore(main): release X.Y.Z" PR that bumps
-#    the version in Cargo.toml and writes CHANGELOG.md from those titles.
-# 3. Merging that release PR pushes the bumped Cargo.toml to main; `release.yml`
-#    owns tagging vX.Y.Z and publishing the Linux assets (including
-#    libSDL3.so.0) so the two workflows never race or clobber each other.
+# Prepare the version and changelog only. Release publishes when the bot PR merges.
 name: Release Please
 
 on:
@@ -21,9 +15,16 @@ jobs:
       contents: write
       pull-requests: write
     steps:
+      - id: app-token
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ vars.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+
       - id: rp
         uses: googleapis/release-please-action@v4
         with:
+          token: ${{ steps.app-token.outputs.token }}
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
           skip-github-release: true

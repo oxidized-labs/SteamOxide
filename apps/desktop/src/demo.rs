@@ -11,16 +11,25 @@ use model::{
 pub fn events(local: &local::LocalState) -> Vec<Event> {
     const BASE: u64 = 76561197960265728;
     let me = BASE + 1;
-    let app = |id, name: &str| OwnedApp {
+    let app = |id, name: &str, workshop: bool| OwnedApp {
         app_id: id,
         name: name.into(),
         kind: "game".into(),
         launch: vec![],
         icon: None,
         parent: None,
+        workshop,
         ..Default::default()
     };
-    let mut apps: Vec<OwnedApp> = local.games.iter().map(|g| app(g.app_id, &g.name)).collect();
+    let mut apps: Vec<OwnedApp> = local
+        .games
+        .iter()
+        .map(|g| {
+            let ws = matches!(g.app_id, 440 | 570 | 620 | 730)
+                || !local::manage::workshop_items(g).is_empty();
+            app(g.app_id, &g.name, ws)
+        })
+        .collect();
     for (id, name) in [
         (440, "Team Fortress 2"),
         (570, "Dota 2"),
@@ -33,7 +42,8 @@ pub fn events(local: &local::LocalState) -> Vec<Event> {
         (1938090, "コール オブ デューティ"),
     ] {
         if !apps.iter().any(|a| a.app_id == id) {
-            apps.push(app(id, name));
+            let ws = matches!(id, 440 | 570 | 620 | 730);
+            apps.push(app(id, name, ws));
         }
     }
     // Windows and Linux builds, so the install dialog offers the choice
@@ -125,6 +135,8 @@ pub fn events(local: &local::LocalState) -> Vec<Event> {
                 invite: parsed.invite,
                 group_invite: parsed.group_invite,
                 media: parsed.media,
+                ordinal: 0,
+                reactions: Vec::new(),
             }
         })
         .collect();
@@ -138,6 +150,8 @@ pub fn events(local: &local::LocalState) -> Vec<Event> {
             code: "DEMO99".into(),
         }),
         media: Vec::new(),
+        ordinal: 1,
+        reactions: Vec::new(),
     });
     events.push(Event::History {
         friend: ferris,
@@ -169,6 +183,22 @@ pub fn events(local: &local::LocalState) -> Vec<Event> {
         invite: None,
         group_invite: None,
         media: Vec::new(),
+        ordinal: 1,
+        reactions: Vec::new(),
+    }));
+    events.push(Event::Emoticons(model::Emoticons {
+        emoticons: ["thehorse", "steambored", "steamhappy", "steamthumbsup"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, name)| model::OwnedEmote {
+                name: name.into(),
+                app_id: 753,
+                last_used: now as u32 - i as u32 * 60,
+                use_count: 10 - i as u32,
+            })
+            .collect(),
+        stickers: Vec::new(),
+        effects: Vec::new(),
     }));
     events.extend(group_chats(me, now));
     events.extend(inventory(me, now));
@@ -240,7 +270,7 @@ fn group_chats(me: u64, now: u64) -> Vec<Event> {
     ];
     let squad = ChatGroup {
         id: gid1,
-        name: "Aurora Co-op Squad".into(),
+        name: "SteamOxide Co-op Squad".into(),
         tagline: "Weekend co-op nights & speedruns".into(),
         avatar_url: Some(model::art::hero(620)),
         owner_id: me,
@@ -725,6 +755,33 @@ fn inventory(me: u64, now: u64) -> Vec<Event> {
             })
             .collect()),
         },
+        // Portal 2: one friend in every gameplay group on its game page.
+        Event::UserWishlist {
+            steam_id: 76561197960265728 + 100,
+            result: Ok(vec![
+                (1145360, now - 86_400 * 14),
+                (413150, now - 86_400 * 30),
+                (620, now - 86_400 * 60),
+            ]),
+        },
+        Event::FriendsPlay {
+            app_id: 620,
+            result: Ok({
+                let base: u64 = 76561197960265728;
+                let play = |i: u64, recent_minutes, total_minutes| model::FriendPlay {
+                    steam_id: base + 100 + i,
+                    recent_minutes,
+                    total_minutes,
+                };
+                model::FriendsPlay {
+                    in_game: vec![play(0, 214, 5_460)],
+                    recent: vec![play(1, 95, 1_310), play(2, 372, 2_050)],
+                    before: vec![play(3, 0, 640)],
+                    own: vec![play(4, 0, 0)],
+                    wishlist: vec![play(5, 0, 0)],
+                }
+            }),
+        },
         Event::Notifications(model::Notifications {
             items: vec![
                 model::Notification { id: 1, kind: 4, time: now - 900, read: false, app_id: Some(753), source_app: Some(570), ..Default::default() },
@@ -982,7 +1039,7 @@ fn inventory(me: u64, now: u64) -> Vec<Event> {
     out.push(Event::Groups {
         steam_id: me,
         result: Ok(vec![
-            group("Aurora Testers", "1,204 Members", "88 Online"),
+            group("SteamOxide Testers", "1,204 Members", "88 Online"),
             group("Cozy Farmers", "52,310 Members", "3,021 Online"),
         ]),
     });
@@ -1248,7 +1305,136 @@ pub fn spawn(
                         invite: parsed.invite,
                         group_invite: parsed.group_invite,
                         media: parsed.media,
+                        ordinal: 0,
+                        reactions: Vec::new(),
                     }));
+                }
+                Command::GroupAdmin { group_id, op } => {
+                    client::chat_admin::offline(group_id, op, me, &sink);
+                }
+                Command::LoadUserWishlist { steam_id } => {
+                    let items = if steam_id == 76561197960265728 + 100 {
+                        vec![
+                            (1145360, now() - 86_400 * 14),
+                            (413150, now() - 86_400 * 30),
+                            (620, now() - 86_400 * 60),
+                        ]
+                    } else {
+                        Vec::new()
+                    };
+                    sink(Event::UserWishlist {
+                        steam_id,
+                        result: Ok(items),
+                    });
+                }
+                Command::WorkshopQuery {
+                    request_id,
+                    app_id,
+                    search,
+                    tags,
+                    ..
+                } => {
+                    let q = search.trim().to_ascii_lowercase();
+                    let sample = |id: u64,
+                                  title: &str,
+                                  description: &str,
+                                  size: u64,
+                                  subs: u64,
+                                  up: u32,
+                                  down: u32,
+                                  item_tags: &[&str]| {
+                        model::WorkshopEntry {
+                            id: id + u64::from(app_id) * 1000,
+                            title: title.into(),
+                            preview: Some(model::art::header(app_id)),
+                            description: description.into(),
+                            size,
+                            subscriptions: subs,
+                            favorited: subs / 5,
+                            updated: now() - 86_400 * (id % 14 + 1),
+                            votes_up: up,
+                            votes_down: down,
+                            tags: item_tags.iter().map(|s| (*s).to_string()).collect(),
+                        }
+                    };
+                    let mut items = vec![
+                        sample(
+                            1,
+                            "Aperture Redux: Test Chamber Pack",
+                            "Six compact chambers focusing on momentum and gel routing.",
+                            48 * 1024 * 1024,
+                            18420,
+                            1240,
+                            38,
+                            &["Maps", "Singleplayer"],
+                        ),
+                        sample(
+                            2,
+                            "Co-op Bridge Protocol",
+                            "Two-player puzzle series with synchronized laser relays.",
+                            142 * 1024 * 1024,
+                            9650,
+                            780,
+                            24,
+                            &["Maps", "Co-op"],
+                        ),
+                        sample(
+                            3,
+                            "Clean UI & Crosshair Pack",
+                            "Minimal HUD tweaks and high-contrast reticles.",
+                            6 * 1024 * 1024,
+                            31200,
+                            2150,
+                            92,
+                            &["Mods"],
+                        ),
+                        sample(
+                            4,
+                            "High-Res Texture Overhaul",
+                            "Upgraded surface materials and lighting presets.",
+                            1_420 * 1024 * 1024,
+                            14800,
+                            960,
+                            61,
+                            &["Mods", "Singleplayer"],
+                        ),
+                    ];
+                    if !q.is_empty() {
+                        items.retain(|i| {
+                            i.title.to_ascii_lowercase().contains(&q)
+                                || i.description.to_ascii_lowercase().contains(&q)
+                        });
+                    }
+                    if !tags.is_empty() {
+                        items.retain(|i| tags.iter().all(|t| i.tags.contains(t)));
+                    }
+                    let total = items.len() as u64;
+                    sink(Event::WorkshopResults {
+                        request_id,
+                        total,
+                        items,
+                    });
+                }
+                Command::LoadWorkshopTags { app_id, .. } => {
+                    sink(Event::WorkshopTags {
+                        app_id,
+                        result: Ok(vec![model::WorkshopTagCategory {
+                            name: "Category".into(),
+                            single: false,
+                            tags: vec![
+                                ("Maps".into(), "Maps".into()),
+                                ("Co-op".into(), "Co-op".into()),
+                                ("Singleplayer".into(), "Singleplayer".into()),
+                                ("Mods".into(), "Mods".into()),
+                            ],
+                        }]),
+                    });
+                }
+                Command::WorkshopSubscribe { file_id, .. } => {
+                    sink(Event::WorkshopSubscribed {
+                        file_id,
+                        result: Ok(()),
+                    });
                 }
                 Command::SendChatAttachment { .. } => {
                     sink(Event::ChatAttachmentFailed(
@@ -1470,7 +1656,7 @@ mod tests {
                 other => panic!("expected Locations, got {other:?}"),
             }
 
-            edit.persona_name = "AuroraTester".into();
+            edit.persona_name = "SteamOxideTester".into();
             edit.real_name = "Alice".into();
             edit.summary = "Updated bio".into();
             edit.country = "CA".into();
@@ -1478,9 +1664,9 @@ mod tests {
             edit.city = "8432".into();
             client.send(client::Command::SaveProfileInfo(Box::new(edit.clone())));
             let info_events = recv_until(&mut rx, model::ProfileSave::Info).await;
-            assert!(info_events.iter().any(|e| matches!(e, Event::AccountInfo { persona_name, .. } if persona_name == "AuroraTester")));
+            assert!(info_events.iter().any(|e| matches!(e, Event::AccountInfo { persona_name, .. } if persona_name == "SteamOxideTester")));
             assert!(info_events.iter().any(|e| matches!(e, Event::Profile(p) if p.real_name == "Alice" && p.summary == "Updated bio" && p.location == "Vancouver, British Columbia, Canada")));
-            assert!(info_events.iter().any(|e| matches!(e, Event::ProfileEdit(Ok(pe)) if pe.persona_name == "AuroraTester" && pe.location_text == "Vancouver, British Columbia, Canada")));
+            assert!(info_events.iter().any(|e| matches!(e, Event::ProfileEdit(Ok(pe)) if pe.persona_name == "SteamOxideTester" && pe.location_text == "Vancouver, British Columbia, Canada")));
 
             let new_privacy = model::ProfilePrivacy { profile: 2, inventory: 2, gifts: 0, games: 2, playtime: 0, friends: 1, comments: 2 };
             client.send(client::Command::SaveProfilePrivacy(new_privacy));

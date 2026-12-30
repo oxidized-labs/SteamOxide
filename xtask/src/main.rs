@@ -353,7 +353,7 @@ fn steamclient32(release: bool) -> Result<PathBuf> {
 fn package() -> Result {
     let root = root();
     let version = version(&root)?;
-    println!("Packaging Aurora {version}");
+    println!("Packaging SteamOxide {version}");
 
     let pkg = root.join("target").join("package");
     let stage = pkg.join("stage");
@@ -369,7 +369,7 @@ fn package() -> Result {
             "build",
             "--release",
             "-p",
-            "aurora",
+            "steamoxide",
             "-p",
             "steamclient",
             "-p",
@@ -381,18 +381,23 @@ fn package() -> Result {
         None,
     )?;
     let release = root.join("target").join("release");
-    copy(&release.join("aurora.exe"), &stage.join("aurora.exe"))?;
+    copy(
+        &release.join("steamoxide.exe"),
+        &stage.join("steamoxide.exe"),
+    )?;
+    // Uses Valve's names (`steamclient64.dll` for 64-bit, `steamclient.dll`
+    // for 32-bit) so bare-name DLL loads resolve without reading the registry.
     copy(
         &release.join("steamclient.dll"),
-        &stage.join("steamclient.dll"),
+        &stage.join("steamclient64.dll"),
     )?;
     // The headless Steam host for Steam-DRM games (loads the user's own
     // steamclient64.dll; nothing of Valve's is bundled).
     copy(&release.join("steamhost.exe"), &stage.join("steamhost.exe"))?;
     // On-demand WebView2 helper for games that call ISteamHTMLSurface::LoadURL.
     copy(
-        &release.join("aurora-html-helper.exe"),
-        &stage.join("aurora-html-helper.exe"),
+        &release.join("steamoxide-html-helper.exe"),
+        &stage.join("steamoxide-html-helper.exe"),
     )?;
     // SDL3 reads PlayStation, Switch and other non-Xbox controllers for games
     // (crates/client/src/pads.rs). Prefer SIR_SDL3 if set, otherwise use the
@@ -422,10 +427,17 @@ fn package() -> Result {
         ),
     }
 
-    // The same DLL for 32-bit games, when a 32-bit MinGW is around.
+    // The 32-bit DLL for 32-bit games, when a 32-bit MinGW is around.
     if gcc32().is_some() {
-        copy(&steamclient32(true)?, &stage.join("steamclient32.dll"))?;
+        let dll32 = steamclient32(true)?;
+        copy(&dll32, &stage.join("steamclient.dll"))?;
+        copy(&dll32, &stage.join("steamclient32.dll"))?;
     } else {
+        // Keep the old name usable for 64-bit games when no 32-bit build exists.
+        copy(
+            &release.join("steamclient.dll"),
+            &stage.join("steamclient.dll"),
+        )?;
         eprintln!(
             "warning: no 32-bit MinGW found: 32-bit games will start without Steam features (no steamclient32.dll)."
         );
@@ -443,12 +455,12 @@ fn package() -> Result {
         None,
     )?;
     copy(
-        &release.join("Aurora-Setup.exe"),
-        &dist.join(format!("Aurora-Setup-{version}.exe")),
+        &release.join("SteamOxide-Setup.exe"),
+        &dist.join(format!("SteamOxide-Setup-{version}.exe")),
     )?;
     copy(
         &payload,
-        &dist.join(format!("Aurora-{version}-portable.zip")),
+        &dist.join(format!("SteamOxide-{version}-portable.zip")),
     )?;
 
     // LF line endings and no BOM, like sha256sum writes.

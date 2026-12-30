@@ -23,6 +23,10 @@ pub struct DownloadSettings {
     pub show_bits: bool,
     /// Parallel chunk downloads.
     pub connections: u32,
+    /// Patch changed chunks directly into installed files.
+    pub in_place_patching: bool,
+    /// Save replaced byte ranges in a journal until the update finishes.
+    pub update_journal: bool,
 }
 
 impl Default for DownloadSettings {
@@ -37,6 +41,8 @@ impl Default for DownloadSettings {
             schedule_to: 7,
             show_bits: false,
             connections: 16,
+            in_place_patching: true,
+            update_journal: true,
         }
     }
 }
@@ -50,6 +56,10 @@ pub struct Downloads {
     settings: DownloadSettings,
     /// Last limits sent to the engine.
     sent: Option<(u64, u32)>,
+    /// Last in-place patching flags sent to the engine.
+    sent_in_place: Option<(bool, bool)>,
+    /// Last automatic update hours sent to the engine.
+    sent_hours: Option<Option<(u8, u8)>>,
     /// Downloads we paused because a game started.
     auto_paused: Vec<model::AppId>,
     /// Network and disk speed (bytes/s), one sample a second, for the graph.
@@ -114,7 +124,7 @@ impl Extension for Downloads {
         Manifest {
             id: "downloads",
             name: "Downloads",
-            author: "Aurora",
+            author: "SteamOxide",
             description: "Download queue and settings",
             core: true,
             ..Manifest::DEFAULT
@@ -133,6 +143,8 @@ impl Extension for Downloads {
         match event {
             client::Event::LoggedIn { .. } => {
                 self.sent = None;
+                self.sent_in_place = None;
+                self.sent_hours = None;
                 self.region_sent = false;
             }
             client::Event::Regions(list) => {
@@ -363,6 +375,25 @@ impl Downloads {
                 concurrency: want.1,
             });
             self.sent = Some(want);
+        }
+        let in_place = (
+            self.settings.in_place_patching,
+            self.settings.update_journal,
+        );
+        if self.sent_in_place != Some(in_place) {
+            ctx.send(client::Command::UpdateInPlace {
+                on: in_place.0,
+                journal: in_place.1,
+            });
+            self.sent_in_place = Some(in_place);
+        }
+        let hours = self
+            .settings
+            .schedule
+            .then_some((self.settings.schedule_from, self.settings.schedule_to));
+        if self.sent_hours != Some(hours) {
+            ctx.send(client::Command::UpdateHours(hours));
+            self.sent_hours = Some(hours);
         }
     }
 
@@ -851,9 +882,29 @@ impl Downloads {
                         });
                     });
                 });
+                super::settings::boxed_row(ui, t, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(w::text_medium(t!("Update games in place"), 14.0, t.text));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.add(super::settings::toggle(&mut s.in_place_patching));
+                        });
+                    });
+                    ui.label(w::text(t!("Writes only the parts that changed into the installed files, so even a very big game needs little free space. Off: builds every changed file anew next to the old one first."), 12.0, t.text_dim));
+                });
+                super::settings::boxed_row(ui, t, |ui| {
+                    ui.add_enabled_ui(s.in_place_patching, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(w::text_medium(t!("Keep the old version until an update is complete"), 14.0, t.text));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.add(super::settings::toggle(&mut s.update_journal));
+                            });
+                        });
+                        ui.label(w::text(t!("Saves the replaced parts meanwhile, so cancelling an update brings the old version back. Off: takes less space, but an update you cancel halfway has to finish before you can play."), 12.0, t.text_dim));
+                    });
+                });
             });
             ui.add_space(8.0);
-            ui.add(egui::Label::new(w::text(t!("Aurora measures Steam's content servers and uses the fastest one, reuses unchanged parts of games when updating, and checks every piece as it arrives."), 12.5, t.text_faint)).wrap());
+            ui.add(egui::Label::new(w::text(t!("SteamOxide measures Steam's content servers and uses the fastest one, reuses unchanged parts of games when updating, and checks every piece as it arrives."), 12.5, t.text_faint)).wrap());
         } else {
             let s = &mut self.settings;
             w::card(t).show(ui, |ui| {
@@ -901,9 +952,19 @@ impl Downloads {
                         ui.label(w::text_medium(s.connections.to_string(), 13.0, t.text_dim));
                     });
                     ui.end_row();
+
+                    ui.label(w::text_medium(t!("Update games in place"), 14.0, t.text));
+                    ui.add(super::settings::toggle(&mut s.in_place_patching));
+                    ui.end_row();
+
+                    ui.label(w::text_medium(t!("Keep the old version until an update is complete"), 14.0, t.text));
+                    ui.add_enabled_ui(s.in_place_patching, |ui| {
+                        ui.add(super::settings::toggle(&mut s.update_journal));
+                    });
+                    ui.end_row();
                 });
                 ui.add_space(6.0);
-                ui.label(w::text(t!("Aurora measures Steam's content servers and uses the fastest one, reuses unchanged parts of games when updating, and checks every piece as it arrives."), 12.5, t.text_faint));
+                ui.label(w::text(t!("SteamOxide measures Steam's content servers and uses the fastest one, reuses unchanged parts of games when updating, and checks every piece as it arrives."), 12.5, t.text_faint));
             });
         }
     }
@@ -1041,12 +1102,6 @@ fn row(
         go(ui, icons::BOOKS, t!("Open game page"), app_id.to_string());
         go(
             ui,
-            icons::NOTE,
-            t!("See what's new"),
-            format!("news:{app_id}"),
-        );
-        go(
-            ui,
             icons::SHIELD,
             t!("Verify game files"),
             format!("verify:{app_id}"),
@@ -1084,8 +1139,8 @@ fn row(
         ));
     });
     c.with_layout(Layout::right_to_left(Align::Center), |ui| {
-        if pending {
-            if w::button(
+        if pending
+            && w::button(
                 ui,
                 t,
                 Some(icons::DOWNLOAD),
@@ -1094,22 +1149,10 @@ fn row(
                 w::Size::Sm,
             )
             .clicked()
-                && !ctx.request(&format!("update:{app_id}"))
-            {
-                // No library to ask (turned off): its page does it.
-                ctx.navigate("library", Some(format!("update:{app_id}")));
-            }
-        } else if w::button(
-            ui,
-            t,
-            Some(icons::NOTE),
-            t!("What's new"),
-            w::Kind::Ghost,
-            w::Size::Sm,
-        )
-        .clicked()
+            && !ctx.request(&format!("update:{app_id}"))
         {
-            ctx.navigate("library", Some(format!("news:{app_id}")));
+            // No library to ask (turned off): its page does it.
+            ctx.navigate("library", Some(format!("update:{app_id}")));
         }
     });
     ui.add_space(8.0);

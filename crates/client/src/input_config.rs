@@ -214,6 +214,7 @@ pub(crate) fn selection(app_id: AppId) -> (u64, BindingChoice) {
 pub(crate) struct LaunchLayout {
     pub current: Option<(u64, ResolvedLayout)>,
     pub acknowledged: Option<u64>,
+    pub controller_override: u8,
 }
 
 fn is_mappings(text: &str) -> bool {
@@ -441,12 +442,18 @@ async fn workshop_file(conn: &Connection, _app_id: AppId, id: u64) -> Option<Str
     community::download_text(conn, id, None).await.ok()
 }
 
-/// Official configurations from the app info:
-/// `config/steamcontrollerconfigdetails/<file id>/controller_type`.
-async fn official_list(conn: &Connection, app_id: AppId) -> Vec<(usize, u64, String)> {
-    let Some(info) = crate::pics::raw_app_info(conn, app_id).await else {
-        return Vec::new();
-    };
+/// True when the app info turns Steam Input on for Xbox-style pads by default
+/// (bit 2 of `config/steamconfigurator3rdpartynative`).
+fn on_by_default(info: &vdf::Obj) -> bool {
+    info.path(&["config"])
+        .and_then(|c| c.u64("steamconfigurator3rdpartynative"))
+        .unwrap_or(0)
+        & 2
+        != 0
+}
+
+/// Official configurations enabled on the public branch from app info.
+fn official_list_from_info(info: &vdf::Obj) -> Vec<(usize, u64, String)> {
     let Some(details) = info.path(&["config", "steamcontrollerconfigdetails"]) else {
         return Vec::new();
     };
@@ -454,8 +461,10 @@ async fn official_list(conn: &Connection, app_id: AppId) -> Vec<(usize, u64, Str
         .iter()
         .filter_map(|(id, v)| {
             let kind = v.as_obj()?.str("controller_type").unwrap_or_default();
-            let branches = v.as_obj()?.str("enabled_branches").unwrap_or("public");
-            (branches.is_empty() || branches.split(',').any(|b| b.trim() == "public"))
+            let branches = v.as_obj()?.str("enabled_branches").unwrap_or("default");
+            branches
+                .split(',')
+                .any(|b| matches!(b.trim(), "default" | "public"))
                 .then_some(())?;
             let order = TYPES.iter().position(|t| *t == kind).unwrap_or(TYPES.len());
             Some((order, id.parse().ok()?, kind.to_string()))
@@ -463,6 +472,15 @@ async fn official_list(conn: &Connection, app_id: AppId) -> Vec<(usize, u64, Str
         .collect();
     files.sort_by_key(|f| f.0);
     files
+}
+
+/// Official configurations from the app info:
+/// `config/steamcontrollerconfigdetails/<file id>/controller_type`.
+async fn official_list(conn: &Connection, app_id: AppId) -> Vec<(usize, u64, String)> {
+    let Some(info) = crate::pics::raw_app_info(conn, app_id).await else {
+        return Vec::new();
+    };
+    official_list_from_info(&info)
 }
 
 #[derive(Default)]
@@ -531,6 +549,10 @@ fn explicit_local(
 
 /// The canonical precedence for Settings, launch-time IPC and live updates.
 /// With no online connection, skip remote candidates and use the same local order.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "matches the layout resolution inputs passed from Settings, IPC, and tests"
+)]
 pub(crate) async fn resolve_layout(
     conn: Option<&Connection>,
     app_id: AppId,
@@ -539,7 +561,12 @@ pub(crate) async fn resolve_layout(
     install_dir: &Path,
     choice: &BindingChoice,
     officials: Option<&[(usize, u64, String)]>,
+    controller_override: u8,
 ) -> ResolvedLayout {
+    if controller_override == 2 {
+        tracing::info!("Steam Input for {app_id}: turned off by the player");
+        return ResolvedLayout::default();
+    }
     if let Some(resolved) = explicit_local(choice, steam_root, account, app_id) {
         return resolved;
     }
@@ -552,6 +579,18 @@ pub(crate) async fn resolve_layout(
             workshop_id: Some(*id),
             path: None,
         };
+    }
+    let info = if let (Some(conn), None) = (conn, officials) {
+        crate::pics::raw_app_info(conn, app_id).await
+    } else {
+        None
+    };
+    // Without app info (offline or unreachable) keep looking on disk as before.
+    if controller_override == 0 && info.as_ref().is_some_and(|i| !on_by_default(i)) {
+        tracing::info!(
+            "Steam Input for {app_id}: off for Xbox-style pads by default, the game reads them itself"
+        );
+        return ResolvedLayout::default();
     }
     if !steam_root.as_os_str().is_empty() {
         if let Some((text, path)) = player_config(steam_root, account, app_id) {
@@ -583,7 +622,10 @@ pub(crate) async fn resolve_layout(
         let list = match officials {
             Some(list) => list,
             None => {
-                fetched = official_list(conn, app_id).await;
+                fetched = info
+                    .as_ref()
+                    .map(official_list_from_info)
+                    .unwrap_or_default();
                 &fetched
             }
         };
@@ -900,6 +942,7 @@ pub fn inspect_local(
         install_dir,
         &report.active_choice,
         None,
+        1,
     )
     .now_or_never()
     .expect("local resolution has no asynchronous operations");
@@ -1049,6 +1092,7 @@ pub async fn inspect(
         install_dir,
         &report.active_choice,
         Some(&officials),
+        1,
     )
     .await;
     populate(&mut report, resolved);
@@ -1072,6 +1116,72 @@ mod tests {
 	"preset" { "id" "1" "name" "Menu" "group_source_bindings" { "2" "button_diamond active" } }
 	"preset" { "id" "2" "name" "Aim" "group_source_bindings" { "2" "button_diamond active" } }
 }"##;
+
+    fn sample_app_info(config: &str) -> vdf::Obj {
+        vdf::parse(&format!("\"appinfo\" {{ \"config\" {{ {config} }} }}"))
+            .unwrap()
+            .obj("appinfo")
+            .cloned()
+            .unwrap()
+    }
+
+    #[test]
+    fn steam_input_is_only_on_for_games_that_want_it_for_xbox_pads() {
+        let native = |v: &str| {
+            on_by_default(&sample_app_info(&format!(
+                "\"steamconfigurator3rdpartynative\" \"{v}\""
+            )))
+        };
+        assert!(!native("12"), "Horizon Forbidden West");
+        assert!(!native("65532"), "God of War");
+        assert!(!native("65533"), "ELDEN RING: PlayStation, but not Xbox");
+        assert!(native("65535"), "Spacewar");
+        assert!(!on_by_default(&sample_app_info("")), "Hades doesn't say");
+    }
+
+    #[test]
+    fn official_configurations_are_the_public_ones() {
+        // Sample from Horizon Forbidden West app info.
+        let i = sample_app_info(
+            r#""steamcontrollerconfigdetails" {
+                "3183405103" { "controller_type" "controller_neptune" "enabled_branches" "default,latest_dev" }
+                "3183566696" { "controller_type" "controller_xbox360" "enabled_branches" "default,latest_dev" }
+                "3183572740" { "controller_type" "controller_xboxone" "enabled_branches" "default,latest_release" }
+                "3193330238" { "controller_type" "controller_xboxone" "enabled_branches" "latest_dev" }
+                "3193339618" { "controller_type" "controller_xbox360" "enabled_branches" "" }
+            }"#,
+        );
+        let ids: Vec<u64> = official_list_from_info(&i)
+            .into_iter()
+            .map(|(_, id, _)| id)
+            .collect();
+        assert_eq!(ids, [3183572740, 3183566696, 3183405103]);
+        assert!(official_list_from_info(&sample_app_info("")).is_empty());
+    }
+
+    #[test]
+    fn resolve_layout_returns_empty_when_disabled_by_player() {
+        let game = std::env::temp_dir().join(format!("sir-input-disabled-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&game);
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::write(game.join("default.vdf"), SAMPLE_VDF).unwrap();
+        use futures_util::FutureExt;
+        let resolved = resolve_layout(
+            None,
+            620,
+            42,
+            Path::new(""),
+            &game,
+            &BindingChoice::Auto,
+            None,
+            2,
+        )
+        .now_or_never()
+        .unwrap();
+        assert!(resolved.text.is_empty());
+        assert!(resolved.source.is_empty());
+        let _ = std::fs::remove_dir_all(&game);
+    }
 
     #[test]
     fn prefers_xbox_mappings() {

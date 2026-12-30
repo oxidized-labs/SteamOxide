@@ -1,9 +1,10 @@
 [package]
 name = "steamclient"
-description = "Replacement for Steam's steamclient64.dll: gives games started by Aurora the signed-in user, stats, achievements and cloud files"
+description = "Replacement for Steam's steamclient64.dll: gives games started by SteamOxide the signed-in user, stats, achievements and cloud files"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 
 [lib]
 # steam_api64.dll loads this by full path (see client::launch); the file

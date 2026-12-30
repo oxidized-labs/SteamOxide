@@ -4,6 +4,7 @@ description = "Native client for the Steam store's public JSON endpoints (no web
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 
 [dependencies]
 futures-util.workspace = true

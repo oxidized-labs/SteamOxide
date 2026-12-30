@@ -1,6 +1,6 @@
-# Rust and agent engineering practices for Aurora
+# Rust and agent engineering practices for SteamOxide
 
-Reviewed on 2026-12-20 against `aurora-adwaita/Aurora` (`main` at `912e901`),
+Reviewed on 2026-12-20 against `oxidized-labs/SteamOxide` (`main` at `912e901`),
 adapting the engineering harness proven in
 [`binido/Otozane`](https://github.com/binido/Otozane) together with
 harness-engineering practices for multi-developer AI-assisted Rust workspaces.
@@ -20,11 +20,11 @@ harness-engineering practices for multi-developer AI-assisted Rust workspaces.
 
 ## Agreed engineering policy
 
-1. **Independent fork.** `aurora-adwaita/Aurora` is maintained independently of
+1. **Independent fork.** `oxidized-labs/SteamOxide` is maintained independently of
    upstream `mollie2999/Aurora`, enabling one-time repository-wide formatting and
    strict workspace-wide CI enforcement.
 2. **PR-only `main` with required green CI.** Both developers and their agents
-   land work through squash-merged PRs guarded by a GitHub ruleset on `main`
+   land PRs with squash merges under the GitHub ruleset on `main`
    (required status checks, no blocking peer approval required so neither
    developer stalls the other).
 3. **Single shared source of truth for agents.** `AGENTS.md` (imported by
@@ -52,9 +52,9 @@ branches:
   `CLAUDE.local.md`.
 - Add `AGENTS.md`, `CLAUDE.md`, `ARCHITECTURE.md`, and `DEVELOPMENT.md`.
 - Add three project skills under `.agents/skills/`:
-  - `prepare-aurora-pr`
-  - `review-aurora-native-ffi`
-  - `verify-aurora`
+  - `prepare-steamoxide-pr`
+  - `review-steamoxide-native-ffi`
+  - `verify-steamoxide`
 - Add `.github/pull_request_template.md`.
 - Harden `.coderabbit.yaml` with path-specific review rules for overlays/FFI,
   `steamclient`, `ui`/`desktop`/`i18n`, `client`/`depot`/`vdf`, and AI
@@ -103,7 +103,7 @@ One isolated, zero-logic-change PR:
     and `i686-pc-windows-gnu`)
   - `cargo-deny` check
   - Linux installer script tests (`bash -n` + `test_install.py`)
-- Enable a GitHub ruleset on `main`: PR-only (squash-merge), required `PR checks`
+- Enable a GitHub ruleset on `main`: PR-only (squash merges), required `PR checks`
   status check, no blocking human approval required.
 
 ### Wave 4 — Targeted property-based testing (`proptest`)

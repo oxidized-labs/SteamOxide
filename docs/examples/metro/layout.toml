@@ -1,4 +1,4 @@
-# MetroSteam layout for Aurora.
+# MetroSteam layout for SteamOxide.
 # Metro folds Steam's title bar, menus, nav and bottom bar into ONE flat 38px
 # black strip: root menu | nav | ... | friends · downloads · bell | ACCOUNT | ─ □ ×
 # There is no bottom bar.
@@ -33,6 +33,8 @@ items = [
     { label = "Add a Non-Steam Game...", icon = "plus", action = "add_game" },
     { label = "Activate a Product on Steam...", icon = "key", action = "activate_product" },
     { label = "Check for Updates...", icon = "refresh", action = "check_updates" },
+    { label = "Report an issue…", icon = "warning", action = "report_issue" },
+    { label = "Open logs folder", icon = "folder", action = "open_logs" },
     "separator",
     { label = "Steam Support", icon = "support", action = "open_url:https://help.steampowered.com" },
     "separator",

@@ -366,6 +366,7 @@ pub fn events() -> Vec<Event> {
             page_size: 15,
             topics,
             forums,
+            new_topic: None,
         }),
     }));
     let post = |who: u64, name: &str, ago: u64, html: &str| Post {

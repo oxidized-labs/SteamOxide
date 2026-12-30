@@ -13,7 +13,7 @@
 //! Legacy tokens stored inline in `accounts.json` are also migrated
 //! automatically on first load.
 
-use model::SteamId;
+use model::{PersonaState, SteamId};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -26,6 +26,9 @@ pub struct SavedAccount {
     pub persona_name: String,
     #[serde(default)]
     pub avatar_hash: Option<String>,
+    /// Status the player last chose, restored at the next sign-in.
+    #[serde(default)]
+    pub status: Option<PersonaState>,
     /// From the credential store ([`credentials`]); empty from [`load`] and
     /// [`find`]. Read from old plaintext files only to move it out of them.
     #[serde(default, skip_serializing)]
@@ -42,6 +45,7 @@ impl std::fmt::Debug for SavedAccount {
             .field("steam_id", &self.steam_id)
             .field("persona_name", &self.persona_name)
             .field("avatar_hash", &self.avatar_hash)
+            .field("status", &self.status)
             .field("refresh_token", &"[REDACTED]")
             .field(
                 "guard_data",
@@ -81,13 +85,13 @@ fn resolve_config_dir(primary: Option<PathBuf>) -> PathBuf {
 
 pub fn config_dir() -> PathBuf {
     resolve_config_dir(
-        directories::ProjectDirs::from("dev", "SteamInRust", "SteamInRust")
+        directories::ProjectDirs::from("dev", "SteamOxide", "SteamOxide")
             .map(|d| d.config_dir().to_path_buf()),
     )
 }
 
 pub(crate) fn ensure_private_dir(dir: &Path) -> std::io::Result<()> {
-    let base = directories::ProjectDirs::from("dev", "SteamInRust", "SteamInRust")
+    let base = directories::ProjectDirs::from("dev", "SteamOxide", "SteamOxide")
         .map(|d| d.config_dir().to_path_buf())
         .unwrap_or_else(fallback_config_dir);
     ensure_private_dir_at(dir, Some(&base))
@@ -396,6 +400,19 @@ fn find_with(dir: &Path, backend: &impl SecretBackend, account: &str) -> Option<
         .find(|a| a.account_name.eq_ignore_ascii_case(account))
 }
 
+/// Fill fields a fresh sign-in does not know from the previously saved entry.
+fn keep_details(acc: &mut SavedAccount, old: &SavedAccount) {
+    if acc.persona_name.is_empty() {
+        acc.persona_name = old.persona_name.clone();
+    }
+    if acc.avatar_hash.is_none() {
+        acc.avatar_hash = old.avatar_hash.clone();
+    }
+    if acc.status.is_none() {
+        acc.status = old.status;
+    }
+}
+
 /// Insert or update by account name, keeping fields the new value leaves
 /// empty. Its credentials go to the OS credential store, falling back to a
 /// `0600` file if no credential store daemon is available.
@@ -430,12 +447,7 @@ fn upsert_with(dir: &Path, backend: &impl SecretBackend, mut acc: SavedAccount) 
         .iter()
         .find(|a| a.account_name.eq_ignore_ascii_case(&acc.account_name))
     {
-        if acc.persona_name.is_empty() {
-            acc.persona_name = old.persona_name.clone();
-        }
-        if acc.avatar_hash.is_none() {
-            acc.avatar_hash = old.avatar_hash.clone();
-        }
+        keep_details(&mut acc, old);
     }
     list.retain(|a| !a.account_name.eq_ignore_ascii_case(&acc.account_name));
     list.insert(0, acc);
@@ -711,6 +723,7 @@ mod tests {
             steam_id: 76561198000000001,
             persona_name: "Alice".into(),
             avatar_hash: None,
+            status: None,
             refresh_token: "eyJhbGciOi.secret_refresh".into(),
             guard_data: Some("guard_machine_secret".into()),
         };
@@ -881,12 +894,47 @@ mod tests {
         dir
     }
 
+    #[test]
+    fn the_chosen_status_is_saved_and_survives_a_new_sign_in() {
+        let old: SavedAccount = serde_json::from_str(
+            r#"{"account_name":"alice","steam_id":76561198000000001,"persona_name":"Alice"}"#,
+        )
+        .unwrap();
+        assert_eq!(old.status, None);
+
+        for s in [
+            PersonaState::Online,
+            PersonaState::Away,
+            PersonaState::Busy,
+            PersonaState::Invisible,
+            PersonaState::Offline,
+        ] {
+            let chosen = SavedAccount {
+                status: Some(s),
+                ..old.clone()
+            };
+            let read: SavedAccount =
+                serde_json::from_str(&serde_json::to_string(&chosen).unwrap()).unwrap();
+            assert_eq!(read.status, Some(s));
+
+            // Password/QR sign-in has no status or persona name yet.
+            let mut fresh = SavedAccount {
+                persona_name: String::new(),
+                ..old.clone()
+            };
+            keep_details(&mut fresh, &read);
+            assert_eq!(fresh.status, Some(s));
+            assert_eq!(fresh.persona_name, "Alice");
+        }
+    }
+
     fn sample_account(name: &str, token: &str, guard: Option<&str>) -> SavedAccount {
         SavedAccount {
             account_name: name.into(),
             steam_id: 76561198000000001,
             persona_name: "Alice".into(),
             avatar_hash: Some("deadbeef".into()),
+            status: None,
             refresh_token: token.into(),
             guard_data: guard.map(str::to_string),
         }

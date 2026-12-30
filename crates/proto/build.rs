@@ -38,6 +38,7 @@ const WEBUI: &[&str] = &[
     "service_steamnotification.proto",
     "service_cloudconfigstore.proto",
     "service_familygroups.proto",
+    "service_loyaltyrewards.proto",
 ];
 
 fn main() {

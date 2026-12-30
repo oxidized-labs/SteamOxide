@@ -61,6 +61,13 @@ pub fn draw(bp: &mut BigPicture, ui: &mut Ui, f: &mut Frame, pos: f32) -> f32 {
         Page::Tab(Tab::Store) => store_tab(bp, ui, f, top),
         Page::Tab(Tab::Downloads) => downloads(bp, ui, f, top),
         Page::Tab(Tab::Friends) => friends(bp, ui, f, top),
+        Page::Tab(Tab::Plugins) => super::plugins::tab(bp, ui, f, top),
+        Page::Plugin(id) => super::plugins::page(bp, ui, f, top, &id),
+        Page::PluginText {
+            plugin,
+            field,
+            hint,
+        } => super::plugins::text_page(bp, ui, f, top, &plugin, &field, &hint),
         Page::Game(id) => game(bp, ui, f, top, id),
         Page::GameManage(id) => super::manage::page(bp, ui, f, top, id),
         Page::Controller(id) => controller_page(bp, ui, f, top, id),
@@ -97,7 +104,7 @@ pub fn x_hint(bp: &BigPicture) -> Option<String> {
         Page::Tab(Tab::Library) => Some(t!("Change filter").into()),
         Page::Game(_) => Some(t!("Favorite").into()),
         Page::Install(_) => Some(t!("Desktop shortcut").into()),
-        Page::Search | Page::Chat(_) => Some(t!("Keyboard").into()),
+        Page::Search | Page::Chat(_) | Page::PluginText { .. } => Some(t!("Keyboard").into()),
         _ => None,
     }
 }
@@ -507,7 +514,7 @@ fn main_button(a: MainAction) -> (String, &'static str, Kind, Option<f32>) {
 }
 
 /// Recently played games merged across account history and local installs, newest first.
-fn recent_games(app: &SteamApp) -> Vec<(AppId, String, u64)> {
+pub(crate) fn recent_games(app: &SteamApp) -> Vec<(AppId, String, u64)> {
     let mut by_id: std::collections::HashMap<AppId, (String, u64)> =
         std::collections::HashMap::new();
     if let Some(Ok(list)) = app.state.player_games.get(&app.state.steam_id) {
@@ -1071,7 +1078,7 @@ fn ensure_library_cache(bp: &mut BigPicture, f: &mut Frame) {
         };
     let mut all_games: Vec<super::LibraryEntry> = entries
         .iter()
-        .filter(|e| !hidden.contains(&e.app_id))
+        .filter(|e| !hidden.contains(&e.app_id) && !e.owned.is_some_and(|o| o.is_tool()))
         .map(|e| {
             let runs = e.installed.is_some() || e.owned.is_none_or(runs_here);
             let (acct_min, acct_last) = playtime_map.get(&e.app_id).copied().unwrap_or((0, 0));
@@ -1697,7 +1704,12 @@ fn game(bp: &mut BigPicture, ui: &mut Ui, f: &mut Frame, top: f32, id: AppId) ->
     {
         bp.open(Page::Controller(id), f.now);
     }
-    y += 72.0 * s + 44.0 * s;
+    y += 72.0 * s + 20.0 * s;
+    let extra = super::plugins::game_buttons(bp, ui, f, left, y, id);
+    if extra > 0.0 {
+        y += extra + 24.0 * s;
+    }
+    y += 24.0 * s;
 
     // Facts.
     let played = installed
@@ -1879,7 +1891,100 @@ fn game(bp: &mut BigPicture, ui: &mut Ui, f: &mut Frame, top: f32, id: AppId) ->
         }
         y += 80.0 * s;
     }
+    y = game_friends(bp, ui, f, y, id);
     y - top + 40.0 * s
+}
+
+fn game_friends(bp: &mut BigPicture, ui: &mut Ui, f: &mut Frame, mut y: f32, id: AppId) -> f32 {
+    let s = f.s;
+    if !f.app.demo {
+        with_library(f.app, f.actions, |lib, cx| lib.load_friends_play(cx, id));
+    }
+    for (key, title, friends) in Library::friend_groups(&f.app.state, id) {
+        y += 10.0 * s;
+        heading(ui, f, &mut y, title);
+        let tiles = shelf(
+            bp,
+            ui,
+            f,
+            &mut y,
+            &format!("friends-{key}"),
+            friends.len(),
+            vec2(480.0 * s, 132.0 * s),
+            |i| Id::unique(("bp-game-friend", friends[i].persona.steam_id)),
+        );
+        for (i, r, hit) in tiles {
+            let fr = &friends[i].persona;
+            let shown = paint::grow(r, 1.0 + 0.03 * hit.glow);
+            ui.painter().rect_filled(
+                shown,
+                paint::radius(16.0 * s),
+                w::mix(
+                    Color32::from_black_alpha(100),
+                    Color32::from_white_alpha(26),
+                    hit.glow,
+                ),
+            );
+            let color = crate::shell::status_color(&f.t, fr);
+            let av = Rect::from_center_size(
+                pos2(shown.left() + 70.0 * s, shown.center().y),
+                vec2(84.0 * s, 84.0 * s),
+            );
+            if !w::paint_cover(
+                ui,
+                av,
+                &art::avatar_full(fr.avatar_hash.as_deref()),
+                paint::radius(42.0 * s),
+            ) {
+                ui.painter()
+                    .circle_filled(av.center(), 42.0 * s, f.t.raised);
+            }
+            ui.painter()
+                .circle_stroke(av.center(), 45.0 * s, egui::Stroke::new(3.0 * s, color));
+            let mut lines = Library::friend_times(&friends[i]);
+            let line_color = if lines.is_empty() {
+                color
+            } else {
+                f.t.text_dim
+            };
+            if lines.is_empty() {
+                lines.push(crate::shell::status_text(&f.app.state, fr));
+            }
+            let tx = av.right() + 26.0 * s;
+            let tw = shown.right() - tx - 20.0 * s;
+            let mut ty = shown.center().y - (32.0 + 25.0 * lines.len() as f32) * s * 0.5;
+            paint::line(
+                ui.painter(),
+                pos2(tx, ty),
+                Align2::LEFT_TOP,
+                &fr.display_name(),
+                w::font_bold(26.0 * s),
+                f.t.text,
+                tw,
+            );
+            ty += 34.0 * s;
+            for line in &lines {
+                paint::line(
+                    ui.painter(),
+                    pos2(tx, ty),
+                    Align2::LEFT_TOP,
+                    line,
+                    w::font(19.0 * s),
+                    line_color,
+                    tw,
+                );
+                ty += 25.0 * s;
+            }
+            if hit.focused {
+                bp.focus.ring_around(shown, 16.0 * s);
+            }
+            if hit.activated {
+                bp.open(Page::Friend(fr.steam_id), f.now);
+            }
+        }
+        y += 18.0 * s;
+    }
+    y
 }
 
 #[cfg(target_os = "linux")]
@@ -1941,8 +2046,9 @@ fn compatibility_page(bp: &mut BigPicture, ui: &mut Ui, f: &mut Frame, top: f32,
         width,
     );
     y += 42.0 * s;
-    let note =
-        t!("Choose how Aurora runs this game. Games handed off to Steam use Steam’s own settings.");
+    let note = t!(
+        "Choose how SteamOxide runs this game. Games handed off to Steam use Steam’s own settings."
+    );
     let note_rect = paint::wrapped(
         ui.painter(),
         pos2(left, y),
@@ -4455,6 +4561,10 @@ fn friend_page(
         Kind::Secondary,
     ) {
         bp.open(Page::Profile(id), f.now);
+    }
+    let extra = super::plugins::friend_buttons(bp, ui, f, left, y + 88.0 * s, id);
+    if extra > 0.0 {
+        y += extra + 24.0 * s;
     }
     y + 112.0 * s - top
 }

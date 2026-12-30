@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=SteamOxide
+Comment=An unofficial native Steam desktop client
+Exec=steamoxide
+Icon=io.github.oxidized_labs.SteamOxide
+Terminal=false
+Categories=Game;
+StartupWMClass=SteamOxide

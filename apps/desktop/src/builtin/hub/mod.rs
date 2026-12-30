@@ -8,11 +8,15 @@
 //! here opens a browser except links to other websites.
 
 mod achievements;
+mod compose;
 pub mod demo;
 mod files;
 mod forum;
+mod group;
 pub mod post;
 pub mod rich;
+
+pub(crate) use group::{answer_invite, invite_failed, pending_invites};
 
 use client::hub::{self, FileKind, FileQuery, Request};
 use client::{Command, Event, State};
@@ -116,12 +120,19 @@ pub enum View {
         user: SteamId,
         kind: FileKind,
     },
+    /// A Steam group page (`key`: gid64 or custom URL).
+    Group(String),
+    /// A Steam group's discussions forum.
+    GroupForum {
+        group: String,
+        forum: String,
+    },
     /// Another page of the app (store, Workshop browser, profile).
     Page(String, Option<String>),
 }
 
 /// The pages this extension draws.
-pub const PAGES: [&str; 7] = [
+pub const PAGES: [&str; 8] = [
     "hub",
     "workshop_item",
     "guides",
@@ -129,6 +140,7 @@ pub const PAGES: [&str; 7] = [
     "thread",
     "achievements",
     "user_files",
+    "group",
 ];
 
 /// URL-ish names for kinds of shared files (page arguments).
@@ -182,6 +194,11 @@ impl View {
                 p("user_files"),
                 Some(format!("{user}/{}", kind_slug(*kind))),
             ),
+            View::Group(key) => (p("group"), Some(key.clone())),
+            View::GroupForum { group, forum } if forum.is_empty() => {
+                (p("group"), Some(format!("{group}/discussions")))
+            }
+            View::GroupForum { group, forum } => (p("group"), Some(format!("{group}/{forum}"))),
             View::Page(page, arg) => (page.clone(), arg.clone()),
         }
     }
@@ -210,6 +227,23 @@ impl View {
                 user: first.parse().ok()?,
                 kind: kind_from_slug(rest),
             },
+            "group" => {
+                if rest == "discussions" {
+                    View::GroupForum {
+                        group: first.to_string(),
+                        forum: String::new(),
+                    }
+                } else if rest.starts_with("discussions/") {
+                    View::GroupForum {
+                        group: first.to_string(),
+                        forum: rest.to_string(),
+                    }
+                } else if hub::group_path(first).is_some() {
+                    View::Group(first.to_string())
+                } else {
+                    return None;
+                }
+            }
             _ => return None,
         })
     }
@@ -255,6 +289,15 @@ impl View {
                 state.persona(*user).name,
                 files::kind_title(*kind)
             ),
+            View::Group(key) => state
+                .hub
+                .groups
+                .get(key)
+                .and_then(|g| g.as_ref().ok())
+                .map(|g| g.name.clone())
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| t!("Group").to_string()),
+            View::GroupForum { .. } => t!("Discussions").to_string(),
             View::Page(p, _) => p.clone(),
         }
     }
@@ -367,6 +410,23 @@ pub fn route(url: &str) -> Option<View> {
                     kind,
                 })
             }
+            ["groups" | "gid", key, more @ ..] if hub::group_path(key).is_some() => match more {
+                ["discussions", n, topic, ..] if topic.chars().all(|c| c.is_ascii_digit()) => {
+                    let base = hub::group_path(key)?;
+                    Some(View::Thread(format!(
+                        "https://steamcommunity.com/{base}/discussions/{n}/{topic}/"
+                    )))
+                }
+                ["discussions", n] => Some(View::GroupForum {
+                    group: (*key).to_string(),
+                    forum: format!("discussions/{n}/"),
+                }),
+                ["discussions"] => Some(View::GroupForum {
+                    group: (*key).to_string(),
+                    forum: String::new(),
+                }),
+                _ => Some(View::Group((*key).to_string())),
+            },
             ["profiles", id, "inventory", ..] => Some(View::Page(
                 "inventory".into(),
                 Some(num(Some(id))?.to_string()),
@@ -494,6 +554,14 @@ pub struct HubView {
     user_filters: HashMap<(SteamId, FileKind), hub::UserFilter>,
     /// The search in that page's game menu.
     user_game_search: String,
+    /// New discussion being written.
+    compose: Option<compose::Compose>,
+    /// In-flight group membership changes.
+    group_busy: HashMap<SteamId, group::Busy>,
+    /// Last group membership error or status note.
+    group_notice: HashMap<SteamId, String>,
+    /// Group awaiting leave confirmation.
+    leave_confirm: Option<SteamId>,
 }
 
 impl HubView {
@@ -620,6 +688,15 @@ impl HubView {
                     View::UserFiles { user, kind } => w::centered(ui, 1240.0, pad, |ui| {
                         files::user_files(self, ui, t, io, *user, *kind)
                     }),
+                    View::Group(key) => {
+                        w::centered(ui, 1240.0, pad, |ui| group::show(self, ui, t, io, key))
+                    }
+                    View::GroupForum { group, forum } => {
+                        w::centered(ui, 1240.0, pad, |ui| {
+                            group::forum_header(ui, t, io, group);
+                            forum::group_forum(self, ui, t, io, group, forum);
+                        });
+                    }
                     View::Page(..) => {}
                 }
                 ui.add_space(30.0);
@@ -929,7 +1006,7 @@ impl Extension for Hub {
         Manifest {
             id: "community_hub",
             name: "Community hub",
-            author: "Aurora",
+            author: "SteamOxide",
             description: "Workshop items, guides, discussions and achievements",
             core: true,
             ..Manifest::DEFAULT

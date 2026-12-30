@@ -337,6 +337,14 @@ fn level_name(level: u8) -> &'static str {
     }
 }
 
+fn saver_mode_name(mode: u8) -> &'static str {
+    match mode {
+        super::screensaver::LOGO => t!("Bouncing logo"),
+        super::screensaver::SLIDESHOW => t!("Slideshow"),
+        _ => t!("Off"),
+    }
+}
+
 fn speed_name(level: u8) -> &'static str {
     match level {
         0 => t!("Slow"),
@@ -398,7 +406,7 @@ fn start_storage_probe(
 
 fn rows(bp: &mut BigPicture, f: &mut Frame, ctx: &egui::Context) -> Vec<Row> {
     let screen = ctx.content_rect().size();
-    let flags = *f.app.shared_flags().lock().unwrap();
+    let flags = f.app.shared_flags().lock().unwrap().clone();
     match bp.settings.section {
         DOWNLOADS => {
             let (s, regions) =
@@ -430,7 +438,7 @@ fn rows(bp: &mut BigPicture, f: &mut Frame, ctx: &egui::Context) -> Vec<Row> {
                 toggle(
                     "dl-while-playing",
                     t!("Allow downloads while playing"),
-                    t!("Pause Aurora's own downloads automatically while a game is running."),
+                    t!("Pause SteamOxide's own downloads automatically while a game is running."),
                     s.while_playing,
                     dl(|d| d.while_playing = !d.while_playing),
                 ),
@@ -553,6 +561,22 @@ fn rows(bp: &mut BigPicture, f: &mut Frame, ctx: &egui::Context) -> Vec<Row> {
                     });
                 }),
             ));
+            out.push(toggle(
+                "dl-in-place",
+                t!("Update games in place"),
+                t!("Writes only the parts that changed into the installed files, so even a very big game needs little free space. Off: builds every changed file anew next to the old one first."),
+                s.in_place_patching,
+                dl(|d| d.in_place_patching = !d.in_place_patching),
+            ));
+            if s.in_place_patching {
+                out.push(toggle(
+                    "dl-journal",
+                    t!("Keep the old version until an update is complete"),
+                    t!("Saves the replaced parts meanwhile, so cancelling an update brings the old version back. Off: takes less space, but an update you cancel halfway has to finish before you can play."),
+                    s.update_journal,
+                    dl(|d| d.update_journal = !d.update_journal),
+                ));
+            }
             out.push(toggle(
                 "dl-bits",
                 t!("Show speeds in bits per second"),
@@ -1312,7 +1336,7 @@ fn rows(bp: &mut BigPicture, f: &mut Frame, ctx: &egui::Context) -> Vec<Row> {
                 toggle(
                     "acct-tray",
                     t!("Close to tray"),
-                    t!("Keep Aurora running in the system tray when you close the window."),
+                    t!("Keep SteamOxide running in the system tray when you close the window."),
                     flags.close_to_tray,
                     flag(|x| &mut x.close_to_tray),
                 ),
@@ -1413,7 +1437,7 @@ fn rows(bp: &mut BigPicture, f: &mut Frame, ctx: &egui::Context) -> Vec<Row> {
             }
             let mut out = vec![
                 Row::Info {
-                    label: t!("Aurora version").into(),
+                    label: t!("SteamOxide version").into(),
                     value: env!("CARGO_PKG_VERSION").into(),
                 },
                 Row::Info {
@@ -1501,7 +1525,7 @@ fn rows(bp: &mut BigPicture, f: &mut Frame, ctx: &egui::Context) -> Vec<Row> {
                 ),
                 toggle(
                     "gen-start-bp",
-                    t!("Start Aurora in Big Picture"),
+                    t!("Start SteamOxide in Big Picture"),
                     "",
                     f.app.prefs.bigpicture_start
                         || (bp.system.is_steam_deck() && !f.app.prefs.bigpicture_start_explicit),
@@ -1547,6 +1571,67 @@ fn rows(bp: &mut BigPicture, f: &mut Frame, ctx: &egui::Context) -> Vec<Row> {
                     f.app.prefs.auto_offline,
                     act(|_, f, _| f.app.prefs.auto_offline = !f.app.prefs.auto_offline),
                 ),
+                choice(
+                    "gen-saver-mode",
+                    t!("Screensaver"),
+                    t!("Starts after inactivity in Big Picture."),
+                    saver_mode_name(f.app.prefs.bigpicture_saver).to_string(),
+                    f.app.prefs.bigpicture_saver == super::screensaver::OFF,
+                    f.app.prefs.bigpicture_saver == super::screensaver::SLIDESHOW,
+                    step_act(|_, f, _, delta| {
+                        let cur = f.app.prefs.bigpicture_saver.min(2) as usize;
+                        f.app.prefs.bigpicture_saver = step_index(3, cur, delta, delta > 1) as u8;
+                    }),
+                ),
+                choice(
+                    "gen-saver-minutes",
+                    t!("Start after"),
+                    "",
+                    t!("{n} min", n = f.app.prefs.bigpicture_saver_minutes).to_string(),
+                    f.app.prefs.bigpicture_saver_minutes == super::screensaver::MINUTES[0],
+                    f.app.prefs.bigpicture_saver_minutes
+                        == *super::screensaver::MINUTES.last().unwrap_or(&30),
+                    step_act(|_, f, _, delta| {
+                        let mins = super::screensaver::MINUTES;
+                        let cur = mins
+                            .iter()
+                            .position(|m| *m == f.app.prefs.bigpicture_saver_minutes)
+                            .unwrap_or(2);
+                        f.app.prefs.bigpicture_saver_minutes =
+                            mins[step_index(mins.len(), cur, delta, delta > 1)];
+                    }),
+                ),
+                toggle(
+                    "gen-saver-games",
+                    t!("Over games too"),
+                    t!("When the game in front gets no keyboard, mouse or controller input."),
+                    f.app.prefs.bigpicture_saver_games,
+                    act(|_, f, _| {
+                        f.app.prefs.bigpicture_saver_games = !f.app.prefs.bigpicture_saver_games;
+                    }),
+                ),
+                toggle(
+                    "gen-saver-mute",
+                    t!("Mute the game"),
+                    t!("While the screensaver shows over it."),
+                    f.app.prefs.bigpicture_saver_mute,
+                    act(|_, f, _| {
+                        f.app.prefs.bigpicture_saver_mute = !f.app.prefs.bigpicture_saver_mute;
+                    }),
+                ),
+                Row::Button {
+                    key: "gen-saver-now".into(),
+                    icon: icons::SUN_HORIZON,
+                    label: t!("Show screensaver now").to_string(),
+                    danger: false,
+                    checked: false,
+                    act: act(|bp, f, _| {
+                        let mode = f.app.prefs.bigpicture_saver;
+                        if mode != super::screensaver::OFF {
+                            bp.saver.show_now(mode);
+                        }
+                    }),
+                },
                 Row::Button {
                     key: "gen-desktop".into(),
                     icon: icons::GEAR,

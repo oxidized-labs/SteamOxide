@@ -4,6 +4,7 @@ description = "Interface translations (English text is the key; other languages 
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 
 [dependencies]
 toml.workspace = true

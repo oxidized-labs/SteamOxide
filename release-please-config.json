@@ -1,15 +1,22 @@
 {
   "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
+  "bootstrap-sha": "912e901a65f49d3a1379589a8c6ece24b4fb6439",
   "packages": {
     ".": {
       "release-type": "simple",
-      "package-name": "Aurora",
+      "initial-version": "0.1.0",
+      "package-name": "SteamOxide",
       "changelog-path": "CHANGELOG.md",
       "include-component-in-tag": false,
       "bump-minor-pre-major": true,
       "bump-patch-for-minor-pre-major": false,
       "extra-files": [
-        { "type": "generic", "path": "Cargo.toml" }
+        { "type": "generic", "path": "Cargo.toml" },
+        {
+          "type": "toml",
+          "path": "Cargo.lock",
+          "jsonpath": "$.package[?(!@.source && @.name.value != 'eframe' && @.name.value != 'egui_glow' && @.name.value != 'epaint')].version"
+        }
       ],
       "changelog-sections": [
         { "type": "feat", "section": "New" },

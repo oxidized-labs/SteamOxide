@@ -29,6 +29,7 @@ pub enum TrayCmd {
     Page(&'static str),
     Friends,
     Status(PersonaState),
+    Play(model::AppId),
     Exit,
 }
 
@@ -238,6 +239,7 @@ pub fn show(app: &mut SteamApp, ctx: &egui::Context) {
     #[cfg(target_os = "linux")]
     {
         let d = snapshot(app);
+        let recent = app.recent_tray_games();
         let info = crate::tray_linux::MenuInfo {
             signed_in: d.signed_in,
             name: d.name,
@@ -245,6 +247,7 @@ pub fn show(app: &mut SteamApp, ctx: &egui::Context) {
             online: d.online,
             download: d.download,
             language: format!("{:?}", i18n::language()),
+            recent,
         };
         if let Some(l) = &mut app.tray.linux {
             l.set_info(info);
@@ -392,7 +395,7 @@ fn contents(d: &MenuData, ui: &mut Ui, t: &Theme) -> Option<TrayCmd> {
             });
         } else {
             w::logo(ui, t, 26.0);
-            ui.label(w::text_semibold("Aurora", 14.0, t.text));
+            ui.label(w::text_semibold("SteamOxide", 14.0, t.text));
         }
     });
     if d.signed_in {
@@ -470,7 +473,7 @@ fn contents(d: &MenuData, ui: &mut Ui, t: &Theme) -> Option<TrayCmd> {
         }
     }
     separator(ui, t);
-    if row(ui, t, icons::POWER, t!("Exit Aurora"), None, t.danger) {
+    if row(ui, t, icons::POWER, t!("Exit SteamOxide"), None, t.danger) {
         picked = Some(TrayCmd::Exit);
     }
     picked

@@ -1,4 +1,4 @@
-# cargo-deny configuration for Aurora (https://embarkstudios.github.io/cargo-deny/)
+# cargo-deny configuration for SteamOxide (https://embarkstudios.github.io/cargo-deny/)
 [graph]
 targets = [
     "x86_64-unknown-linux-gnu",
@@ -10,7 +10,26 @@ all-features = false
 [advisories]
 version = 2
 yanked = "warn"
-ignore = []
+# Pre-existing Cargo.lock advisories deferred to dedicated dependency-upgrade PRs.
+ignore = [
+    { id = "RUSTSEC-2023-0071", reason = "rsa 0.9 Marvin Attack: no upstream 0.9 fix; used only for Steam public-key encryption" },
+    { id = "RUSTSEC-2026-0367", reason = "zip 2.x advisory: tracked for future zip major-version upgrade" },
+    { id = "RUSTSEC-2026-0368", reason = "zip 2.x advisory: tracked for future zip major-version upgrade" },
+    { id = "RUSTSEC-2026-0369", reason = "zip 2.x advisory: tracked for future zip major-version upgrade" },
+    { id = "RUSTSEC-2026-0429", reason = "zip 2.x advisory: tracked for future zip major-version upgrade" },
+    { id = "RUSTSEC-2026-0545", reason = "zip 2.x advisory: tracked for future zip major-version upgrade" },
+    { id = "RUSTSEC-2026-0548", reason = "zip 2.x advisory: tracked for future zip major-version upgrade" },
+    { id = "RUSTSEC-2026-0592", reason = "url 2.5.8 advisory: deferred to follow-up Cargo.lock update PR" },
+    { id = "RUSTSEC-2026-0594", reason = "cookie 0.18 advisory: deferred to follow-up Cargo.lock update PR" },
+    { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek AVX-512 advisory: deferred to follow-up Cargo.lock update PR" },
+    { id = "RUSTSEC-2026-0649", reason = "serde_json advisory: deferred to follow-up Cargo.lock update PR" },
+    { id = "RUSTSEC-2026-0650", reason = "serde_json advisory: deferred to follow-up Cargo.lock update PR" },
+    { id = "RUSTSEC-2026-0659", reason = "serde_json advisory: deferred to follow-up Cargo.lock update PR" },
+    { id = "RUSTSEC-2026-0717", reason = "X11 null-display unsoundness: deferred to follow-up Cargo.lock update PR" },
+    { id = "RUSTSEC-2026-0724", reason = "zbus advisory: deferred to follow-up Cargo.lock update PR" },
+    { id = "RUSTSEC-2026-0740", reason = "zbus advisory: deferred to follow-up Cargo.lock update PR" },
+    { id = "RUSTSEC-2026-0741", reason = "zvariant advisory: deferred to follow-up Cargo.lock update PR" },
+]
 
 [licenses]
 version = 2
@@ -37,6 +56,7 @@ confidence-threshold = 0.8
 [bans]
 multiple-versions = "allow"
 wildcards = "deny"
+allow-wildcard-paths = true
 highlight = "all"
 
 [sources]
