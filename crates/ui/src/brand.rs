@@ -1,82 +1,31 @@
-//! SteamOxide's logo and app icon, from one greyscale SVG (`assets/steamoxide.svg`):
-//! the logo is that mark tinted with the theme's text color, the icon is the
-//! mark on a dark rounded tile.
+//! SteamOxide logo and app icon rendered from a single full-color SVG (`assets/steamoxide.svg`).
 
-/// The steamoxide mark: greys on transparent, drawn tinted by [`crate::widgets::logo`].
+/// SteamOxide full-color flat vector icon and brand mark.
 pub const LOGO_SVG: &[u8] = include_bytes!("../assets/steamoxide.svg");
 
-/// Image URI egui caches the logo under (`.svg`, so it's rendered sharp at
-/// every size it's shown at).
+/// Image URI egui caches the logo under (`.svg`, so it stays sharp at every size).
 pub const LOGO_URI: &str = "bytes://steamoxide-logo.svg";
 
-/// RGBA pixels of the app icon at `size` × `size`: the mark in light grey on
-/// a dark slate rounded tile.
+/// RGBA pixels of the app icon at `size` x `size` in straight alpha.
 pub fn icon_rgba(size: u32) -> Vec<u8> {
-    use resvg::tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Transform};
-    let n = size as f32;
+    use resvg::tiny_skia::{Pixmap, Transform};
     let Some(mut pixmap) = Pixmap::new(size, size) else {
         return vec![0; (size * size * 4) as usize];
     };
 
-    // Rounded tile.
-    let m = n * 0.04;
-    let r = n * 0.22;
-    let (x0, y0, x1, y1) = (m, m, n - m, n - m);
-    let mut pb = PathBuilder::new();
-    pb.move_to(x0 + r, y0);
-    pb.line_to(x1 - r, y0);
-    pb.quad_to(x1, y0, x1, y0 + r);
-    pb.line_to(x1, y1 - r);
-    pb.quad_to(x1, y1, x1 - r, y1);
-    pb.line_to(x0 + r, y1);
-    pb.quad_to(x0, y1, x0, y1 - r);
-    pb.line_to(x0, y0 + r);
-    pb.quad_to(x0, y0, x0 + r, y0);
-    pb.close();
-    if let Some(tile) = pb.finish() {
-        let mut paint = Paint::default();
-        paint.set_color(Color::from_rgba8(0x1A, 0x21, 0x29, 0xFF));
-        paint.anti_alias = true;
-        pixmap.fill_path(
-            &tile,
-            &paint,
-            FillRule::Winding,
-            Transform::identity(),
-            None,
-        );
-    }
-
-    // The mark, inset inside the tile.
     if let Ok(tree) = resvg::usvg::Tree::from_data(LOGO_SVG, &resvg::usvg::Options::default()) {
-        let inner = (x1 - x0) * 0.78;
-        let scale = inner / tree.size().width().max(tree.size().height());
-        let offset = (n - inner) / 2.0;
-        let mut mark = Pixmap::new(size, size).expect("same size as the icon");
-        resvg::render(
-            &tree,
-            Transform::from_scale(scale, scale).post_translate(offset, offset),
-            &mut mark.as_mut(),
-        );
-        // Light grey, not pure white, like the rest of the interface text.
-        for px in mark.pixels_mut() {
-            let c = px.demultiply();
-            let g = |v: u8| (u16::from(v) * 0xDF / 0xFF) as u8;
-            *px = resvg::tiny_skia::ColorU8::from_rgba(
-                g(c.red()),
-                g(c.green()),
-                g(c.blue()),
-                c.alpha(),
-            )
-            .premultiply();
+        let src = tree.size();
+        let max_dim = src.width().max(src.height());
+        if max_dim > 0.0 {
+            let scale = size as f32 / max_dim;
+            let tx = (size as f32 - src.width() * scale) * 0.5;
+            let ty = (size as f32 - src.height() * scale) * 0.5;
+            resvg::render(
+                &tree,
+                Transform::from_scale(scale, scale).post_translate(tx, ty),
+                &mut pixmap.as_mut(),
+            );
         }
-        pixmap.draw_pixmap(
-            0,
-            0,
-            mark.as_ref(),
-            &resvg::tiny_skia::PixmapPaint::default(),
-            Transform::identity(),
-            None,
-        );
     }
 
     // Straight (not premultiplied) RGBA, as window and tray icons expect.
@@ -96,5 +45,55 @@ pub fn window_icon(size: u32) -> egui::IconData {
         rgba: icon_rgba(size),
         width: size,
         height: size,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn icon_rgba_renders_cast_iron_and_rust_icon() {
+        let size = 64u32;
+        let rgba = icon_rgba(size);
+        assert_eq!(rgba.len(), (size * size * 4) as usize);
+
+        // Outer squircle margin stays transparent.
+        assert_eq!(rgba[3], 0);
+
+        let mut rust_pixels = 0usize;
+        let mut steel_pixels = 0usize;
+        let mut iron_pixels = 0usize;
+        for px in rgba.chunks_exact(4) {
+            let [r, g, b, a] = [px[0], px[1], px[2], px[3]];
+            if a < 250 {
+                continue;
+            }
+            if r > g.saturating_add(30) && g > b.saturating_add(15) {
+                rust_pixels += 1;
+            } else if r > 200 && g > 200 && b > 200 {
+                steel_pixels += 1;
+            } else if r < 50 && g < 50 && b < 55 {
+                iron_pixels += 1;
+            }
+        }
+
+        assert!(
+            rust_pixels > 200,
+            "expected oxidized rust pixels, got {rust_pixels}"
+        );
+        assert!(
+            steel_pixels > 40,
+            "expected bare steel highlight pixels, got {steel_pixels}"
+        );
+        assert!(
+            iron_pixels > 500,
+            "expected cast-iron tile pixels, got {iron_pixels}"
+        );
+    }
+
+    #[test]
+    fn icon_rgba_zero_size_returns_empty() {
+        assert!(icon_rgba(0).is_empty());
     }
 }
