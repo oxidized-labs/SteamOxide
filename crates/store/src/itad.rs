@@ -34,8 +34,28 @@ pub async fn history(
     app: AppId,
     country: &str,
 ) -> Result<PriceHistory> {
+    history_from(API, http, key, app, country)
+        .await
+        .map_err(hide_key)
+}
+
+/// Strip request URLs from reqwest errors because they contain the API key.
+fn hide_key(e: Error) -> Error {
+    match e {
+        Error::Http(e) => Error::Http(e.without_url()),
+        e => e,
+    }
+}
+
+async fn history_from(
+    api: &str,
+    http: &reqwest::Client,
+    key: &str,
+    app: AppId,
+    country: &str,
+) -> Result<PriceHistory> {
     let lookup: Lookup = http
-        .get(format!("{API}/games/lookup/v1"))
+        .get(format!("{api}/games/lookup/v1"))
         .query(&[("key", key), ("appid", &app.to_string())])
         .send()
         .await?
@@ -49,7 +69,7 @@ pub async fn history(
     let since = "2015-01-01T00:00:00Z";
     let country = country.to_uppercase();
     let raw: Vec<RawLog> = http
-        .get(format!("{API}/games/history/v2"))
+        .get(format!("{api}/games/history/v2"))
         .query(&[
             ("key", key),
             ("id", &game.id),
@@ -63,7 +83,7 @@ pub async fn history(
         .json()
         .await?;
     let lows: Vec<RawLow> = http
-        .post(format!("{API}/games/storelow/v2"))
+        .post(format!("{api}/games/storelow/v2"))
         .query(&[
             ("key", key),
             ("country", &country),
@@ -179,6 +199,62 @@ struct Shop {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn errors_never_hold_the_api_key() {
+        use std::io::{Read, Write};
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let api = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            for status in ["403 Forbidden", "200 OK"] {
+                let (mut sock, _) = listener.accept().unwrap();
+                let _ = sock.read(&mut [0u8; 4096]).unwrap();
+                sock.write_all(
+                    format!(
+                        "HTTP/1.1 {status}\r\nContent-Length: 4\r\nConnection: close\r\n\r\noops"
+                    )
+                    .as_bytes(),
+                )
+                .unwrap();
+            }
+        });
+        let mut errors = Vec::new();
+        for _ in 0..2 {
+            errors.push(
+                super::history_from(&api, &http, "secret_api_key", 440, "US")
+                    .await
+                    .unwrap_err(),
+            );
+        }
+        server.join().unwrap();
+        errors.push(
+            super::history_from(&api, &http, "secret_api_key", 440, "US")
+                .await
+                .unwrap_err(),
+        );
+
+        assert!(
+            errors[0].to_string().contains("secret_api_key"),
+            "reqwest no longer adds the URL: {}",
+            errors[0]
+        );
+        let shown: Vec<String> = errors
+            .into_iter()
+            .map(|e| super::hide_key(e).to_string())
+            .collect();
+        assert!(
+            shown[0].contains("403"),
+            "HTTP status must stay readable: {}",
+            shown[0]
+        );
+        for text in shown {
+            assert!(
+                !text.contains("secret_api_key"),
+                "key leaked in error: {text}"
+            );
+        }
+    }
+
     #[test]
     fn parses_iso_times() {
         assert_eq!(super::parse_time("1970-01-01T00:00:00+00:00"), Some(0));

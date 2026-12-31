@@ -205,22 +205,48 @@ pub fn credentials(account: &str) -> Option<SavedAccount> {
     credentials_with(&dir, &secrets::OsKeyring, account)
 }
 
-fn credentials_with(
+/// Look up a saved account with its credentials, returning an error if the OS keyring cannot be read.
+pub fn credentials_result(account: &str) -> Result<Option<SavedAccount>, String> {
+    static MIGRATION: std::sync::Once = std::sync::Once::new();
+    let dir = config_dir();
+    MIGRATION.call_once(|| {
+        if std::env::var_os("GAMESCOPE_WAYLAND_DISPLAY").is_none() {
+            migrate_fallback_with(&dir, &secrets::OsKeyring);
+        }
+    });
+    credentials_result_with(&dir, &secrets::OsKeyring, account)
+}
+
+fn credentials_result_with(
     dir: &Path,
     backend: &impl SecretBackend,
     account: &str,
-) -> Option<SavedAccount> {
-    let mut acc = find_with(dir, backend, account)?;
+) -> Result<Option<SavedAccount>, String> {
+    let Some(mut acc) = find_with(dir, backend, account) else {
+        return Ok(None);
+    };
     // A fallback entry holds the last saved credentials, even if the keyring
     // still contains an older token from before it became unavailable.
     if let Some(fb) = fallback_store::get(dir, &acc.account_name) {
         acc.refresh_token = fb.refresh_token;
         acc.guard_data = fb.guard_data;
-    } else if let Ok((token, guard)) = backend.load(&acc.account_name) {
-        acc.refresh_token = token.unwrap_or_default();
-        acc.guard_data = guard;
+        return Ok(Some(acc));
     }
-    Some(acc)
+    let (token, guard) = backend.load(&acc.account_name)?;
+    acc.refresh_token = token.unwrap_or_default();
+    acc.guard_data = guard;
+    Ok(Some(acc))
+}
+
+fn credentials_with(
+    dir: &Path,
+    backend: &impl SecretBackend,
+    account: &str,
+) -> Option<SavedAccount> {
+    match credentials_result_with(dir, backend, account) {
+        Ok(acc) => acc,
+        Err(_) => find_with(dir, backend, account),
+    }
 }
 
 /// Write the account list (credentials are skipped by serde), readable
@@ -1132,5 +1158,23 @@ mod tests {
         remove_with(&dir_fb, &no_keyring, "legacyuser");
         assert!(!credentials_path(&dir_fb).exists());
         let _ = std::fs::remove_dir_all(&dir_fb);
+    }
+
+    #[test]
+    fn credentials_result_surfaces_keyring_read_error() {
+        let dir = temp_store_dir("keyring-read-error");
+        let acc = SavedAccount {
+            account_name: "Alice".into(),
+            steam_id: 76561198000000003,
+            persona_name: "Alice".into(),
+            avatar_hash: None,
+            status: None,
+            refresh_token: String::new(),
+            guard_data: None,
+        };
+        write_at(&dir, &[acc]);
+        let no_keyring = MockKeyring::unavailable();
+        assert!(credentials_result_with(&dir, &no_keyring, "alice").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

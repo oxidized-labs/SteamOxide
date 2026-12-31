@@ -1047,7 +1047,7 @@ impl State {
                     ..Default::default()
                 };
             }
-            Event::ChatAttachmentFailed(_) => {}
+            Event::ChatAttachmentFailed(_) | Event::SignInNotCancelled { .. } => {}
             Event::Error(msg) => {
                 if self.playing.is_none() {
                     self.launching = None;

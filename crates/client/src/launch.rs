@@ -70,8 +70,8 @@ pub(crate) fn mode_with_host(
     if !use_host && let Some(ac) = ac {
         return LaunchMode::OfficialSteam { anti_cheat: ac };
     }
-    let steam_drm =
-        steam_drm_marked(app.app_id) || executable.is_some_and(|exe| has_steam_drm(&exe));
+    let steam_drm = steam_drm_marked(app.app_id)
+        || executable.is_some_and(|exe| has_steam_drm_in(&exe, install_dir));
     if use_host {
         // Demand-driven hybrid routing (without OfficialSteam):
         // Keep HeadlessHost as default when no controller translation/custom
@@ -556,9 +556,60 @@ fn has_steam_drm(path: &Path) -> bool {
         f.seek(SeekFrom::Current(optional)).ok()?;
         let mut table = vec![0u8; sections.min(96) * 40];
         f.read_exact(&mut table).ok()?;
-        Some(table.chunks(40).any(|s| &s[..8] == b".bind\0\0\0"))
+        Some(table.chunks(40).any(|s| {
+            let end = s[..8].iter().position(|&b| b == 0).unwrap_or(8);
+            s[..end].eq_ignore_ascii_case(b".bind")
+        }))
     };
     read().unwrap_or(false)
+}
+
+/// Checks `exe` and subdirectories of `install_dir` (up to depth 4) for SteamStub `.bind` sections.
+fn has_steam_drm_in(exe: &Path, install_dir: &Path) -> bool {
+    if has_steam_drm(exe) {
+        return true;
+    }
+    fn scan(dir: &Path, depth: u8) -> bool {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return false;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_dir() {
+                if depth == 0 {
+                    continue;
+                }
+                let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+                if matches!(
+                    name.as_str(),
+                    "_commonredist"
+                        | "directx"
+                        | "redist"
+                        | "extras"
+                        | "support"
+                        | "prerequisites"
+                        | "vcredist"
+                ) {
+                    continue;
+                }
+                if scan(&path, depth - 1) {
+                    return true;
+                }
+            } else if ft.is_file()
+                && path
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+                && has_steam_drm(&path)
+            {
+                return true;
+            }
+        }
+        false
+    }
+    scan(install_dir, 4)
 }
 
 /// 64-bit Windows executable? `None` if unreadable or not a PE file.
@@ -4983,6 +5034,25 @@ mod tests {
         assert!(!has_steam_drm(&plain));
         assert!(!has_steam_drm(&dir.join("missing.exe")));
         assert_eq!(pe_is_64bit(&wrapped), Some(true));
+
+        let game_dir = dir.join("game");
+        let redist = game_dir.join("_CommonRedist");
+        std::fs::create_dir_all(&redist).unwrap();
+        std::fs::write(
+            redist.join("setup.exe"),
+            pe_with_sections(&[".text", ".BIND"]),
+        )
+        .unwrap();
+        assert!(!has_steam_drm_in(&plain, &game_dir));
+
+        let shipping_dir = game_dir.join("Binaries").join("Win64");
+        std::fs::create_dir_all(&shipping_dir).unwrap();
+        std::fs::write(
+            shipping_dir.join("Game-Win64-Shipping.exe"),
+            pe_with_sections(&[".text", ".BIND"]),
+        )
+        .unwrap();
+        assert!(has_steam_drm_in(&plain, &game_dir));
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -872,6 +872,18 @@ impl SteamApp {
                     }
                     self.saved = client::store::load();
                 }
+                Event::SignInNotCancelled { account } => self.toasts.push(Toast {
+                    title: i18n::t!(
+                        "{account} is removed, but its sign-in is still active at Steam",
+                        account = account
+                    ),
+                    body: i18n::t!(
+                        "SteamOxide couldn't cancel it. To cancel it yourself, remove this PC under Authorized devices on Steam's website."
+                    )
+                    .into(),
+                    until: now + 20.0,
+                    report_error: None,
+                }),
                 // Store actions that failed (they used to be silent).
                 Event::StoreError(e) => self.toast(now, i18n::tr_dyn(e), ""),
                 // Additions show in the store's "Added to your cart!" popup.

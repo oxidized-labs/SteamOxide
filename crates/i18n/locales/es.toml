@@ -6,6 +6,8 @@
 "Welcome back" = "Hola de nuevo"
 "Pick an account to continue." = "Elige una cuenta para continuar."
 "Remove from this PC" = "Quitar de este PC"
+"{account} is removed, but its sign-in is still active at Steam" = "Se quitó {account}, pero su sesión sigue activa en Steam"
+"SteamOxide couldn't cancel it. To cancel it yourself, remove this PC under Authorized devices on Steam's website." = "SteamOxide no pudo cancelarla. Para cancelarla tú, quita este PC en «Dispositivos autorizados» en la web de Steam."
 "Use another account" = "Usar otra cuenta"
 "Use your Steam account name and password." = "Usa el nombre de cuenta y la contraseña de tu cuenta de Steam."
 "Account name" = "Nombre de cuenta"

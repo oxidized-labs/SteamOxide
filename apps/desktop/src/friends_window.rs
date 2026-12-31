@@ -87,6 +87,11 @@ pub fn show(app: &mut SteamApp, ctx: &egui::Context, actions: &mut Vec<Action>) 
             }
         });
     } else {
+        if ctx.input(|i| i.viewport().minimized.unwrap_or(false))
+            && !ctx.input(|i| i.raw.viewports.contains_key(&viewport))
+        {
+            return;
+        }
         ctx.show_viewport_immediate(viewport, builder, |ui, _| {
             viewport_ui(app, ui, actions);
         });

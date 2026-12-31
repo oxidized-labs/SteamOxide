@@ -721,8 +721,11 @@ pub fn parse_reviews(body: &str) -> model::UserReviews {
 pub async fn groups(web: Option<&Web>, steam_id: SteamId) -> Result<Vec<model::UserGroup>, String> {
     let body = http(web)
         .get(format!("{COMMUNITY}/profiles/{steam_id}/groups/"))
+        .timeout(std::time::Duration::from_secs(15))
         .send()
         .await
+        .map_err(|e| e.to_string())?
+        .error_for_status()
         .map_err(|e| e.to_string())?
         .text()
         .await
@@ -734,24 +737,50 @@ pub async fn groups(web: Option<&Web>, steam_id: SteamId) -> Result<Vec<model::U
 }
 
 pub fn parse_groups(body: &str) -> Vec<model::UserGroup> {
-    body.split("class=\"group_block invite_row\"")
+    body.split("class=\"group_block")
         .skip(1)
         .filter_map(|b| {
-            let title = between(b, "class=\"linkTitle\" href=\"", "</a>")?;
-            let (url, name) = title.split_once("\">")?;
+            let (url, name) = between(b, "class=\"linkTitle\" href=\"", "</a>")
+                .and_then(|title| {
+                    let (url, name) = title.split_once("\">")?;
+                    Some((url.to_string(), clean(name)))
+                })
+                .or_else(|| {
+                    let link_start = b.find("https://steamcommunity.com/groups/")?;
+                    let href = b[link_start..].split('"').next()?;
+                    let name = between(b, "class=\"linkTitle\"", "</a>")
+                        .map(|s| s.split_once('>').map_or(s, |(_, rest)| rest))
+                        .map(clean)?;
+                    Some((href.to_string(), name))
+                })?;
+            if name.is_empty() {
+                return None;
+            }
             let avatar = between(b, "class=\"avatarMedium\">", "</div>")
                 .and_then(|a| between(a, "src=\"", "\""))
+                .or_else(|| between(b, "<img src=\"", "\""))
                 .map(|u| u.replace("_medium.", "_full."));
             let members = between(b, "groupMemberStat linkStandard\" href=\"", "</a>")
                 .and_then(|m| m.split_once("\">"))
                 .map(|(_, m)| clean(m))
+                .or_else(|| {
+                    between(b, "groupMemberStat", "</a>")
+                        .or_else(|| between(b, "groupMemberStat", "</span>"))
+                        .map(|s| s.split_once('>').map_or(s, |(_, rest)| rest))
+                        .map(clean)
+                })
                 .unwrap_or_default();
             let online = between(b, "groupMemberStat membersOnline\">", "</span>")
+                .or_else(|| {
+                    between(b, "linkFriend", "</span>")
+                        .or_else(|| between(b, "count_link_label", "</span>"))
+                        .map(|s| s.split_once('>').map_or(s, |(_, rest)| rest))
+                })
                 .map(clean)
                 .unwrap_or_default();
             Some(model::UserGroup {
-                name: clean(name),
-                url: url.to_string(),
+                name,
+                url,
                 avatar,
                 members,
                 online,
@@ -1082,5 +1111,31 @@ mod tests {
         assert_eq!(list[0].name, "SquadMate");
         assert_eq!(list[0].avatar, "https://avatars.example/p1.jpg");
         assert_eq!(list[0].played_at, "Team Fortress 2 - Yesterday");
+    }
+
+    #[test]
+    fn reads_groups_both_html_layouts() {
+        let html = r##"<div class="group_block invite_row">
+            <div class="avatarMedium"><img src="https://avatars.fastly.steamstatic.com/a_medium.jpg"></div>
+            <a class="linkTitle" href="https://steamcommunity.com/groups/ludumdare">Ludum Dare</a>
+            <a class="groupMemberStat linkStandard" href="#">12,345 Members</a>
+            <span class="groupMemberStat membersOnline">67 Online</span>
+        </div>
+        <div class="group_block">
+            <img src="https://avatars.fastly.steamstatic.com/b_medium.jpg">
+            <a href="https://steamcommunity.com/groups/coolgroup" class="linkTitle">My group_block Club</a>
+            <a class="groupMemberStat" href="#">1,234 Members</a>
+            <span class="linkFriend">56 Online</span>
+        </div>"##;
+        let groups = super::parse_groups(html);
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].name, "Ludum Dare");
+        assert_eq!(groups[0].url, "https://steamcommunity.com/groups/ludumdare");
+        assert_eq!(groups[0].members, "12,345 Members");
+        assert_eq!(groups[0].online, "67 Online");
+        assert_eq!(groups[1].name, "My group_block Club");
+        assert_eq!(groups[1].url, "https://steamcommunity.com/groups/coolgroup");
+        assert_eq!(groups[1].members, "1,234 Members");
+        assert_eq!(groups[1].online, "56 Online");
     }
 }
