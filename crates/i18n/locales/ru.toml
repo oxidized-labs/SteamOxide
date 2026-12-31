@@ -7,6 +7,8 @@
 "Welcome back" = "С возвращением"
 "Pick an account to continue." = "Выберите аккаунт, чтобы продолжить."
 "Remove from this PC" = "Убрать с этого компьютера"
+"{account} is removed, but its sign-in is still active at Steam" = "{account}: аккаунт убран, но вход в Steam ещё действует"
+"SteamOxide couldn't cancel it. To cancel it yourself, remove this PC under Authorized devices on Steam's website." = "SteamOxide не смог его отменить. Чтобы отменить вход самому, уберите этот компьютер в разделе «Авторизованные устройства» на сайте Steam."
 "Use another account" = "Другой аккаунт"
 "Use your Steam account name and password." = "Используйте имя аккаунта Steam и пароль."
 "Account name" = "Имя аккаунта"

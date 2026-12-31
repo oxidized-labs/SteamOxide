@@ -531,7 +531,7 @@ fn saved(app: &mut SteamApp, ui: &mut Ui, t: &Theme) {
         app.client.send(Command::LoginSaved { account });
     }
     if let Some(account) = forget {
-        client::store::remove(&account);
+        app.client.forget_account(&account);
         app.saved = client::store::load();
     }
     if add {

@@ -209,7 +209,12 @@ impl Extension for Downloads {
                             matches!(
                                 g.state,
                                 InstallState::UpdateRequired | InstallState::Downloading
-                            ) && !busy(g.app_id)
+                            ) && ctx
+                                .state
+                                .apps
+                                .as_ref()
+                                .is_none_or(|apps| apps.contains_key(&g.app_id))
+                                && !busy(g.app_id)
                         })
                         .collect();
                     queue.sort_by(|a, b| model::cmp_ignore_case(&a.name, &b.name));

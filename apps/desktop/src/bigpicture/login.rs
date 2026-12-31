@@ -1840,7 +1840,7 @@ fn draw_saved(bp: &mut BigPicture, ui: &mut Ui, f: &mut Frame) -> Option<Id> {
             .as_ref()
             .is_some_and(|(a, expires)| a == &account && f.now < *expires);
         if confirmed {
-            client::store::remove(&account);
+            f.app.client.forget_account(&account);
             f.app.saved = client::store::load();
             f.app.login.bp_forget_confirm = None;
         } else {

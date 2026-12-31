@@ -2010,14 +2010,18 @@ impl Library {
             .flags
             .as_ref()
             .is_some_and(|f| f.lock().unwrap().auto_updates);
-        if !on || ctx.state.apps.is_none() {
+        if !on {
             return;
         }
+        let Some(apps) = ctx.state.apps.as_ref() else {
+            return;
+        };
         let due: Vec<(AppId, std::path::PathBuf)> = ctx
             .local
             .games
             .iter()
             .filter(|g| g.state == model::InstallState::UpdateRequired)
+            .filter(|g| apps.contains_key(&g.app_id))
             .filter(|g| self.games.get(&g.app_id).is_none_or(|s| s.auto_update != 1))
             .filter(|g| {
                 !ctx.state.downloads.contains_key(&g.app_id)
@@ -6164,7 +6168,11 @@ impl Library {
     /// game's manifest from disk.)
     fn needs_update(&mut self, ctx: &Ctx, g: &InstalledGame) -> bool {
         if g.state == model::InstallState::UpdateRequired {
-            return true;
+            return ctx
+                .state
+                .apps
+                .as_ref()
+                .is_none_or(|apps| apps.contains_key(&g.app_id));
         }
         let now = std::time::Instant::now();
         let stale = self

@@ -176,7 +176,7 @@ fn init_logging() {
             .open(p)
             .ok(),
         None => {
-            let dir = client::store::config_dir();
+            let dir = diagnostics::logs_dir().unwrap_or_else(client::store::config_dir);
             open_log_file(&dir)
         }
     };

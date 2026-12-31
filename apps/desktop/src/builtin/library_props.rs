@@ -183,161 +183,159 @@ impl Library {
             .with_inner_size([860.0, 620.0])
             .with_min_inner_size([700.0, 480.0]);
         let mut close = false;
-        ui.ctx().show_viewport_immediate(
-            egui::ViewportId::from_hash_of(("props", app_id)),
-            builder,
-            |ui, _| {
-                if ui.input(|i| i.viewport().close_requested() || i.key_pressed(egui::Key::Escape))
-                {
-                    close = true;
-                }
-                egui::Panel::left("props-nav")
-                    .exact_size(210.0)
-                    .resizable(false)
-                    .frame(
-                        egui::Frame::new()
-                            .fill(t.chrome)
-                            .inner_margin(Margin::same(14)),
-                    )
-                    .show(ui, |ui| {
-                        let current = self.props.as_ref().map(|p| p.tab).unwrap_or_default();
-                        for (tab, label) in TABS {
-                            if tab == PropTab::Workshop
-                                && current != PropTab::Workshop
-                                && owned.as_ref().is_some_and(|o| !o.workshop)
-                            {
-                                continue;
+        let id = egui::ViewportId::from_hash_of(("props", app_id));
+        if ui.ctx().input(|i| i.viewport().minimized.unwrap_or(false))
+            && !ui.ctx().input(|i| i.raw.viewports.contains_key(&id))
+        {
+            return;
+        }
+        ui.ctx().show_viewport_immediate(id, builder, |ui, _| {
+            if ui.input(|i| i.viewport().close_requested() || i.key_pressed(egui::Key::Escape)) {
+                close = true;
+            }
+            egui::Panel::left("props-nav")
+                .exact_size(210.0)
+                .resizable(false)
+                .frame(
+                    egui::Frame::new()
+                        .fill(t.chrome)
+                        .inner_margin(Margin::same(14)),
+                )
+                .show(ui, |ui| {
+                    let current = self.props.as_ref().map(|p| p.tab).unwrap_or_default();
+                    for (tab, label) in TABS {
+                        if tab == PropTab::Workshop
+                            && current != PropTab::Workshop
+                            && owned.as_ref().is_some_and(|o| !o.workshop)
+                        {
+                            continue;
+                        }
+                        if t.widget_style == ui::WidgetStyle::Adwaita {
+                            let on = current == tab;
+                            let (r, resp) = ui.allocate_exact_size(
+                                vec2(ui.available_width(), 34.0),
+                                Sense::click(),
+                            );
+                            let hover =
+                                ui.ctx()
+                                    .animate_bool_with_time(resp.id, resp.hovered(), 0.1);
+                            let sel =
+                                ui.ctx()
+                                    .animate_bool_with_time(resp.id.with("sel"), on, 0.14);
+                            let fill =
+                                w::mix(t.text.gamma_multiply(0.05 * hover), w::active_fill(t), sel);
+                            if fill.a() > 0 {
+                                ui.painter().rect_filled(r, t.corner_small(), fill);
                             }
-                            if t.widget_style == ui::WidgetStyle::Adwaita {
-                                let on = current == tab;
-                                let (r, resp) = ui.allocate_exact_size(
-                                    vec2(ui.available_width(), 34.0),
-                                    Sense::click(),
-                                );
-                                let hover =
-                                    ui.ctx()
-                                        .animate_bool_with_time(resp.id, resp.hovered(), 0.1);
-                                let sel =
-                                    ui.ctx()
-                                        .animate_bool_with_time(resp.id.with("sel"), on, 0.14);
-                                let fill = w::mix(
-                                    t.text.gamma_multiply(0.05 * hover),
-                                    w::active_fill(t),
-                                    sel,
-                                );
-                                if fill.a() > 0 {
-                                    ui.painter().rect_filled(r, t.corner_small(), fill);
-                                }
-                                let c = w::mix(w::mix(t.text_dim, t.text, hover), t.text, sel);
-                                ui.painter().text(
-                                    egui::pos2(r.left() + 12.0, r.center().y),
-                                    egui::Align2::LEFT_CENTER,
-                                    i18n::tr_dyn(label),
-                                    w::font_medium(14.0),
-                                    c,
-                                );
-                                if resp
-                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                    .clicked()
-                                    && let Some(p) = &mut self.props
-                                {
-                                    p.tab = tab;
-                                }
-                            } else {
-                                let r = ui.add(
-                                    egui::Button::selectable(
-                                        current == tab,
-                                        w::text_medium(i18n::tr_dyn(label), 14.0, t.text),
-                                    )
-                                    .min_size(vec2(ui.available_width(), 34.0)),
-                                );
-                                if r.clicked()
-                                    && let Some(p) = &mut self.props
-                                {
-                                    p.tab = tab;
-                                }
+                            let c = w::mix(w::mix(t.text_dim, t.text, hover), t.text, sel);
+                            ui.painter().text(
+                                egui::pos2(r.left() + 12.0, r.center().y),
+                                egui::Align2::LEFT_CENTER,
+                                i18n::tr_dyn(label),
+                                w::font_medium(14.0),
+                                c,
+                            );
+                            if resp
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .clicked()
+                                && let Some(p) = &mut self.props
+                            {
+                                p.tab = tab;
+                            }
+                        } else {
+                            let r = ui.add(
+                                egui::Button::selectable(
+                                    current == tab,
+                                    w::text_medium(i18n::tr_dyn(label), 14.0, t.text),
+                                )
+                                .min_size(vec2(ui.available_width(), 34.0)),
+                            );
+                            if r.clicked()
+                                && let Some(p) = &mut self.props
+                            {
+                                p.tab = tab;
                             }
                         }
-                    });
-                egui::CentralPanel::default()
-                    .frame(egui::Frame::new().fill(t.bg).inner_margin(Margin::same(22)))
-                    .show(ui, |ui| {
-                        egui::ScrollArea::vertical()
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| {
-                                let tab = self.props.as_ref().map(|p| p.tab).unwrap_or_default();
-                                ui.label(w::text_bold(
-                                    i18n::tr_dyn(
-                                        TABS.iter().find(|x| x.0 == tab).map(|x| x.1).unwrap_or(""),
-                                    ),
-                                    24.0,
-                                    t.text,
-                                ));
-                                ui.add_space(10.0);
-                                match tab {
-                                    PropTab::General => {
-                                        self.tab_cloud(
-                                            ui,
-                                            t,
-                                            ctx,
-                                            app_id,
-                                            &name,
-                                            installed.as_ref(),
-                                            owned.as_ref(),
-                                        );
-                                        self.tab_general(ui, t, ctx, app_id, owned.as_ref());
-                                    }
-                                    PropTab::Updates => self.tab_updates(
+                    }
+                });
+            egui::CentralPanel::default()
+                .frame(egui::Frame::new().fill(t.bg).inner_margin(Margin::same(22)))
+                .show(ui, |ui| {
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            let tab = self.props.as_ref().map(|p| p.tab).unwrap_or_default();
+                            ui.label(w::text_bold(
+                                i18n::tr_dyn(
+                                    TABS.iter().find(|x| x.0 == tab).map(|x| x.1).unwrap_or(""),
+                                ),
+                                24.0,
+                                t.text,
+                            ));
+                            ui.add_space(10.0);
+                            match tab {
+                                PropTab::General => {
+                                    self.tab_cloud(
                                         ui,
                                         t,
                                         ctx,
                                         app_id,
+                                        &name,
                                         installed.as_ref(),
                                         owned.as_ref(),
-                                    ),
-                                    PropTab::Files => {
-                                        self.tab_files(ui, t, ctx, app_id, installed.as_ref())
-                                    }
-                                    PropTab::Betas => self.tab_betas(
-                                        ui,
-                                        t,
-                                        ctx,
-                                        app_id,
-                                        installed.as_ref(),
-                                        owned.as_ref(),
-                                    ),
-                                    PropTab::Controller => self.tab_controller(ui, t, ctx, app_id),
-                                    PropTab::Dlc => self.tab_dlc(
-                                        ui,
-                                        t,
-                                        ctx,
-                                        app_id,
-                                        installed.as_ref(),
-                                        owned.as_ref(),
-                                    ),
-                                    PropTab::Workshop => {
-                                        self.tab_workshop(ui, t, ctx, app_id, installed.as_ref())
-                                    }
-                                    PropTab::Privacy => self.tab_privacy(ui, t, ctx, app_id),
-                                    PropTab::Customization => self.tab_custom(ui, t, app_id),
+                                    );
+                                    self.tab_general(ui, t, ctx, app_id, owned.as_ref());
                                 }
-                            });
-                    });
-                if ctx.state.moving.contains_key(&app_id)
-                    || ctx.state.backing_up.contains_key(&app_id)
-                    || ctx.state.restoring.is_some()
-                {
-                    ui.ctx()
-                        .request_repaint_after(std::time::Duration::from_millis(100));
-                }
-                if let Some(mut dlg) = self.props.as_mut().and_then(|p| p.storage_dialog.take())
-                    && dlg.show(ui, t, ctx, "props")
-                    && let Some(p) = &mut self.props
-                {
-                    p.storage_dialog = Some(dlg);
-                }
-            },
-        );
+                                PropTab::Updates => self.tab_updates(
+                                    ui,
+                                    t,
+                                    ctx,
+                                    app_id,
+                                    installed.as_ref(),
+                                    owned.as_ref(),
+                                ),
+                                PropTab::Files => {
+                                    self.tab_files(ui, t, ctx, app_id, installed.as_ref())
+                                }
+                                PropTab::Betas => self.tab_betas(
+                                    ui,
+                                    t,
+                                    ctx,
+                                    app_id,
+                                    installed.as_ref(),
+                                    owned.as_ref(),
+                                ),
+                                PropTab::Controller => self.tab_controller(ui, t, ctx, app_id),
+                                PropTab::Dlc => self.tab_dlc(
+                                    ui,
+                                    t,
+                                    ctx,
+                                    app_id,
+                                    installed.as_ref(),
+                                    owned.as_ref(),
+                                ),
+                                PropTab::Workshop => {
+                                    self.tab_workshop(ui, t, ctx, app_id, installed.as_ref())
+                                }
+                                PropTab::Privacy => self.tab_privacy(ui, t, ctx, app_id),
+                                PropTab::Customization => self.tab_custom(ui, t, app_id),
+                            }
+                        });
+                });
+            if ctx.state.moving.contains_key(&app_id)
+                || ctx.state.backing_up.contains_key(&app_id)
+                || ctx.state.restoring.is_some()
+            {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(100));
+            }
+            if let Some(mut dlg) = self.props.as_mut().and_then(|p| p.storage_dialog.take())
+                && dlg.show(ui, t, ctx, "props")
+                && let Some(p) = &mut self.props
+            {
+                p.storage_dialog = Some(dlg);
+            }
+        });
         if close {
             self.props = None;
         }

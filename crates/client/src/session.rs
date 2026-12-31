@@ -331,10 +331,6 @@ pub async fn run(mut cmds: Cmds, sink: Sink) {
                     continue;
                 }
             },
-            Command::ForgetAccount { account } => {
-                store::remove(&account);
-                continue;
-            }
             // Signed out (the demo): a call is acted out.
             Command::Voice(op) => {
                 crate::voice::offline(op, &sink);
@@ -434,11 +430,74 @@ struct Logon {
     public_ip: u32,
 }
 
-/// `ClientLogon` with the saved refresh token, on a fresh connection.
+/// True when Steam permanently rejected a saved sign-in token.
+fn is_refused(e: &Error) -> bool {
+    matches!(
+        e,
+        Error::Net(net::Error::EResult(
+            eresult::ACCESS_DENIED | eresult::INVALID_PASSWORD | eresult::EXPIRED,
+            _
+        ))
+    )
+}
+
+/// Revoke a removed account's refresh token at Steam with short retries.
+pub(crate) async fn cancel_sign_in(account: store::SavedAccount) -> Result<(), Error> {
+    let mut last = None;
+    for wait in [0, 3, 10] {
+        tokio::time::sleep(Duration::from_secs(wait)).await;
+        match try_cancel_sign_in(&account).await {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                tracing::warn!(
+                    "couldn't cancel the removed sign-in of {} at Steam: {e}",
+                    account.account_name
+                );
+                last = Some(e);
+            }
+        }
+    }
+    Err(last.unwrap_or(net::Error::Timeout.into()))
+}
+
+async fn try_cancel_sign_in(account: &store::SavedAccount) -> Result<(), Error> {
+    let (conn, mut events) = connect_any().await?;
+    conn.send(
+        emsg::CLIENT_HELLO,
+        &CMsgClientHello {
+            protocol_version: Some(PROTOCOL_VERSION),
+        },
+    )?;
+    // Use an isolated session id so signing in again right after removal is not kicked.
+    match logon_as(&conn, &mut events, account, fresh_logon_id()).await {
+        Ok(_) => {}
+        Err(e) if is_refused(&e) => return Ok(()),
+        Err(e) => return Err(e),
+    }
+    auth::revoke(&conn, &account.refresh_token).await?;
+    let _ = conn.send(emsg::CLIENT_LOG_OFF, &CMsgClientLogOff {});
+    Ok(())
+}
+
+/// Sign in for the main session and drop the saved token if Steam refuses it.
 async fn logon(
     conn: &Connection,
     events: &mut net::connection::Events,
     account: &store::SavedAccount,
+) -> Result<Logon, Error> {
+    let result = logon_as(conn, events, account, logon_id()).await;
+    if result.as_ref().is_err_and(is_refused) {
+        store::remove(&account.account_name);
+    }
+    result
+}
+
+/// `ClientLogon` with the saved refresh token, on a fresh connection.
+async fn logon_as(
+    conn: &Connection,
+    events: &mut net::connection::Events,
+    account: &store::SavedAccount,
+    id: u32,
 ) -> Result<Logon, Error> {
     let device = Device::default();
     conn.set_session(account.steam_id, 0);
@@ -458,7 +517,7 @@ async fn logon(
             // of the app gets its own, like separate PCs; reconnecting keeps it,
             // so the new session replaces only our own old one.
             obfuscated_private_ip: Some(CMsgIpAddress {
-                ip: Some(c_msg_ip_address::Ip::V4(logon_id() ^ 0xBAAD_F00D)),
+                ip: Some(c_msg_ip_address::Ip::V4(id ^ 0xBAAD_F00D)),
             }),
             ..Default::default()
         },
@@ -466,12 +525,6 @@ async fn logon(
     let reply = wait_for(events, emsg::CLIENT_LOGON_RESPONSE).await?;
     let resp: CMsgClientLogonResponse = reply.body()?;
     if resp.eresult() != eresult::OK {
-        if matches!(
-            resp.eresult(),
-            eresult::ACCESS_DENIED | eresult::INVALID_PASSWORD | eresult::EXPIRED
-        ) {
-            store::remove(&account.account_name);
-        }
         return Err(net::Error::EResult(resp.eresult(), String::new()).into());
     }
     let steam_id = reply
@@ -1464,11 +1517,21 @@ async fn online(
                     }
                     if let Some(dir) = st.official.get(&app_id).cloned() {
                         tokio::task::spawn_blocking(move || launch::kill_in_folder(&dir));
-                    } else if let Some(pid) = st.running.get(&app_id).copied() {
-                        tokio::task::spawn_blocking(move || launch::kill_tree(pid));
+                    } else {
+                        let pid = st.running.get(&app_id).copied().filter(|&p| p > 0);
+                        let dir = st.launched_dirs.get(&app_id).cloned();
+                        if pid.is_some() || dir.is_some() {
+                            tokio::task::spawn_blocking(move || {
+                                if let Some(pid) = pid {
+                                    launch::kill_tree(pid);
+                                }
+                                if let Some(dir) = dir {
+                                    launch::kill_in_folder(&dir);
+                                }
+                            });
+                        }
                     }
                 }
-                Some(Command::ForgetAccount { account }) => store::remove(&account),
                 Some(Command::SendMessage { to, text }) => st.send_message(to, text, sink),
                 Some(Command::SendChatAttachment { recipient, attachment }) => st.send_chat_attachment(recipient, attachment, sink),
                 Some(Command::LoadChatGroups) => crate::chat_groups::load_my_groups(st.conn.clone(), st.me, st.active_groups.clone(), sink.clone()),
@@ -3210,26 +3273,38 @@ impl Online {
     fn pump(&mut self, sink: &Sink, done: &mpsc::UnboundedSender<(AppId, Result<String, String>)>) {
         // The queue is reported after the next game leaves it, so the one
         // that's downloading isn't also listed as "queued".
-        if self.active.is_some() || self.link != Link::Online || !self.apps_fresh {
+        let (req, app) = loop {
+            if self.active.is_some() || self.link != Link::Online || !self.apps_fresh {
+                sink(Event::DownloadQueue(
+                    self.queue.iter().map(|q| q.app_id).collect(),
+                ));
+                return;
+            }
+            let in_hours = self.in_update_hours();
+            let next = crate::download::take_next(&mut self.queue, in_hours);
             sink(Event::DownloadQueue(
                 self.queue.iter().map(|q| q.app_id).collect(),
             ));
-            return;
-        }
-        let in_hours = self.in_update_hours();
-        let next = crate::download::take_next(&mut self.queue, in_hours);
-        sink(Event::DownloadQueue(
-            self.queue.iter().map(|q| q.app_id).collect(),
-        ));
-        let Some(req) = next else { return };
-        let app_id = req.app_id;
-        let Some(app) = self.apps.get(&app_id).cloned() else {
-            let _ = done.send((
-                app_id,
-                Err("Your library is still loading. Try again in a moment.".into()),
-            ));
-            return;
+            let Some(req) = next else { return };
+            let app_id = req.app_id;
+            match self.apps.get(&app_id).cloned() {
+                Some(app) => break (req, app),
+                None => {
+                    if req.auto {
+                        tracing::debug!(
+                            "skipping automatic update of {app_id}: not in this account's library"
+                        );
+                    } else {
+                        let _ = done.send((
+                            app_id,
+                            Err("This game isn't in your library any more.".into()),
+                        ));
+                    }
+                    self.save_downloads();
+                }
+            }
         };
+        let app_id = req.app_id;
         self.active_req = Some(req.clone());
         let dest =
             req.library
@@ -4755,9 +4830,12 @@ impl Online {
             return Ok(());
         }
         let Some(app) = self.apps.get(&app_id) else {
-            sink(Event::Error(
-                "Library is still loading, try again in a moment".into(),
-            ));
+            let msg = if self.apps_fresh {
+                "This game isn't in your library any more."
+            } else {
+                "Library is still loading, try again in a moment"
+            };
+            sink(Event::Error(msg.into()));
             return Ok(());
         };
         if self.running.contains_key(&app_id) {
@@ -6588,17 +6666,21 @@ async fn public_summary(steam_id: SteamId) -> (model::Visibility, bool) {
 /// This run's session id: stable while the app runs (so reconnecting replaces
 /// our own old session), different from any other run or tool signed in to
 /// the same account.
+fn fresh_logon_id() -> u32 {
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mixed = (nanos as u64) ^ ((std::process::id() as u64) << 32) ^ seq;
+    let mixed = mixed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    ((mixed >> 32) as u32).max(1)
+}
+
 fn logon_id() -> u32 {
     static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-    *ID.get_or_init(|| {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let mixed = (nanos as u64) ^ ((std::process::id() as u64) << 32);
-        let mixed = mixed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        ((mixed >> 32) as u32).max(1)
-    })
+    *ID.get_or_init(fresh_logon_id)
 }
 
 /// Workshop downloads for a game, if it's installed (found in the Steam libraries).
@@ -6951,4 +7033,37 @@ fn wishlist_in_order(
         .collect();
     crate::wishlist::sort(&mut ranked);
     ranked.into_iter().map(|r| (r.app_id, r.added)).collect()
+}
+
+#[cfg(test)]
+mod cancel_sign_in_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_refusal_counts_as_already_cancelled() {
+        let steam = |code| Error::Net(net::Error::EResult(code, String::new()));
+        for code in [
+            eresult::ACCESS_DENIED,
+            eresult::INVALID_PASSWORD,
+            eresult::EXPIRED,
+        ] {
+            assert!(is_refused(&steam(code)), "{code}");
+        }
+        for code in [
+            eresult::FAIL,
+            eresult::SERVICE_UNAVAILABLE,
+            eresult::TRY_ANOTHER_CM,
+            eresult::RATE_LIMIT_EXCEEDED,
+            eresult::LOGIN_THROTTLED,
+        ] {
+            assert!(!is_refused(&steam(code)), "{code}");
+        }
+        for e in [
+            net::Error::Timeout,
+            net::Error::Disconnected,
+            net::Error::NoServers,
+        ] {
+            assert!(!is_refused(&e.into()));
+        }
+    }
 }

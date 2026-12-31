@@ -148,10 +148,6 @@ pub enum Command {
     SubmitCode(String),
     /// Give up on the login in progress.
     CancelLogin,
-    /// Remove a saved login from this machine.
-    ForgetAccount {
-        account: String,
-    },
     SetPersonaState(PersonaState),
     /// Start an installed game from its folder.
     Launch {
@@ -933,10 +929,6 @@ impl std::fmt::Debug for Command {
             Command::GoOffline => f.write_str("GoOffline"),
             Command::SubmitCode(_) => f.debug_tuple("SubmitCode").field(&"[REDACTED]").finish(),
             Command::CancelLogin => f.write_str("CancelLogin"),
-            Command::ForgetAccount { account } => f
-                .debug_struct("ForgetAccount")
-                .field("account", account)
-                .finish(),
             Command::SetPersonaState(s) => f.debug_tuple("SetPersonaState").field(s).finish(),
             Command::Launch {
                 app_id,
@@ -2506,6 +2498,10 @@ pub enum Event {
     LoggedOut {
         reason: String,
     },
+    /// An account was removed locally, but revoking its token at Steam failed.
+    SignInNotCancelled {
+        account: String,
+    },
     Error(String),
     /// Answer to a [`Command::Hub`] request.
     Hub(hub::Response),
@@ -2533,6 +2529,8 @@ pub type Sink = Arc<dyn Fn(Event) + Send + Sync>;
 #[derive(Clone)]
 pub struct Client {
     tx: mpsc::UnboundedSender<Command>,
+    rt: Option<tokio::runtime::Handle>,
+    sink: Option<Sink>,
 }
 
 impl Client {
@@ -2540,13 +2538,41 @@ impl Client {
     /// background thread.
     pub fn spawn(rt: &tokio::runtime::Handle, sink: Sink) -> Self {
         let (tx, rx) = mpsc::unbounded_channel();
-        rt.spawn(session::run(rx, sink));
-        Self { tx }
+        rt.spawn(session::run(rx, sink.clone()));
+        Self {
+            tx,
+            rt: Some(rt.clone()),
+            sink: Some(sink),
+        }
     }
 
     /// Create a client whose commands go to a custom channel (e.g. demo mode or tests).
     pub fn from_sender(tx: mpsc::UnboundedSender<Command>) -> Self {
-        Self { tx }
+        Self {
+            tx,
+            rt: None,
+            sink: None,
+        }
+    }
+
+    /// Remove a saved account locally and revoke its refresh token at Steam in the background.
+    pub fn forget_account(&self, account: &str) {
+        let saved = store::credentials(account);
+        store::remove(account);
+        let Some(saved) = saved.filter(|a| !a.refresh_token.is_empty()) else {
+            return;
+        };
+        let (Some(rt), Some(sink)) = (&self.rt, &self.sink) else {
+            return;
+        };
+        let sink = sink.clone();
+        rt.spawn(async move {
+            let account = saved.account_name.clone();
+            match session::cancel_sign_in(saved).await {
+                Ok(()) => tracing::info!("removed sign-in of {account} cancelled at Steam"),
+                Err(_) => sink(Event::SignInNotCancelled { account }),
+            }
+        });
     }
 
     pub fn send(&self, cmd: Command) {
