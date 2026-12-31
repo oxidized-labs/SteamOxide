@@ -406,7 +406,7 @@ checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
 
 [[package]]
 name = "auth"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
  "net",
@@ -815,7 +815,7 @@ dependencies = [
 
 [[package]]
 name = "client"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "auth",
  "depot",
@@ -1346,7 +1346,7 @@ dependencies = [
 
 [[package]]
 name = "depot"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "aes 0.8.4",
  "base64 0.22.1",
@@ -2008,7 +2008,7 @@ dependencies = [
 
 [[package]]
 name = "extensions"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "client",
  "egui",
@@ -2552,7 +2552,7 @@ dependencies = [
 
 [[package]]
 name = "gl_overlay"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "vk_overlay",
 ]
@@ -2965,7 +2965,7 @@ dependencies = [
 
 [[package]]
 name = "html_helper"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "tao",
  "wry",
@@ -2973,7 +2973,7 @@ dependencies = [
 
 [[package]]
 name = "html_shim"
-version = "0.2.0"
+version = "0.3.0"
 
 [[package]]
 name = "http"
@@ -3103,7 +3103,7 @@ dependencies = [
 
 [[package]]
 name = "i18n"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "sys-locale",
  "toml 1.2.1+spec-1.1.0",
@@ -3289,7 +3289,7 @@ dependencies = [
 
 [[package]]
 name = "installer"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "directories",
  "eframe",
@@ -3739,7 +3739,7 @@ checksum = "4744e383959f0db86ede514b809b1c53251889093803c05267acc7d4e7030d70"
 
 [[package]]
 name = "local"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "directories",
  "fs4",
@@ -3945,7 +3945,7 @@ dependencies = [
 
 [[package]]
 name = "model"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -4073,7 +4073,7 @@ dependencies = [
 
 [[package]]
 name = "net"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "flate2",
  "futures-util",
@@ -5068,7 +5068,7 @@ checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
 
 [[package]]
 name = "plugins"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "model",
  "rhai",
@@ -5393,7 +5393,7 @@ dependencies = [
 
 [[package]]
 name = "proto"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "prost",
  "prost-build",
@@ -6606,7 +6606,7 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
 name = "steamclient"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "aes-gcm 0.10.3",
  "crc32fast",
@@ -6626,7 +6626,7 @@ dependencies = [
 
 [[package]]
 name = "steamhost"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "libc",
  "sha2 0.10.9",
@@ -6634,7 +6634,7 @@ dependencies = [
 
 [[package]]
 name = "steamoxide"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "client",
  "directories",
@@ -6680,7 +6680,7 @@ dependencies = [
 
 [[package]]
 name = "store"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "futures-util",
  "model",
@@ -7007,7 +7007,7 @@ dependencies = [
 
 [[package]]
 name = "themes"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "egui",
  "flate2",
@@ -7547,7 +7547,7 @@ dependencies = [
 
 [[package]]
 name = "ui"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "eframe",
  "egui",
@@ -7709,7 +7709,7 @@ checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 
 [[package]]
 name = "vdf"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "thiserror 2.0.21",
 ]
@@ -7755,7 +7755,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "video"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "egui",
  "i18n",
@@ -7769,11 +7769,11 @@ dependencies = [
 
 [[package]]
 name = "vk_overlay"
-version = "0.2.0"
+version = "0.3.0"
 
 [[package]]
 name = "voice"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "libc",
  "libpulse-binding",
@@ -9039,7 +9039,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde_json",
  "sha2 0.10.9",
