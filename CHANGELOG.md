@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.3.0](https://github.com/oxidized-labs/SteamOxide/compare/v0.2.0...v0.3.0) (2026-12-31)
+
+
+### New
+
+* **bigpicture,overlay:** port screensaver, overlay controls, tray recents, and dynamic collections ([#33](https://github.com/oxidized-labs/SteamOxide/issues/33)) ([0adb51b](https://github.com/oxidized-labs/SteamOxide/commit/0adb51b12a842be9bf76d528afe27818452c7439))
+* **economy:** port Market actions, gems, gifts, and Points Shop redemption ([caa1be0](https://github.com/oxidized-labs/SteamOxide/commit/caa1be07eb43678deecbf8be1d87ef7504cee953))
+* **economy:** port Market actions, gems, gifts, and Points Shop redemption ([65ffcf6](https://github.com/oxidized-labs/SteamOxide/commit/65ffcf6d5a60a0ff299e7649daa70da9ac12c498))
+* **store,community:** port upstream community actions, curators, offers, search, and workshop QOL ([c5dab2f](https://github.com/oxidized-labs/SteamOxide/commit/c5dab2fb8ce4da4384a1fff07999b0ad47300ae0))
+* **store,community:** port upstream community actions, curators, offers, search, and workshop QOL ([a61bf17](https://github.com/oxidized-labs/SteamOxide/commit/a61bf1726f07c234ba02899450e700de72dee5f7))
+* **ui:** replace app icon with flat oxidized SteamOxide mark ([ff75c78](https://github.com/oxidized-labs/SteamOxide/commit/ff75c7881dee4fd329acef79a2ba54348f0ce919))
+* **ui:** replace app icon with flat oxidized SteamOxide mark ([457da9a](https://github.com/oxidized-labs/SteamOxide/commit/457da9aa52eca0b119bcddd9e9eb774bc9d77634))
+* **voice:** port Steam voice chat with Linux audio and push-to-talk ([#36](https://github.com/oxidized-labs/SteamOxide/issues/36)) ([5d6142c](https://github.com/oxidized-labs/SteamOxide/commit/5d6142c97a8cf94391ba578b6d2ebef2b7b14c5e))
+
+
+### Fixes
+
+* **economy:** address review findings for timeout, overflow, demo order, and cache refresh ([3ffe5bd](https://github.com/oxidized-labs/SteamOxide/commit/3ffe5bde63a9fc4c5dc67fb3aceb29ef575605e4))
+* revoke tokens on account removal, stabilize voice chat, and harden launch and UI ([#37](https://github.com/oxidized-labs/SteamOxide/issues/37)) ([0bae5b2](https://github.com/oxidized-labs/SteamOxide/commit/0bae5b2ede3d3bb9b51917cf2ec6e6fe882c1247))
+* **store,community:** address CodeRabbit review findings ([f636b38](https://github.com/oxidized-labs/SteamOxide/commit/f636b38887447164f13511f4f570b002b2479a3c))
+
 ## [0.2.0](https://github.com/oxidized-labs/SteamOxide/compare/v0.1.0...v0.2.0) (2026-12-30)
 
 
