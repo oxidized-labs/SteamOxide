@@ -175,10 +175,9 @@ fn init_logging() {
             .append(true)
             .open(p)
             .ok(),
-        None => {
-            let dir = diagnostics::logs_dir().unwrap_or_else(client::store::config_dir);
-            open_log_file(&dir)
-        }
+        None => diagnostics::logs_dir()
+            .and_then(|dir| open_log_file(&dir))
+            .or_else(|| open_log_file(&client::store::config_dir())),
     };
     let to_file = file.map(|f| {
         tracing_subscriber::fmt::layer()

@@ -3295,10 +3295,10 @@ impl Online {
                             "skipping automatic update of {app_id}: not in this account's library"
                         );
                     } else {
-                        let _ = done.send((
+                        sink(Event::DownloadFinished {
                             app_id,
-                            Err("This game isn't in your library any more.".into()),
-                        ));
+                            result: Err("This game isn't in your library any more.".into()),
+                        });
                     }
                     self.save_downloads();
                 }

@@ -2557,22 +2557,32 @@ impl Client {
 
     /// Remove a saved account locally and revoke its refresh token at Steam in the background.
     pub fn forget_account(&self, account: &str) {
-        let saved = store::credentials(account);
+        let creds = store::credentials_result(account);
         store::remove(account);
-        let Some(saved) = saved.filter(|a| !a.refresh_token.is_empty()) else {
-            return;
-        };
         let (Some(rt), Some(sink)) = (&self.rt, &self.sink) else {
             return;
         };
-        let sink = sink.clone();
-        rt.spawn(async move {
-            let account = saved.account_name.clone();
-            match session::cancel_sign_in(saved).await {
-                Ok(()) => tracing::info!("removed sign-in of {account} cancelled at Steam"),
-                Err(_) => sink(Event::SignInNotCancelled { account }),
+        match creds {
+            Ok(Some(saved)) if !saved.refresh_token.is_empty() => {
+                let sink = sink.clone();
+                rt.spawn(async move {
+                    let account = saved.account_name.clone();
+                    match session::cancel_sign_in(saved).await {
+                        Ok(()) => {
+                            tracing::info!("removed sign-in of {account} cancelled at Steam")
+                        }
+                        Err(_) => sink(Event::SignInNotCancelled { account }),
+                    }
+                });
             }
-        });
+            Ok(_) => {}
+            Err(e) => {
+                tracing::warn!("could not read token for {account} to revoke at Steam: {e}");
+                sink(Event::SignInNotCancelled {
+                    account: account.to_string(),
+                });
+            }
+        }
     }
 
     pub fn send(&self, cmd: Command) {

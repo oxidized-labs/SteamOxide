@@ -737,7 +737,7 @@ pub async fn groups(web: Option<&Web>, steam_id: SteamId) -> Result<Vec<model::U
 }
 
 pub fn parse_groups(body: &str) -> Vec<model::UserGroup> {
-    body.split("group_block")
+    body.split("class=\"group_block")
         .skip(1)
         .filter_map(|b| {
             let (url, name) = between(b, "class=\"linkTitle\" href=\"", "</a>")
@@ -1123,7 +1123,7 @@ mod tests {
         </div>
         <div class="group_block">
             <img src="https://avatars.fastly.steamstatic.com/b_medium.jpg">
-            <a href="https://steamcommunity.com/groups/coolgroup" class="linkTitle">Cool Group</a>
+            <a href="https://steamcommunity.com/groups/coolgroup" class="linkTitle">My group_block Club</a>
             <a class="groupMemberStat" href="#">1,234 Members</a>
             <span class="linkFriend">56 Online</span>
         </div>"##;
@@ -1133,7 +1133,7 @@ mod tests {
         assert_eq!(groups[0].url, "https://steamcommunity.com/groups/ludumdare");
         assert_eq!(groups[0].members, "12,345 Members");
         assert_eq!(groups[0].online, "67 Online");
-        assert_eq!(groups[1].name, "Cool Group");
+        assert_eq!(groups[1].name, "My group_block Club");
         assert_eq!(groups[1].url, "https://steamcommunity.com/groups/coolgroup");
         assert_eq!(groups[1].members, "1,234 Members");
         assert_eq!(groups[1].online, "56 Online");
